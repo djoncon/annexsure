@@ -1,0 +1,45 @@
+name: Release
+
+# Pushing a tag such as v2.2.0 builds the program from that source and drafts a release holding it.
+# The draft is published by hand, once the files have been looked at.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: PDFsharp must stay at 6.2.4 (the last MIT version)
+        shell: pwsh
+        run: |
+          $pinned = Select-String -Path src/App/App.csproj -SimpleMatch 'Include="PDFsharp" Version="6.2.4"'
+          $others = Get-ChildItem -Recurse -Filter *.csproj | Select-String -Pattern 'Include="(PDFsharp|MigraDoc)[^"]*"\s+Version="(?!6\.2\.4")'
+          if (-not $pinned -or $others) {
+            Write-Error 'PDFsharp must stay at exactly 6.2.4. Version 6.5.0 and later are AGPL, not MIT.'
+            exit 1
+          }
+      - name: Tests
+        run: dotnet run --project src/Tests/Tests.csproj
+      - name: Build the program
+        run: dotnet publish src/App/App.csproj -c Release -o program -p:ContinuousIntegrationBuild=true -p:DebugType=none
+      - name: Fingerprint
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash program/Annexsure.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Annexsure.exe" | Out-File -Encoding ascii program/Annexsure.exe.sha256
+          "SHA-256 of Annexsure.exe: $hash" | Out-File -Encoding utf8 notes.md
+          "" | Out-File -Encoding utf8 -Append notes.md
+          "What changed is in CHANGELOG.md. The licences of the software inside the program are in THIRD-PARTY-NOTICES.md." | Out-File -Encoding utf8 -Append notes.md
+      - name: Draft the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME program/Annexsure.exe program/Annexsure.exe.sha256 THIRD-PARTY-NOTICES.md LICENSE --draft --title "Annexsure $env:GITHUB_REF_NAME" --notes-file notes.md

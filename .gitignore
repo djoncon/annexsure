@@ -1,0 +1,11 @@
+# Build output
+bin/
+obj/
+program/
+.vs/
+*.user
+
+# A service's own defaults, and anything a bundle build leaves behind
+Annexsure defaults.xlsx
+Output */
+~$*

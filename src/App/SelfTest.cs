@@ -1,0 +1,215 @@
+using PdfSharp.Drawing;
+using PdfSharp.Pdf;
+using PdfSharp.Pdf.IO;
+
+namespace AnnexureTools.App;
+
+/// <summary>
+/// Run "Annexsure selftest" on the Windows machine. It makes invented documents in a temporary folder,
+/// builds a bundle with the real PDF engine and checks the result. The tests in src/Tests cover every layout
+/// decision with a stand-in engine; this covers what only the real one can show.
+/// </summary>
+public static class SelfTest
+{
+    public static int Run(PdfSharpEngine engine, TextWriter output)
+    {
+        int failed = 0;
+        void Ok(bool cond, string what) { output.WriteLine((cond ? "PASS  " : "FAIL  ") + what); if (!cond) failed++; }
+        string dir = Path.Combine(Path.GetTempPath(), "Annexsure selftest " + DateTime.Now.ToString("yyyyMMdd HHmmss"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            MakePdf(Path.Combine(dir, "affidavit.pdf"), 7, 595, 842, 0, "Stand-in affidavit");
+            MakePdf(Path.Combine(dir, "a portrait.pdf"), 1, 595, 842, 0, "Portrait A4");
+            MakePdf(Path.Combine(dir, "b landscape.pdf"), 2, 842, 595, 0, "Landscape");
+            MakePdf(Path.Combine(dir, "c sideways.pdf"), 1, 595, 842, 90, "Stored with a 90 degree rotation flag");
+            MakePdf(Path.Combine(dir, "d letter.pdf"), 3, 612, 792, 0, "US Letter");
+            MakePdf(Path.Combine(dir, "e cropped.pdf"), 1, 595, 842, 0, "Cropped: only the part inside the frame should show", crop: true);
+            MakePdf(Path.Combine(dir, "f with comment.pdf"), 1, 595, 842, 0, "Carries a comment (a sticky note)", comment: true);
+            MakePdf(Path.Combine(dir, "signed scan.pdf"), 1, 500, 700, 0, "Stand-in for a signed, scanned page");
+            MakePdf(Path.Combine(dir, "locked.pdf"), 1, 595, 842, 0, "Password-protected", password: "secret");
+            string picture = engine.CanRasterise ? "g photo.jpg" : "g picture.bmp";
+            if (engine.CanRasterise) MakePhoto(Path.Combine(dir, picture)); else MakeBmp(Path.Combine(dir, picture));
+            string listPath = Path.Combine(dir, "Bundle list.xlsx");
+            var settings = new List<IReadOnlyList<object?>>
+            {
+                new object?[] { "Setting", "Value" }, new object?[] { "Deponent", "Alex Sample" }, new object?[] { "Place", "Ultimo" },
+                new object?[] { "Date", "1 December 2026" }, new object?[] { "Heading style", "Certificate" }, new object?[] { "Output name", "Self-test bundle" },
+                new object?[] { "Case title", "Sample v Example \u4F60\u597D \uAE40\uBBFC\uC900" }, new object?[] { "Size limit (MB)", 0.05 }, new object?[] { "Index at front of bundle", "Yes" },
+            };
+            XlsxWriter.Write(listPath, new[]
+            {
+                new XlsxWriter.Sheet("Settings", settings),
+                new XlsxWriter.Sheet("Annexures", new List<IReadOnlyList<object?>>
+                {
+                    new object?[] { "Letter", "Description", "File", "Pages", "Flatten" },
+                    new object?[] { "A", "Portrait page", "a portrait.pdf", "", "" }, new object?[] { "B", "Landscape pages", "b landscape.pdf", "", "" },
+                    new object?[] { "C", "Sideways scan", "c sideways.pdf", "", "" }, new object?[] { "D", "Letter-size pages, flattened", "d letter.pdf", "1-2", engine.CanRasterise ? "Yes" : "" },
+                    new object?[] { "E", "Cropped page", "e cropped.pdf", "", "" }, new object?[] { "F", "Page with a comment", "f with comment.pdf", "", "" },
+                    new object?[] { "G", "Photograph taken with the camera on its side", picture, "", "" },
+                }),
+                new XlsxWriter.Sheet("Front documents", new List<IReadOnlyList<object?>> { new object?[] { "File", "Description" }, new object?[] { "affidavit.pdf", "Affidavit" } }),
+                new XlsxWriter.Sheet("Replace pages", new List<IReadOnlyList<object?>> { new object?[] { "Bundle page", "Annexure", "Page", "Replacement file", "Page in file" }, new object?[] { "", "A", 1, "signed scan.pdf", 1 } }),
+            });
+            output.WriteLine($"Engine: {engine.Name}");
+            var result = Builder.Run(listPath, engine);
+            foreach (var line in result.Log.Where(l => l.Contains("WARNING") || l.StartsWith("  - "))) output.WriteLine("   " + line.Trim());
+            Ok(result.ExitCode == 0 && result.OutputFolder != null, "the invented job builds with the real PDF engine");
+            if (result.OutputFolder != null)
+            {
+                const int front = 1 + 7;        // the index page, then the affidavit
+                string bundle = Path.Combine(result.OutputFolder, "Self-test bundle.pdf");
+                string log = string.Join("\n", result.Log);
+                using var doc = PdfReader.Open(bundle, PdfDocumentOpenMode.Import);
+                Ok(doc.PageCount == front + 9, $"the bundle has 17 pages (index, 7 front, 9 annexure) - got {doc.PageCount}");
+                bool a4 = true;
+                for (int i = front + 1; i < doc.PageCount; i++) a4 &= Math.Abs(doc.Pages[i].MediaBox.Width - 595.28) < 1 && Math.Abs(doc.Pages[i].MediaBox.Height - 841.89) < 1 && doc.Pages[i].Rotate == 0;
+                Ok(a4, "every annexure page is upright A4");
+                Ok(doc.PageCount > front && Math.Abs(doc.Pages[front].MediaBox.Width - 500) < 1 && Math.Abs(doc.Pages[front].MediaBox.Height - 700) < 1,
+                   "the first page of Annexure A was replaced by the 'signed scan' page, copied exactly");
+                Ok((doc.Pages[0].Elements.GetArray("/Annots")?.Elements.Count ?? 0) == 7, "the index at the front has a clickable entry for each of the 7 annexures");
+                Ok(doc.Outlines.Count >= 2, "bookmarks were written");
+                Ok(string.IsNullOrEmpty(doc.Info.Author), "the author property is empty");
+                Ok(File.Exists(Path.Combine(result.OutputFolder, "Self-test bundle - pages to sign.pdf")), "the signing set was written");
+                Ok(File.Exists(Path.Combine(result.OutputFolder, "Self-test bundle - index.pdf")), "the index was written");
+                Ok(log.Contains("of f with comment.pdf carry form fields, comments or stamps"), "the page carrying a comment was noticed");
+                if (engine.CanRasterise)
+                {
+                    Ok(Directory.GetFiles(result.OutputFolder, "*under*MB.pdf").Length == 1, "a size-limited copy was written (pages rendered by Windows)");
+                    bool leaked = Directory.GetFiles(result.OutputFolder, "*.pdf").Any(f => Contains(File.ReadAllBytes(f), CameraNote));
+                    Ok(Contains(File.ReadAllBytes(Path.Combine(dir, picture)), CameraNote) && !leaked, "the photograph's camera notes are in none of the PDFs");
+                }
+                else
+                    output.WriteLine("NOTE  this computer has no page renderer, so Flatten, the size-limited copy and photographs were not tested");
+
+                string lockedList = Path.Combine(dir, "Locked list.xlsx");
+                XlsxWriter.Write(lockedList, new[]
+                {
+                    new XlsxWriter.Sheet("Settings", settings),
+                    new XlsxWriter.Sheet("Annexures", new List<IReadOnlyList<object?>> { new object?[] { "Letter", "Description", "File", "Pages", "Flatten" }, new object?[] { "A", "Locked", "locked.pdf", "", "" } }),
+                });
+                var refused = Builder.Run(lockedList, engine);
+                Ok(refused.ExitCode == 1 && string.Join("\n", refused.Log).Contains("password-protected"), "a password-protected PDF is refused with a plain message");
+
+                output.WriteLine();
+                output.WriteLine("Now open the bundle and look at it: " + bundle);
+                output.WriteLine("  - Page 1 is the index. Its title should show Chinese and Korean characters, and clicking an entry should jump to it.");
+                output.WriteLine("  - Annexure A's first page should be the smaller 'signed scan' page.");
+                output.WriteLine("  - Annexure C should look the same way round as 'c sideways.pdf' does when you open that file");
+                output.WriteLine("    (in the test folder below): not turned, not stretched, nothing cut off.");
+                output.WriteLine("  - Annexure E should show only what is inside the frame, as 'e cropped.pdf' does when opened: no 'HIDDEN' text.");
+                output.WriteLine("  - Annexure F should show its sticky-note comment as a small icon near the top left.");
+                if (engine.CanRasterise) output.WriteLine("  - Annexure G's photograph should be tall, with the word TOP readable along its top edge.");
+                output.WriteLine("  - Each annexure's first page should have its heading above the document, not over it.");
+                output.WriteLine("  - Page numbers should run 8 to 16 at the foot (the replaced page shows whatever the scan shows).");
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{result.OutputFolder}\"") { UseShellExecute = true }); }
+                catch { /* opening the folder is a convenience only */ }
+            }
+        }
+        catch (Exception e) { output.WriteLine(e.ToString()); failed++; }
+        output.WriteLine();
+        output.WriteLine(failed == 0 ? "SELF-TEST PASSED (now check the pages by eye)" : $"{failed} SELF-TEST CHECK(S) FAILED");
+        output.WriteLine($"Test folder (safe to delete): {dir}");
+        return failed == 0 ? 0 : 1;
+    }
+
+    const string CameraNote = "SELFTESTCAMERANOTE";
+
+    static bool Contains(byte[] data, string ascii)
+    {
+        for (int i = 0; i + ascii.Length <= data.Length; i++)
+        {
+            int k = 0;
+            while (k < ascii.Length && data[i + k] == (byte)ascii[k]) k++;
+            if (k == ascii.Length) return true;
+        }
+        return false;
+    }
+
+    internal static void MakePdf(string path, int pages, double w, double h, int rotate, string label, bool crop = false, bool comment = false, string? password = null)
+    {
+        using var doc = new PdfDocument();
+        for (int i = 0; i < pages; i++)
+        {
+            var page = doc.AddPage();
+            page.Width = XUnit.FromPoint(w);
+            page.Height = XUnit.FromPoint(h);
+            using (var gfx = XGraphics.FromPdfPage(page))
+            {
+                var bold = new XFont(WindowsFonts.Family, 14, XFontStyleEx.Bold);
+                var font = new XFont(WindowsFonts.Family, 10, XFontStyleEx.Regular);
+                gfx.DrawRectangle(new XPen(XColors.Gray, 1), 20, 20, w - 40, h - 40);
+                gfx.DrawString(crop ? "HIDDEN - this line is outside the crop and must not show" : "SAMPLE DOCUMENT - INVENTED CONTENT", bold, XBrushes.Black, new XPoint(60, 80));
+                gfx.DrawString($"{label} (source page {i + 1} of {pages})", font, XBrushes.Black, new XPoint(60, crop ? 175 : 105));
+                for (int k = 0; k < 14; k++)
+                    gfx.DrawString($"Line {k + 1}: the quick brown fox jumps over the lazy dog. 0123456789", font, XBrushes.Black, new XPoint(60, (crop ? 200 : 150) + k * 20));
+                if (crop)
+                {
+                    gfx.DrawRectangle(new XPen(XColors.Red, 2), 41, 141, 478, 398);
+                    page.CropBox = new PdfRectangle(gfx.Transformer.WorldToDefaultPage(new XRect(40, 140, 480, 400)));
+                }
+                if (comment)
+                    page.Annotations.Add(new PdfSharp.Pdf.Annotations.PdfTextAnnotation
+                    {
+                        Title = "Self-test", Contents = "A comment added to the page.", Icon = PdfSharp.Pdf.Annotations.PdfTextAnnotationIcon.Note,
+                        Rectangle = new PdfRectangle(gfx.Transformer.WorldToDefaultPage(new XRect(30, 40, 24, 24))),
+                    });
+            }
+            if (rotate != 0) page.Rotate = rotate;
+        }
+        if (password != null) doc.SecuritySettings.UserPassword = password;
+        doc.Save(path);
+    }
+
+    /// <summary>A photograph as a phone saves it when held upright: stored on its side, with a note saying so, and camera notes.</summary>
+    internal static void MakePhoto(string path)
+    {
+        const int w = 600, h = 400;                     // stored landscape; the note says "turn a quarter-turn clockwise to view"
+        var px = new byte[w * h * 4];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = (y * w + x) * 4;
+                bool band = x < 70;                     // the stored LEFT edge is the TOP once the picture is turned
+                px[i] = (byte)(band ? 60 : 200 - y / 4); px[i + 1] = (byte)(band ? 60 : 215); px[i + 2] = (byte)(band ? 200 : 225 - x / 6); px[i + 3] = 255;
+            }
+        // "TOP" in blocky letters, written so that it reads correctly after the quarter-turn.
+        string[] glyphs = { "#####..###..####.", "..#...#...#.#...#", "..#...#...#.####.", "..#...#...#.#....", "..#....###..#...." };
+        for (int gy = 0; gy < 5; gy++)
+            for (int gx = 0; gx < 17; gx++)
+                if (glyphs[gy][gx] == '#')
+                    for (int dy = 0; dy < 8; dy++)
+                        for (int dx = 0; dx < 8; dx++)
+                        {
+                            int vx = 130 + gx * 8 + dx, vy = 15 + gy * 8 + dy;      // position as viewed (400 wide, 600 tall)
+                            int sx = vy, sy = h - 1 - vx;                          // the same spot in the stored picture
+                            int i = (sy * w + sx) * 4;
+                            px[i] = px[i + 1] = px[i + 2] = 255;
+                        }
+        byte[] jpeg = PageRenderer.EncodeJpegAsync(px, w, h, 90).GetAwaiter().GetResult();
+        byte[] note = System.Text.Encoding.ASCII.GetBytes(CameraNote);
+        var exif = new List<byte>(System.Text.Encoding.ASCII.GetBytes("Exif\0\0II"));
+        void U16(int v) { exif.Add((byte)v); exif.Add((byte)(v >> 8)); }
+        void U32(int v) { U16(v & 0xFFFF); U16(v >> 16); }
+        U16(42); U32(8); U16(2);
+        U16(0x010F); U16(2); U32(note.Length); U32(38);       // camera make: the note
+        U16(0x0112); U16(3); U32(1); U16(6); U16(0);           // orientation 6: turn a quarter-turn clockwise
+        U32(0); exif.AddRange(note);
+        using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+        fs.Write(jpeg, 0, 2);
+        fs.Write(new byte[] { 0xFF, 0xE1, (byte)((exif.Count + 2) >> 8), (byte)(exif.Count + 2) });
+        fs.Write(exif.ToArray());
+        fs.Write(jpeg, 2, jpeg.Length - 2);
+    }
+
+    /// <summary>A plain picture, for a computer that cannot make a JPEG.</summary>
+    internal static void MakeBmp(string path)
+    {
+        const int w = 300, h = 200, row = w * 3;        // 300 x 3 is already a multiple of 4, so rows need no padding
+        using var bw = new BinaryWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write));
+        bw.Write((byte)'B'); bw.Write((byte)'M'); bw.Write(54 + row * h); bw.Write(0); bw.Write(54);
+        bw.Write(40); bw.Write(w); bw.Write(h); bw.Write((short)1); bw.Write((short)24); bw.Write(0); bw.Write(row * h); bw.Write(2835); bw.Write(2835); bw.Write(0); bw.Write(0);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) { bw.Write((byte)(200 - y / 2)); bw.Write((byte)210); bw.Write((byte)(x * 255 / w)); }
+    }
+}

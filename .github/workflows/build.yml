@@ -1,0 +1,31 @@
+name: Test and build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: PDFsharp must stay at 6.2.4 (the last MIT version)
+        shell: pwsh
+        run: |
+          $pinned = Select-String -Path src/App/App.csproj -SimpleMatch 'Include="PDFsharp" Version="6.2.4"'
+          $others = Get-ChildItem -Recurse -Filter *.csproj | Select-String -Pattern 'Include="(PDFsharp|MigraDoc)[^"]*"\s+Version="(?!6\.2\.4")'
+          if (-not $pinned -or $others) {
+            Write-Error 'PDFsharp must stay at exactly 6.2.4. Version 6.5.0 and later are AGPL, not MIT. See README, "If you change it".'
+            exit 1
+          }
+      - name: Tests (everything except the PDF engine)
+        run: dotnet run --project src/Tests/Tests.csproj
+      - name: Build the program
+        run: dotnet publish src/App/App.csproj -c Release -o program
