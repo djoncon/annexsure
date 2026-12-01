@@ -26,8 +26,8 @@ public sealed class ServiceDefaults
         "Leave this spreadsheet as it is, or delete it, and the program uses its built-in settings and wording.",
         "If the program is on a shared drive, this one spreadsheet serves everyone who uses that copy.",
         "",
-        "The built-in wording follows New South Wales practice. Which wording and which heading style a document needs",
-        "is a decision for the solicitor responsible for it.",
+        "The built-in wording is a New South Wales default, modelled on forms commonly used there. Treat it as a placeholder, not a statement",
+        "of what is required: check it against the rules that apply. Which wording and heading style a document needs is for the solicitor responsible for it.",
     };
 
     /// <summary>Where the defaults were read from.</summary>

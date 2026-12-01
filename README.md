@@ -88,8 +88,11 @@ A few points follow from how this works:
 
 ### Wording
 
-The built-in wording follows New South Wales practice. A sentence on the Wording sheet may use these
-placeholders, each replaced when the bundle is built:
+The built-in wording is a New South Wales default, modelled on forms commonly used there. Treat it as a
+placeholder rather than a statement of what any court requires, and check it against the requirements that
+apply to your document before relying on it.
+
+A sentence on the Wording sheet may use these placeholders, each replaced when the bundle is built:
 
 | Placeholder | Replaced by |
 |---|---|
@@ -130,11 +133,7 @@ Set 'Heading style' on the Settings sheet.
   them under the witness's signature line, or set 'Witness detail lines' to Yes for 'Name:' and 'Capacity:'
   with lines to write on.
 
-In New South Wales, rule 35.6 of the Uniform Civil Procedure Rules 2005 has the certificate identifying an
-annexure signed by the person before whom the affidavit is made, and rule 35.7A has a legal practitioner who
-takes an affidavit add their name, their address, and 'barrister' or 'solicitor' below their signature. As I read
-them, neither requires those details to be repeated on each annexure, which is why the program leaves that
-choice open. Check the rules as in force, and those of your own court, before relying on any of this.
+Check the rules as in force, and those of your own court, before relying on any of this.
 
 ## What the program looks after
 
@@ -166,7 +165,7 @@ choice open. Check the rules as in force, and those of your own court, before re
 
 ## Privacy
 
-Nothing in the program makes a network connection: there is no networking code in it. Documents are read
+Nothing in the program makes a network connection: its own code contains no networking calls. Documents are read
 from where they sit and the output is written beside the list. Output PDFs carry a title and no author.
 
 ## Building from source

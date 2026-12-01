@@ -4,7 +4,8 @@ namespace AnnexureTools;
 
 /// <summary>
 /// The sentences and labels printed on an annexure's first page and at the head of the index. The built-in
-/// wording follows New South Wales practice. A service that needs something else changes it once, on the
+/// wording is a New South Wales default, and a placeholder rather than a statement of what any court
+/// requires. A service that needs something else changes it once, on the
 /// Wording sheet of its defaults spreadsheet, and every list made after that carries a Wording sheet of its
 /// own - so a list builds the same on any computer, whatever defaults that computer has.
 /// </summary>
@@ -38,7 +39,7 @@ public sealed class Wording
         "{document}, {deponent}, {sworn}, {place} and {date} the settings of those names ({sworn} is 'Sworn or affirmed').",
         "Anything inside [square brackets] is left out when a placeholder inside it is blank. Outside brackets, a blank {place} or {date}",
         "becomes a line to write on (except in the Reference heading, where it is simply left out).",
-        "A row left blank uses the built-in wording, which follows New South Wales practice. Check any change against your own court's rules.",
+        "A row left blank uses the built-in New South Wales default. It is a placeholder, not a statement of what is required: check it, and any change, against the rules that apply.",
     };
 
     static readonly Regex Slot = new(@"\{([a-z]+)\}");
