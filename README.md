@@ -6,9 +6,10 @@ Annexsure builds the bundle of annexures behind an affidavit. Give it a folder o
 short spreadsheet saying which is which, and it produces one paginated PDF in which each annexure is lettered,
 headed with its identifying sentence, and listed in an index.
 
-It was written for a community legal service, where the people assembling a bundle are students and
-volunteers on borrowed time, and where a page number that is out by one comes back from the registry a
-week later. It runs on one Windows computer, needs nothing installed, and makes no internet connection.
+It was written with community legal services in mind, where the people assembling a bundle are working on
+borrowed time, and where a page number that is out by one comes back from the registry a week later. It runs
+on one Windows computer, needs nothing installed, and makes no internet connection. It does one small job
+rather than everything a commercial bundling tool does.
 
 None of this is written for, or intended as, legal advice. The program arranges pages; whether a document
 is in proper form for filing is a decision for the solicitor responsible for it, and the finished bundle
