@@ -166,7 +166,7 @@ public static class Converter
         // Everything is made in a folder apart, and moved beside the user's documents only when the PDF is finished.
         string staging = Path.Combine(work.Folder, "attachments");
         var savedAs = AttachmentFiles.Save(toSave, staging);
-        var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml);
+        var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml, attachments.Where(a => a.AttachedEmail).ToList());
         string made = Path.Combine(work.Folder, "made.pdf");
         var readBack = renderer.Render(page.Blocks, page.Title, made);
         if (!File.Exists(made)) throw new ToolException("the PDF was not written");
@@ -211,7 +211,7 @@ public static class Converter
                 notes.Add($"  {i + 1}. {savedAs[i]}  ({MailLayout.Size(toSave[i].Data.Length)})  {Builder.Sha256(Path.Combine(folder, savedAs[i]))}"
                     + (savedAs[i] != toSave[i].Name ? $"  [named '{MailHtml.Clean(toSave[i].Name).Replace('\n', ' ')}' in the email]" : ""));
         }
-        else notes.Add("Attachments: none.");
+        else notes.Add(attachments.Count == 0 ? "Attachments: none." : "Attachments: none was saved. The notes below say why.");
         foreach (var a in attachments.Where(a => a.Note.Length > 0)) notes.Add($"Attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}': {a.Note}");
         foreach (var a in attachments.Where(a => a.Data.Length == 0 && a.Note.Length == 0)) notes.Add($"CHECK THIS FILE: the attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}' is empty, so there was nothing to save.");
         notes.AddRange(mail.Notes);

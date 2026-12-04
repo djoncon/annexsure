@@ -9,7 +9,7 @@ namespace AnnexureTools;
 /// </summary>
 public static class MsgReader
 {
-    const string PropertiesName = "__properties_version1.0", NamesName = "__nameid_version1.0";
+    const string PropertiesName = "__properties_version1.0";
 
     public static Mail Read(string path)
     {
@@ -115,7 +115,7 @@ public static class MsgReader
         Body(mail, p);
 
         foreach (var attachment in storage.Children.Where(c => c.IsStorage && c.Name.StartsWith("__attach_version1.0_#", StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
-            mail.Attachments.Add(Attachment(new Properties(attachment, 8) { CodePage = p.CodePage }, root, mail.HtmlBody));
+            mail.Attachments.Add(Attachment(new Properties(attachment, 8) { CodePage = p.CodePage }, mail.HtmlBody));
         return mail;
     }
 
@@ -183,24 +183,26 @@ public static class MsgReader
             mail.Notes.Add("CHECK THIS FILE: the email's formatted body is rich text, which this program does not draw. Its words are shown as plain text, without their formatting, and any pictures or tables in it are not shown.");
     }
 
-    static MailAttachment Attachment(Properties a, CfbEntry root, string htmlBody)
+    /// <summary>What the page and the log say of an email kept inside another.</summary>
+    public const string AttachedEmailNote = "CHECK THIS FILE: an email attached to this email. Outlook keeps it inside the file, not as a file of its own, and this program does not take it out. It was not extracted or saved. To get it, open the original email in Outlook.";
+
+    static MailAttachment Attachment(Properties a, string htmlBody)
     {
         string name = a.First(0x3707, 0x3704, 0x3001), type = a.First(0x370E), contentId = a.First(0x3712).Trim('<', '>');
         int method = a.Number(0x3705) ?? 1;
         byte[] data = a.Bytes(0x3701) ?? Array.Empty<byte>();
         string note = "";
+        bool attachedEmail = false;
         if (a.Storage(0x3701) is CfbEntry inner)
         {
             if (method == 5 && inner.Child(PropertiesName) != null)
             {
-                // An email attached to the email is kept inside it, not as a file. It is made into a .msg file of its own.
-                data = Standalone(inner, root);
-                string subject = new Properties(inner, 24).First(0x0037);
-                if (name.Length == 0) name = subject;
+                // An email attached to the email is kept inside it, not as a file. It is named and left where it is.
+                if (name.Length == 0) name = new Properties(inner, 24).First(0x0037);
                 if (name.Length == 0) name = "attached message";
-                if (!name.EndsWith(".msg", StringComparison.OrdinalIgnoreCase)) name += ".msg";
                 type = "application/vnd.ms-outlook";
-                note = "CHECK THIS FILE: an email attached to this email. It is kept inside the file, not as a file of its own, so it was written out as a .msg file of its own. Open that file and check it against the attached email as Outlook shows it.";
+                note = AttachedEmailNote;
+                attachedEmail = true;
             }
             else note = "CHECK THIS FILE: this attachment is an object placed in the email by another program, not a file. It could not be saved.";
         }
@@ -208,24 +210,6 @@ public static class MsgReader
             note = $"CHECK THIS FILE: the email holds only a link to this attachment ({a.First(0x370D, 0x3708)}), not the file itself. There was nothing to save.";
         // Outlook can give an ordinary attachment a content ID as well. It belongs in the body only if the body uses it.
         bool inline = contentId.Length > 0 && htmlBody.Contains("cid:" + contentId, StringComparison.OrdinalIgnoreCase);
-        return new MailAttachment(name.Length > 0 ? name : AttachmentFiles.Unnamed, data, type, contentId, inline, note);
-    }
-
-    /// <summary>
-    /// A message kept inside another has a slightly shorter table of properties, and relies on the outer message's
-    /// list of named properties. Both are put right, so that what is written opens as a message by itself.
-    /// </summary>
-    static byte[] Standalone(CfbEntry inner, CfbEntry root)
-    {
-        var top = CfbEntry.Storage("Root Entry");
-        foreach (var child in inner.Children)
-        {
-            if (child.Name.Equals(NamesName, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!child.IsStorage && child.Name.Equals(PropertiesName, StringComparison.OrdinalIgnoreCase) && child.Data.Length >= 24)
-                top.Children.Add(CfbEntry.Stream(child.Name, child.Data[..24].Concat(new byte[8]).Concat(child.Data[24..]).ToArray()));
-            else top.Children.Add(child);
-        }
-        if (root.Child(NamesName) is CfbEntry names) top.Children.Add(names);
-        return CompoundFile.Write(top);
+        return new MailAttachment(name.Length > 0 ? name : AttachmentFiles.Unnamed, data, type, contentId, inline, note, attachedEmail);
     }
 }

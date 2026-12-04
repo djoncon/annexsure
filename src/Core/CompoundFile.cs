@@ -20,7 +20,7 @@ public sealed class CfbEntry
 /// Reads and writes the 'compound file' that an Outlook message (.msg) is kept in: a small file system inside one
 /// file. Written for this program, from the published description of the format, using nothing outside .NET.
 /// Reading takes the whole file into memory and checks every step, so a damaged or hostile file is refused and
-/// cannot send the reader round in circles. Writing is used to save an email found attached inside another.
+/// cannot send the reader round in circles. The program itself writes no such file: writing is used only by the tests, to make invented messages.
 /// </summary>
 public static class CompoundFile
 {

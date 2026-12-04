@@ -1127,12 +1127,11 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
         .Add(CfbEntry.Storage("__nameid_version1.0", CfbEntry.Stream("__substg1.0_00020102", Fill(16, 14)))).Build();
     var outer = MsgReader.Parse(outerBytes);
     var carried = outer.Attachments[2];
-    var reread = MsgReader.Parse(carried.Data);
-    Ok(outer.Attachments.Count == 5 && carried.Name == "Earlier: the bond.msg" && carried.ContentType == "application/vnd.ms-outlook" && carried.Note.StartsWith("CHECK THIS FILE: an email attached to this email") && carried.Note.Contains("written out as a .msg file of its own") && !carried.Inline
-       && reread.Subject == "Earlier: the bond" && reread.From == "Maria Example <maria@example.net>" && reread.To == "Alex Sample <alex.sample@example.org>" && reread.TextBody == "Earlier words."
-       && reread.Sent == new DateTimeOffset(2026, 11, 30, 1, 0, 0, TimeSpan.Zero) && reread.Attachments.Single().Name == "Receipt.pdf" && reread.Attachments.Single().Data.SequenceEqual(pdf)
-       && CompoundFile.Read(carried.Data).Child("__nameid_version1.0") != null,
-       "an email attached to an email is kept as an attachment, marked to be checked, and written out as a message of its own that reads back with its sender, recipients, body, sent time and its own attachment");
+    var unnamedInner = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").AttachedMessage("", innerMsg).Build()).Attachments.Single();
+    Ok(outer.Attachments.Count == 5 && carried.Name == "Earlier: the bond" && carried.AttachedEmail && carried.Data.Length == 0 && !carried.Inline && carried.Note == MsgReader.AttachedEmailNote
+       && carried.Note.StartsWith("CHECK THIS FILE: an email attached to this email") && carried.Note.Contains("It was not extracted or saved. To get it, open the original email in Outlook.")
+       && outer.Attachments.Count(a => a.AttachedEmail) == 1 && unnamedInner.Name == "Earlier: the bond" && unnamedInner.AttachedEmail,
+       "an email attached to an email is listed by name (its subject, if it has no other) as an attached email that was not extracted, with a note to open the original in Outlook; nothing of it is saved");
     Ok(outerBytes.Length > 8_000_000 && BitConverter.ToUInt32(outerBytes, 72) >= 1 && outer.Attachments[3].Name == "Scan of the lease.bin" && outer.Attachments[3].Data.SequenceEqual(bigFile) && outer.Subject == whole.Subject && outer.HtmlBody == htmlBody,
        "an 8 MB attachment, in a message large enough to need the extra layer of the storage format, comes out byte for byte");
     Ok(outer.Attachments[4].Name == "On the shared drive.docx" && outer.Attachments[4].Data.Length == 0 && outer.Attachments[4].Note.StartsWith("CHECK THIS FILE: the email holds only a link to this attachment (S:\\Shared\\On the shared drive.docx)"),
@@ -1398,6 +1397,27 @@ Console.WriteLine("--- converting emails ---");
     Ok(System.Text.RegularExpressions.Regex.Matches(log, "Text check: all [0-9,]+ words given to the page \\([0-9,]+ characters\\) were read back from the finished PDF, in order\\.").Count == 2
        && log.Contains("The page was drawn from the email's HTML body.") && log.Contains("The page was drawn from the email's plain-text body."),
        "the log records, for each email, which body the page was drawn from and that every word given to the page was read back from the PDF");
+
+    // An email kept inside an Outlook message is named, on the page and in the log, and not taken out.
+    string nested = Path.Combine(root, "email inside an email");
+    Directory.CreateDirectory(nested);
+    var kept = new MsgMaker().Text(0x0037, "Earlier: the bond").Text(0x1000, "Earlier words.").Attachment("Receipt.pdf", quote, "application/pdf");
+    File.WriteAllBytes(Path.Combine(nested, "Forwarded.msg"), new MsgMaker().Text(0x0037, "Forwarding the earlier email").Text(0x1000, "See attached.").AttachedMessage("Earlier: the bond", kept).Attachment("Lease.pdf", quote, "application/pdf").Build());
+    File.WriteAllBytes(Path.Combine(nested, "Only an email inside.msg"), new MsgMaker().Text(0x0037, "Nothing else attached").Text(0x1000, "See attached.").AttachedMessage("Earlier: the bond", kept).Build());
+    var nestedMail = new FakeMail();
+    var nestedRes = Converter.Run(new[] { nested }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, nestedMail);
+    string nestedLog = string.Join("\n", nestedRes.Log), nestedOut = nestedRes.OutputFolder!;
+    Ok(nestedRes.ExitCode == 0 && nestedMail.Lines(0).Contains("Attachments (2):\n1. Lease.pdf (19 bytes)\n2. Earlier: the bond (an attached email, not extracted: it is in the original email only)")
+       && nestedMail.Lines(1).Contains("Attachments (1):\n1. Earlier: the bond (an attached email, not extracted: it is in the original email only)"),
+       "the page lists an email attached to the email by name, as an attached email that was not extracted");
+    Ok(System.Text.RegularExpressions.Regex.Matches(nestedLog, "Attachment 'Earlier: the bond': CHECK THIS FILE: an email attached to this email\\..* It was not extracted or saved\\. To get it, open the original email in Outlook\\.").Count == 2
+       && nestedLog.Contains("Attachments: none was saved. The notes below say why.") && !nestedLog.Contains("Receipt.pdf"),
+       "the log names the attached email as not extracted and says to open the original in Outlook to get it");
+    Ok(Directory.GetFiles(nestedOut, "*", SearchOption.AllDirectories).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal)
+           .SequenceEqual(new[] { "Conversion log.txt", "Forwarded (from msg).pdf", "Lease.pdf", "Only an email inside (from msg).pdf" })
+       && Directory.GetDirectories(nestedOut).Select(Path.GetFileName).SequenceEqual(new[] { "Forwarded (from msg) - attachments" })
+       && Directory.GetFiles(root, "*.msg", SearchOption.AllDirectories).All(f => !f.StartsWith(nestedOut)),
+       "nothing of the attached email is written out: no .msg file is made, and an email with only an attached email gets no attachments folder");
 
     var lossy = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(TimeZone: "+08:00"), when.AddMinutes(1), new FakeMail { Drop = "lock." });
     string lossyLog = string.Join("\n", lossy.Log);

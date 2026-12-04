@@ -110,7 +110,8 @@ public static class MailLayout
     public sealed record Page(List<MailBlock> Blocks, string Title, MailBody Body, bool FromHtml, List<MailAttachment> Listed, List<string> Notes);
 
     /// <param name="savedAs">The name each attachment in 'listed' was saved under, in the same order.</param>
-    public static Page Build(Mail mail, MailZone zone, IReadOnlyList<MailAttachment> listed, IReadOnlyList<string> savedAs, MailBody body, bool fromHtml)
+    /// <param name="notExtracted">Emails kept inside this one, which are named on the page but not saved.</param>
+    public static Page Build(Mail mail, MailZone zone, IReadOnlyList<MailAttachment> listed, IReadOnlyList<string> savedAs, MailBody body, bool fromHtml, IReadOnlyList<MailAttachment>? notExtracted = null)
     {
         var notes = new List<string>();
         var blocks = new List<MailBlock>();
@@ -133,11 +134,14 @@ public static class MailLayout
         if (mail.SentRaw.Trim().Length > 0) Line("As recorded in the email:", mail.SentRaw);
         else if (mail.Sent is DateTimeOffset stored) Line("As recorded in the file:", $"{MailTime.Clock(stored)} (UTC{MailTime.Offset(stored.Offset)})");
         Line("Subject:", subject.Length > 0 ? subject : "(no subject)");
-        if (listed.Count == 0) Line("Attachments:", "none");
+        notExtracted ??= Array.Empty<MailAttachment>();
+        if (listed.Count + notExtracted.Count == 0) Line("Attachments:", "none");
         else
         {
-            var runs = new List<MailRun> { new($"Attachments ({listed.Count}):", Bold: true) };
+            var runs = new List<MailRun> { new($"Attachments ({listed.Count + notExtracted.Count}):", Bold: true) };
             for (int i = 0; i < listed.Count; i++) runs.Add(new MailRun($"\n{i + 1}. {savedAs[i]} ({Size(listed[i].Data.Length)})"));
+            for (int i = 0; i < notExtracted.Count; i++)
+                runs.Add(new MailRun($"\n{listed.Count + i + 1}. {OneLine(notExtracted[i].Name)} (an attached email, not extracted: it is in the original email only)"));
             blocks.Add(new MailParagraph(runs));
         }
         blocks.Add(new MailRule());

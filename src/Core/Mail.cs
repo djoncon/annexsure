@@ -8,7 +8,8 @@ namespace AnnexureTools;
 /// <param name="ContentId">The name the body uses to refer to it (cid:...), if it has one.</param>
 /// <param name="Inline">True if the email marks it as part of the body, not as a separate file.</param>
 /// <param name="Note">Anything about it that the log should say.</param>
-public sealed record MailAttachment(string Name, byte[] Data, string ContentType = "", string ContentId = "", bool Inline = false, string Note = "");
+/// <param name="AttachedEmail">True for an email kept inside an Outlook message, which this program does not take out. It has no data.</param>
+public sealed record MailAttachment(string Name, byte[] Data, string ContentType = "", string ContentId = "", bool Inline = false, string Note = "", bool AttachedEmail = false);
 
 /// <summary>One email, read from a file, in a form that does not depend on what kind of file it was.</summary>
 public sealed class Mail
