@@ -1313,8 +1313,10 @@ Console.WriteLine("--- an email's page: what is kept, what is left out ---");
        && undated.Contains("Sent: not recorded in a form this program can read") && undated.Contains("As recorded in the email: some time last week"),
        "a time with no zone is shown as written and not moved; a time taken from Outlook's own record shows that record beneath; a date that cannot be read is shown as recorded and not guessed");
     var scripts = MailLayout.Build(new Mail { Subject = "\u05E9\u05DC\u05D5\u05DD" }, sydney, Array.Empty<MailAttachment>(), Array.Empty<string>(), MailHtml.FromText("\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35 \U0001F600"), false);
-    Ok(scripts.Notes.Count == 3 && scripts.Notes.All(n => n.StartsWith("CHECK THIS FILE")) && page.Notes.Count == 0,
-       "an email in a script this program cannot set out properly (right to left, combining letters, emoji) is marked to be checked");
+    Ok(scripts.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) == 2 && scripts.Notes.Any(n => n.Contains("right to left")) && scripts.Notes.Any(n => n.Contains("combine")) && page.Notes.Count == 0,
+       "an email in a script this program cannot set out properly (right to left, or with combining letters) is marked to be checked");
+    Ok(scripts.Notes.Count == 3 && scripts.Notes.Single(n => !n.StartsWith("CHECK THIS FILE")).StartsWith("The email has emoji. Each is drawn in one colour"),
+       "an emoji that can be drawn is not marked to be checked: the log says only that emoji are drawn in one colour");
 
     // The check that nothing was dropped.
     var given = page.Blocks;
@@ -1478,6 +1480,54 @@ Console.WriteLine("--- converting emails ---");
     code = Cli.Run(new[] { mixed }, engine, sw, null, null, null, new FakeMail());
     Ok(code == 0 && File.Exists(Path.Combine(mixed, "Bundle list.xlsx")) && sw.ToString().Contains("  Reply.msg") && Directory.GetFiles(mixed).Length == 3 && Directory.GetDirectories(mixed).Length <= 1,
        "dragging a folder converts no email: it makes the list and names the email as needing to be converted first");
+}
+Console.WriteLine("--- emoji ---");
+{
+    const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
+    string family = man + joiner + woman + joiner + girl, flag = "\U0001F1E6\U0001F1FA";
+    Ok(MailHtml.Clean("a" + joiner + "b " + family + " \u2764\uFE0F" + joiner + "\U0001F525 x" + joiner + smile) == "ab " + family + " \u2764" + joiner + "\U0001F525 x" + smile,
+       "the mark that joins emoji is kept only where it joins two, so that they can be named; anywhere else it is removed with the other characters that have no shape");
+    var seen = MailSymbols.Joined($"{smile}{smile} {thumb}{tone} then {family}, {flag}, 1\u20E3 and {thumb}{tone} again {thumb} {smile}");
+    Ok(seen.SequenceEqual(new[] { thumb + tone, family, flag, "1\u20E3" }) && MailSymbols.Joined($"Plain {smile} {thumb} \u2600 words").Count == 0,
+       "emoji made of several joined together (a skin tone, a family, a flag, a figure in a key) are found, each once; an emoji by itself is not among them");
+    Ok(MailSymbols.List(new[] { thumb + tone, family }) == $"'{thumb}{tone}' (U+1F44D U+1F3FD), '{family}' (U+1F468 U+200D U+1F469 U+200D U+1F467)"
+       && MailSymbols.List(Enumerable.Repeat(smile, 25).ToList(), 20).EndsWith(", and 5 more"),
+       "characters are named for the log with their Unicode numbers, and a long list is cut short with a count of the rest");
+    Ok(MailSymbols.Whole("Half \uD83D here, whole " + smile + ", other half \uDE00.") == "Half \uFFFD here, whole " + smile + ", other half \uFFFD." && ReferenceEquals(MailSymbols.Whole("plain"), "plain"),
+       "half an emoji left by itself is replaced before the log is written, and a whole one is left alone");
+
+    var zone = MailTime.Resolve("UTC");
+    MailLayout.Page PageOf(string text, Func<int, bool>? canWrite) => MailLayout.Build(new Mail { Subject = "Thanks " + thumb }, zone, Array.Empty<MailAttachment>(), Array.Empty<string>(), MailHtml.FromText(text), false, null, canWrite);
+    var drawn = PageOf($"See you then {smile} \u2600", _ => true);
+    var asRead = MailLayout.Text(drawn.Blocks).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
+    Ok(drawn.Notes.Count == 1 && !drawn.Notes[0].StartsWith("CHECK THIS FILE") && MailLayout.Check(drawn.Blocks, asRead).Passed,
+       "where every emoji can be drawn the text check passes and nothing is marked to be checked");
+    var joinedPage = PageOf($"Done {thumb}{tone} and {family}", _ => true);
+    Ok(joinedPage.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) == 1 && joinedPage.Notes[0].Contains("does not join them") && joinedPage.Notes[0].Contains($"'{thumb}{tone}' (U+1F44D U+1F3FD), '{family}' (U+1F468 U+200D U+1F469 U+200D U+1F467)")
+       && MailLayout.Check(joinedPage.Blocks, MailLayout.Text(joinedPage.Blocks).Replace(joiner, "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Passed,
+       "joined emoji are marked 'CHECK THIS FILE' and named; their parts, drawn side by side without the joining mark, still pass the text check");
+    var missing = PageOf($"Too hot {melting} today {melting} {smile}", c => c != 0x1FAE0);
+    var lost = MailLayout.Check(missing.Blocks, MailLayout.Text(missing.Blocks).Replace(melting, "\uFFFD").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    Ok(missing.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) == 1 && missing.Notes[0].Contains("no font this program uses on this computer has a shape") && missing.Notes[0].EndsWith($"Check them against the original: '{melting}' (U+1FAE0).")
+       && !lost.Passed && !lost.Problem.Any(c => char.IsSurrogate(c) && MailSymbols.Whole(lost.Problem) != lost.Problem),
+       "a character no font can draw is named in the log, once, and the text check fails without cutting an emoji in half in its message");
+    var allGone = PageOf(smile, _ => false);
+    Ok(allGone.Notes.Count == 1 && allGone.Notes[0].StartsWith("CHECK THIS FILE: no font") && PageOf("No emoji at all.", _ => true).Notes.Count == 1 && PageOf("No emoji at all.", _ => true).Notes[0].StartsWith("The email has emoji"),
+       "the note that emoji are drawn in one colour is given only for emoji that are drawn (here, the one in the subject)");
+    var fromHtml = MailHtml.FromHtml($"<p>Family {man}&zwj;{woman}&#x200D;{girl} and a&zwj;b</p>", Array.Empty<MailAttachment>());
+    Ok(MailLayout.Text(fromHtml.Blocks).Trim() == $"Family {family} and ab", "the joining mark written in HTML's own spelling is treated the same way");
+
+    string dir = Path.Combine(root, "emails with emoji");
+    Directory.CreateDirectory(dir);
+    File.WriteAllText(Path.Combine(dir, "Thanks.eml"), string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: Thanks", "Date: Fri, 4 Dec 2026 09:15:00 +0800",
+        "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: 8bit", "", $"All fixed {smile} {thumb}{tone} {melting}", ""), new System.Text.UTF8Encoding(false));
+    var when = new DateTime(2026, 12, 4, 10, 0, 0);
+    var engine = new FakeEngine();
+    string okLog = string.Join("\n", Converter.Run(new[] { dir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail()).Log);
+    string noFontLog = string.Join("\n", Converter.Run(new[] { dir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), new FakeMail { NoShapeFor = { 0x1FAE0 } }).Log);
+    Ok(okLog.Contains("Text check: all") && okLog.Contains($"Check them against the original: '{thumb}{tone}' (U+1F44D U+1F3FD).") && !okLog.Contains("no font") && okLog.Contains("The email has emoji.")
+       && noFontLog.Contains($"so each is drawn as an empty box or not at all. Check them against the original: '{melting}' (U+1FAE0)."),
+       "a whole conversion: the log names the joined emoji and, on a computer with no font for one, the character that could not be drawn");
 }
 try { Directory.Delete(root, true); } catch { }
 Console.WriteLine();

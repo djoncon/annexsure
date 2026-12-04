@@ -141,6 +141,8 @@ public static class Converter
         if (done == 0) return new ConvertResult(1, null, log);
         log.Add("");
         log.Add("Check each PDF against its original before using it. The original file remains the record.");
+        // Half an emoji left by itself (in a damaged email, say) cannot be written to a file: it is replaced by the mark for 'not a character'.
+        for (int i = 0; i < log.Count; i++) log[i] = MailSymbols.Whole(log[i]);
         File.WriteAllLines(Path.Combine(outDir, LogName), log);
         return new ConvertResult(failed == 0 ? 0 : 1, outDir, log);
     }
@@ -166,7 +168,7 @@ public static class Converter
         // Everything is made in a folder apart, and moved beside the user's documents only when the PDF is finished.
         string staging = Path.Combine(work.Folder, "attachments");
         var savedAs = AttachmentFiles.Save(toSave, staging);
-        var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml, attachments.Where(a => a.AttachedEmail).ToList());
+        var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml, attachments.Where(a => a.AttachedEmail).ToList(), renderer.CanWrite);
         string made = Path.Combine(work.Folder, "made.pdf");
         var readBack = renderer.Render(page.Blocks, page.Title, made);
         if (!File.Exists(made)) throw new ToolException("the PDF was not written");

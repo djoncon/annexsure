@@ -362,6 +362,8 @@ public sealed class WindowsFonts : IFontResolver
     /// <summary>A typewriter face, for text an email sets that way.</summary>
     public const string MonoFamily = "AnnexureToolsMono";
     const string Cjk = "AnnexureToolsCjk", Korean = "AnnexureToolsKorean", Thai = "AnnexureToolsThai", Indic = "AnnexureToolsIndic";
+    /// <summary>Windows' own fonts of emoji and of symbols. They are asked for only by an email's page.</summary>
+    const string Emoji = "AnnexureToolsEmoji", Symbol = "AnnexureToolsSymbol";
     static readonly string Dir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
 
     /// <summary>The font files to try for each family, in order. Which are present depends on the copy of Windows.</summary>
@@ -371,6 +373,8 @@ public sealed class WindowsFonts : IFontResolver
         [Korean] = new[] { "malgun.ttf", "gulim.ttc" },
         [Thai] = new[] { "LeelawUI.ttf", "tahoma.ttf" },
         [Indic] = new[] { "Nirmala.ttc", "Nirmala.ttf" },
+        [Emoji] = new[] { "seguiemj.ttf" },
+        [Symbol] = new[] { "seguisym.ttf" },
     };
 
     /// <summary>The family that has this letter.</summary>
@@ -382,6 +386,89 @@ public sealed class WindowsFonts : IFontResolver
         if ((c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F) || (c >= 0xAC00 && c <= 0xD7AF)) return Korean;
         if (c >= 0x2E80 && c <= 0xFFEF && !(c >= 0xD800 && c <= 0xF8FF)) return Cjk;
         return Family;
+    }
+
+    /// <summary>
+    /// The family to write a character of an email's page in: the usual one if its font has the character, and
+    /// otherwise the first of the others that has. If none has it, the usual one, which will draw an empty box.
+    /// </summary>
+    /// <param name="home">The family the surrounding text is in.</param>
+    public static string FamilyFor(int character, string home)
+    {
+        string usual = character <= 0xFFFF && FamilyFor((char)character) is var other && other != Family ? other : home;
+        if (character < 0x80 || Has(usual, character)) return usual;
+        foreach (string family in character > 0xFFFF ? new[] { Emoji, Symbol, Cjk, Family } : new[] { Family, Symbol, Emoji, Cjk, Korean, Thai, Indic })
+            if (Has(family, character)) return family;
+        return usual;
+    }
+
+    /// <summary>Whether a font this program uses has the character.</summary>
+    public static bool CanWrite(int character) => Has(FamilyFor(character, Family), character);
+
+    static readonly Dictionary<string, HashSet<int>> Coverage = new();
+
+    /// <summary>Whether the family's font has a shape for the character, by the font's own table.</summary>
+    static bool Has(string family, int character)
+    {
+        lock (Coverage)
+        {
+            if (!Coverage.TryGetValue(family, out var held))
+            {
+                held = new HashSet<int>();
+                try
+                {
+                    string? face = Files.TryGetValue(family, out var files) ? files.FirstOrDefault(f => File.Exists(Path.Combine(Dir, f))) : family == MonoFamily ? "cour.ttf" : "arial.ttf";
+                    if (face != null && File.Exists(Path.Combine(Dir, face))) ReadCoverage(FirstFace(File.ReadAllBytes(Path.Combine(Dir, face))), held);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is IndexOutOfRangeException || e is ArgumentException) { }
+                Coverage[family] = held;
+            }
+            return held.Contains(character);
+        }
+    }
+
+    /// <summary>Reads, from a font's 'cmap' table, every character the font has a shape for.</summary>
+    static void ReadCoverage(byte[] d, HashSet<int> held)
+    {
+        int U16(int p) => (d[p] << 8) | d[p + 1];
+        long U32(int p) => ((long)d[p] << 24) | ((long)d[p + 1] << 16) | ((long)d[p + 2] << 8) | d[p + 3];
+        int tables = U16(4), cmap = -1;
+        for (int i = 0; i < tables; i++)
+        {
+            int rec = 12 + 16 * i;
+            if (d[rec] == 'c' && d[rec + 1] == 'm' && d[rec + 2] == 'a' && d[rec + 3] == 'p') cmap = (int)U32(rec + 8);
+        }
+        if (cmap < 0) return;
+        int count = U16(cmap + 2);
+        for (int i = 0; i < count; i++)
+        {
+            int rec = cmap + 4 + 8 * i, platform = U16(rec), encoding = U16(rec + 2), at = cmap + (int)U32(rec + 4);
+            if (!(platform == 0 || (platform == 3 && encoding is 1 or 10))) continue;        // the tables that go by Unicode
+            int format = U16(at);
+            if (format == 4)
+            {
+                int segments = U16(at + 6) / 2, ends = at + 14, starts = ends + 2 * segments + 2, deltas = starts + 2 * segments, offsets = deltas + 2 * segments;
+                for (int s = 0; s < segments; s++)
+                {
+                    int start = U16(starts + 2 * s), end = U16(ends + 2 * s), delta = U16(deltas + 2 * s), offset = U16(offsets + 2 * s);
+                    for (int c = start; c <= end && c < 0xFFFF; c++)
+                    {
+                        int glyph = offset == 0 ? (c + delta) & 0xFFFF : U16(offsets + 2 * s + offset + 2 * (c - start));
+                        if (glyph != 0) held.Add(c);
+                    }
+                }
+            }
+            else if (format == 12)
+            {
+                long groups = U32(at + 12);
+                for (long g = 0; g < groups && g < 100_000; g++)
+                {
+                    int rec12 = at + 16 + 12 * (int)g;
+                    long start = U32(rec12), end = U32(rec12 + 4), glyph = U32(rec12 + 8);
+                    for (long c = start; c <= end && c <= 0x10FFFF; c++) if (glyph + (c - start) != 0) held.Add((int)c);
+                }
+            }
+        }
     }
 
     public FontResolverInfo? ResolveTypeface(string familyName, bool isBold, bool isItalic)

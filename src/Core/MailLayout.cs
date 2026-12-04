@@ -26,6 +26,9 @@ public interface IMailRenderer
     /// <summary>Whether these bytes are a picture that can be drawn.</summary>
     bool CanDraw(byte[] picture);
 
+    /// <summary>Whether a font this computer has can draw the character (given as its Unicode number).</summary>
+    bool CanWrite(int character);
+
     /// <summary>
     /// Writes the blocks to a new PDF, top to bottom. Returns the text of the finished PDF, read back from the
     /// file itself piece by piece in the order it is drawn, so that Core can check nothing was dropped.
@@ -94,6 +97,78 @@ public static class MailTime
     }
 }
 
+/// <summary>Emoji and other characters that a page may not be able to draw as the sender saw them.</summary>
+public static class MailSymbols
+{
+    /// <summary>The mark that joins two emoji into one picture. It has no shape of its own.</summary>
+    public const char Joiner = '\u200D';
+
+    /// <summary>Whether this is a symbol, or one half of a character written as two halves (as every newer emoji is).</summary>
+    public static bool IsPictureHalf(char c) => char.IsSurrogate(c) || (c >= 0x2190 && c <= 0x2BFF) || (c >= 0xFE00 && c <= 0xFE0F);
+
+    /// <summary>Every character of the text that takes ink, as its Unicode number: the two halves of an emoji count as the one character they make.</summary>
+    public static IEnumerable<int> Characters(string text) =>
+        All(text).Where(c => c > 0xFFFF || (!char.IsWhiteSpace((char)c) && !char.IsControl((char)c) && char.GetUnicodeCategory((char)c) != UnicodeCategory.Format));
+
+    static IEnumerable<int> All(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) yield return char.ConvertToUtf32(text[i], text[++i]);
+            else yield return text[i];
+        }
+    }
+
+    /// <summary>The character as text. Half an emoji left by itself is not a character, and is written as the mark for that.</summary>
+    public static string Written(int c) => c is >= 0xD800 and <= 0xDFFF ? "�" : char.ConvertFromUtf32(c);
+
+    /// <summary>The text with any half of an emoji that has lost its other half replaced by the mark for 'not a character'.</summary>
+    public static string Whole(string text) => text.Any(char.IsSurrogate) ? string.Concat(All(text).Select(Written)) : text;
+
+    static bool IsTone(int c) => c >= 0x1F3FB && c <= 0x1F3FF;
+    static bool IsFlagLetter(int c) => c >= 0x1F1E6 && c <= 0x1F1FF;
+    const int Keycap = 0x20E3;
+
+    /// <summary>
+    /// The emoji in the text that are made of more than one character: a skin tone on a hand, people joined into
+    /// a family, two letters that make a flag, a figure in a key. Each is given once, in the order first met.
+    /// </summary>
+    public static List<string> Joined(string text)
+    {
+        var found = new List<string>();
+        var all = All(text).ToList();
+        for (int i = 0; i < all.Count; i++)
+        {
+            int end = i;                                    // the last character of the one picture that starts at i
+            bool more = true;
+            while (more && end + 1 < all.Count)
+            {
+                int next = all[end + 1];
+                if (IsTone(next) || next == Keycap || (next >= 0xFE00 && next <= 0xFE0F)) end++;
+                else if (next == Joiner && end + 2 < all.Count) end += 2;
+                else if (IsFlagLetter(all[i]) && IsFlagLetter(next) && end == i) end++;
+                else more = false;
+            }
+            var parts = all.GetRange(i, end - i + 1).Where(c => c != Joiner && !(c >= 0xFE00 && c <= 0xFE0F)).ToList();
+            if (parts.Count > 1 && !(IsTone(all[i]) || all[i] == Keycap || all[i] == Joiner))
+            {
+                string whole = string.Concat(all.GetRange(i, end - i + 1).Select(Written));
+                if (!found.Contains(whole)) found.Add(whole);
+            }
+            if (parts.Count > 1) i = end;
+        }
+        return found;
+    }
+
+    /// <summary>The characters set out for the log, each with its Unicode numbers so that it can be found whatever shows the log.</summary>
+    public static string List(IReadOnlyList<string> characters, int most = 20)
+    {
+        string Numbers(string s) => string.Join(" ", All(s).Select(c => $"U+{c:X4}"));
+        string shown = string.Join(", ", characters.Take(most).Select(s => $"'{s}' ({Numbers(s)})"));
+        return characters.Count > most ? $"{shown}, and {characters.Count - most} more" : shown;
+    }
+}
+
 /// <summary>The result of checking the finished PDF's text against the email's.</summary>
 /// <param name="Words">How many words the page was given.</param>
 /// <param name="Characters">How many letters, figures and marks those words come to.</param>
@@ -111,7 +186,9 @@ public static class MailLayout
 
     /// <param name="savedAs">The name each attachment in 'listed' was saved under, in the same order.</param>
     /// <param name="notExtracted">Emails kept inside this one, which are named on the page but not saved.</param>
-    public static Page Build(Mail mail, MailZone zone, IReadOnlyList<MailAttachment> listed, IReadOnlyList<string> savedAs, MailBody body, bool fromHtml, IReadOnlyList<MailAttachment>? notExtracted = null)
+    /// <param name="canWrite">Says whether a font can draw a character. Null: every character can be drawn.</param>
+    public static Page Build(Mail mail, MailZone zone, IReadOnlyList<MailAttachment> listed, IReadOnlyList<string> savedAs, MailBody body, bool fromHtml, IReadOnlyList<MailAttachment>? notExtracted = null,
+        Func<int, bool>? canWrite = null)
     {
         var notes = new List<string>();
         var blocks = new List<MailBlock>();
@@ -153,8 +230,16 @@ public static class MailLayout
             notes.Add("CHECK THIS FILE: the email has text in a script written from right to left (Hebrew or Arabic, say). This program sets every letter down from left to right and does not join letters, so those words will not read as they should. Check them against the original.");
         if (all.Any(c => (c >= 0x0900 && c <= 0x0E7F) || (c >= 0x1000 && c <= 0x109F) || (c >= 0x1780 && c <= 0x17FF)))
             notes.Add("CHECK THIS FILE: the email has text in a script whose letters combine as they are written (Hindi, Tamil or Thai, say). This program does not combine them, so those words may not read as they should. Check them against the original.");
-        if (all.Any(char.IsSurrogate))
-            notes.Add("CHECK THIS FILE: the email uses emoji or other rare symbols, which this program may not be able to draw. Check them against the original.");
+        var joined = MailSymbols.Joined(all);
+        if (joined.Count > 0)
+            notes.Add("CHECK THIS FILE: the email has emoji that are several joined into one picture (a skin tone, a family or a flag, say). This program does not join them: it draws each part by itself, side by side. "
+                + $"Check them against the original: {MailSymbols.List(joined)}.");
+        var noShape = canWrite == null ? new List<string>() : MailSymbols.Characters(all).Where(c => !canWrite(c)).Distinct().Select(MailSymbols.Written).ToList();
+        if (noShape.Count > 0)
+            notes.Add("CHECK THIS FILE: no font this program uses on this computer has a shape for some of the email's characters, so each is drawn as an empty box or not at all. "
+                + $"Check them against the original: {MailSymbols.List(noShape)}.");
+        if (MailSymbols.Characters(all).Any(c => c >= 0x1F000 && (canWrite == null || canWrite(c))))
+            notes.Add("The email has emoji. Each is drawn in one colour, in the shape Windows' own emoji font gives it, which may differ from the picture the sender saw.");
         return new Page(blocks, subject.Length > 0 ? subject : "Email", body, fromHtml, listed.ToList(), notes);
     }
 
@@ -193,7 +278,14 @@ public static class MailLayout
         if (expected == found) return new TextCheck(words, expected.Length, "");
         int at = 0;
         while (at < expected.Length && at < found.Length && expected[at] == found[at]) at++;
-        string Near(string s) => s.Substring(Math.Max(0, at - 20), Math.Min(s.Length, at + 20) - Math.Max(0, at - 20));
+        string Near(string s)
+        {
+            int from = Math.Max(0, at - 20), to = Math.Min(s.Length, at + 20);
+            // An emoji is written as two halves: neither end of the piece quoted may fall between them.
+            if (from < to && char.IsLowSurrogate(s[from])) from++;
+            if (to > from && char.IsHighSurrogate(s[to - 1])) to--;
+            return s[from..to];
+        }
         string problem = at >= found.Length
             ? $"the PDF's text stops early, after {found.Length:N0} of {expected.Length:N0} characters (near '{Near(expected)}')"
             : at >= expected.Length

@@ -20,6 +20,10 @@ public sealed class FakeMail : IMailRenderer
 
     public bool CanDraw(byte[] picture) { Offered.Add(picture); return Draws; }
 
+    /// <summary>Characters no font has, as if this computer lacked them.</summary>
+    public HashSet<int> NoShapeFor = new();
+    public bool CanWrite(int character) => !NoShapeFor.Contains(character);
+
     public List<string> Render(IReadOnlyList<MailBlock> blocks, string title, string outPdf)
     {
         Pages.Add(blocks);

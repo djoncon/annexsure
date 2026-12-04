@@ -30,6 +30,8 @@ public sealed class MailRenderer : IMailRenderer
 
     public bool CanDraw(byte[] picture) => Drawable(picture) != null;
 
+    public bool CanWrite(int character) => WindowsFonts.CanWrite(character);
+
     /// <summary>
     /// The picture in a form that can be put on the page, or null. A kind the PDF library does not read (a GIF, say)
     /// is handed to Windows' own picture reader on this computer and kept as a PNG. Only the bytes given are read.
@@ -205,7 +207,8 @@ public sealed class MailRenderer : IMailRenderer
         foreach (var run in runs)
         {
             // Text set as typed keeps its spaces: an ordinary space would be closed up, so each is made one that is not.
-            string[] lines = (run.Mono ? run.Text.Replace(' ', '\u00A0') : run.Text).Split('\n');
+            // The mark that joins emoji into one picture has no shape, and this program does not join them: it is not written.
+            string[] lines = (run.Mono ? run.Text.Replace(' ', '\u00A0') : run.Text).Replace("\u200D", "").Split('\n');
             for (int l = 0; l < lines.Length; l++)
             {
                 if (l > 0) paragraph.AddLineBreak();
@@ -226,13 +229,18 @@ public sealed class MailRenderer : IMailRenderer
     {
         string home = mono ? Mono : WindowsFonts.Family, family = home;
         int start = 0;
-        for (int i = 0; i < text.Length; i++)
+        for (int i = 0; i < text.Length;)
         {
-            char c = text[i];
-            string f = c is ' ' or '\u200B' ? family : WindowsFonts.FamilyFor(c) is var other && other != WindowsFonts.Family ? other : home;
-            if (f == family) continue;
-            if (i > start) yield return (text[start..i], family);
-            start = i; family = f;
+            // An emoji is written as two halves that only mean something together, so they are taken together.
+            bool pair = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
+            int c = pair ? char.ConvertToUtf32(text[i], text[i + 1]) : text[i];
+            string f = c is ' ' or 0x200B ? family : WindowsFonts.FamilyFor(c, home);
+            if (f != family)
+            {
+                if (i > start) yield return (text[start..i], family);
+                start = i; family = f;
+            }
+            i += pair ? 2 : 1;
         }
         if (text.Length > start) yield return (text[start..], family);
     }
@@ -249,7 +257,7 @@ public sealed class MailRenderer : IMailRenderer
         {
             bool noSpaces = c >= 0x2E80 && c <= 0xFFEF && !(c >= 0xAC00 && c <= 0xF8FF);       // Chinese and Japanese are written without spaces
             if (c == ' ') sinceBreak = 0;
-            else if ((noSpaces && sinceBreak > 0) || sinceBreak >= every) { made.Append('\u200B'); sinceBreak = 0; }
+            else if (((noSpaces && sinceBreak > 0) || sinceBreak >= every) && !char.IsLowSurrogate(c)) { made.Append('\u200B'); sinceBreak = 0; }
             made.Append(c);
             if (c != ' ') sinceBreak++;
         }
@@ -321,6 +329,8 @@ public sealed class MailRenderer : IMailRenderer
         static string Letters(string hex)
         {
             var text = new StringBuilder();
+            // The PDF library writes a character beyond the first 65,536 (an emoji, say) as its number, in five or six digits.
+            if (hex.Length is 5 or 6 && int.Parse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture) is var number && number is > 0xFFFF and <= 0x10FFFF) return char.ConvertFromUtf32(number);
             for (int i = 0; i + 4 <= hex.Length; i += 4) text.Append((char)int.Parse(hex.AsSpan(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
             return text.ToString();
         }
