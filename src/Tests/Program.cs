@@ -539,7 +539,16 @@ string FieldRuns(params string[] pieces) =>
        && Check("unc2.docx", null, ("word/_rels/document.xml.rels", Rels("oleObject", "file://fileserver/share/book.xlsx"))).Refusals.Count == 1,
        "so is a picture or a linked object on a network share, however the address is written");
     var local = Check("local.docx", null, ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "file:///C:\\Templates\\Letter.dotx")));
-    Ok(local.Refusals.Count == 0 && local.Notes.Count == 1 && local.Notes[0].Contains("on this computer"), "a template on the computer itself is allowed, and noted for the log");
+    Ok(local.Refusals.Count == 0 && local.Notes.Count == 1 && local.Notes[0].Contains("on this computer") && !local.Notes[0].Contains("CHECK"), "a template on the computer itself is allowed, and noted for the log");
+    var localPicture = Check("localpicture.docx", null, ("word/_rels/document.xml.rels", Rels("image", "file:///C:\\Pictures\\seal.png")));
+    var localField = Check("localfield.docx", FieldRuns(" INCLUDEPICTURE &quot;C:\\\\Pictures\\\\seal.png&quot; "));
+    Ok(localPicture.Refusals.Count == 0 && localPicture.Notes.Single().StartsWith("CHECK THIS FILE") && localField.Refusals.Count == 0 && localField.Notes.Single().StartsWith("CHECK THIS FILE"),
+       "a linked picture on the computer itself is allowed but marked 'CHECK THIS FILE', since the PDF then depends on what is at that place");
+    Func<char, bool> mapped = letter => char.ToUpperInvariant(letter) == 'S';
+    var onMapped = WordCheck.Inspect(MakeDocx(D("mapped.docx"), parts: ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "file:///S:\\Templates\\Letter.dotx"))), mapped);
+    Ok(onMapped.Refusals.Count == 1 && onMapped.Refusals[0].Contains("network share") && WordCheck.IsRemote("s:\\Templates\\Letter.dotx", mapped) && WordCheck.IsRemote("file://localhost/S:/a.dotx", mapped)
+       && !WordCheck.IsRemote("T:\\Templates\\Letter.dotx", mapped) && WordCheck.Inspect(MakeDocx(D("mapped2.docx"), FieldRuns(" INCLUDETEXT &quot;S:\\\\Shared\\\\terms.docx&quot; ")), mapped).Refusals.Count == 1,
+       "a drive letter that is a mapped network drive counts as a network location and is refused, template included");
     Ok(Check("field.docx", FieldRuns(" INCLUDE", "PICTURE  &quot;https://exam", "ple.org/pixel.png&quot; \\d ")).Refusals.Count == 1,
        "a field that brings in a picture from the internet is refused, even with its instruction split into pieces");
     Ok(Check("field2.docx", "<w:p><w:fldSimple w:instr=\"INCLUDETEXT &quot;\\\\\\\\fileserver\\\\share\\\\terms.docx&quot;\"/></w:p>").Refusals.Count == 1

@@ -20,7 +20,8 @@ public static class WordCheck
     static readonly HashSet<string> BringsIn = new(StringComparer.OrdinalIgnoreCase) { "INCLUDEPICTURE", "INCLUDETEXT", "IMPORT", "LINK", "RD" };
     static readonly HashSet<string> RunsAProgram = new(StringComparer.OrdinalIgnoreCase) { "DDE", "DDEAUTO" };
 
-    public static WordFindings Inspect(string path)
+    /// <param name="isNetworkDrive">Says whether a drive letter is a mapped network drive. Null: ask the computer.</param>
+    public static WordFindings Inspect(string path, Func<char, bool>? isNetworkDrive = null)
     {
         var findings = new WordFindings(new List<string>(), new List<string>());
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -40,8 +41,8 @@ public static class WordCheck
             {
                 foreach (var entry in zip.Entries)
                 {
-                    if (entry.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) Relationships(entry, findings);
-                    else if (IsWordPart(entry)) Fields(entry, findings);
+                    if (entry.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) Relationships(entry, findings, isNetworkDrive);
+                    else if (IsWordPart(entry)) Fields(entry, findings, isNetworkDrive);
                 }
             }
             catch (Exception e) when (e is XmlException || e is InvalidDataException)
@@ -111,7 +112,7 @@ public static class WordCheck
         XmlReader.Create(entry.Open(), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CloseInput = true });
 
     /// <summary>A document says in its relationship parts what it uses from outside itself. A link the reader clicks is harmless; anything else is loaded.</summary>
-    static void Relationships(ZipArchiveEntry entry, WordFindings findings)
+    static void Relationships(ZipArchiveEntry entry, WordFindings findings, Func<char, bool>? isNetworkDrive)
     {
         using var xml = Open(entry);
         while (xml.Read())
@@ -130,15 +131,18 @@ public static class WordCheck
                 "frame" => "a web page",
                 _ => "other content",
             };
-            if (IsRemote(target))
+            if (IsRemote(target, isNetworkDrive))
                 findings.Refusals.Add($"the document links to {what} kept on the internet or a network share ({Shorten(target)}). Word would fetch it on opening the document, so the document was not opened");
+            else if (what == "a template")
+                findings.Notes.Add($"The document is attached to a template on this computer ({Shorten(target)}).");
             else
-                findings.Notes.Add($"The document links to {what} kept outside it, on this computer ({Shorten(target)}).");
+                // The picture or object is not in the document, so what the PDF shows depends on what is at that place on this computer.
+                findings.Notes.Add($"CHECK THIS FILE: the document links to {what} kept outside it, on this computer ({Shorten(target)}). What the PDF shows there depends on that file, so check that part against the original.");
         }
     }
 
     /// <summary>A field can bring in a picture or text when the document opens. Its instruction may be split across several runs, so the pieces are joined first.</summary>
-    static void Fields(ZipArchiveEntry entry, WordFindings findings)
+    static void Fields(ZipArchiveEntry entry, WordFindings findings, Func<char, bool>? isNetworkDrive)
     {
         var open = new Stack<(StringBuilder Text, bool Nested)>();
         using var xml = Open(entry);
@@ -148,7 +152,7 @@ public static class WordCheck
             switch (xml.LocalName)
             {
                 case "fldSimple":
-                    Field(Attribute(xml, "instr"), false, findings);
+                    Field(Attribute(xml, "instr"), false, findings, isNetworkDrive);
                     break;
                 case "fldChar":
                     string state = Attribute(xml, "fldCharType");
@@ -160,7 +164,7 @@ public static class WordCheck
                     else if (state == "end" && open.Count > 0)
                     {
                         var done = open.Pop();
-                        Field(done.Text.ToString(), done.Nested, findings);
+                        Field(done.Text.ToString(), done.Nested, findings, isNetworkDrive);
                     }
                     break;
                 case "instrText":
@@ -169,7 +173,7 @@ public static class WordCheck
                     break;
             }
         }
-        while (open.Count > 0) { var left = open.Pop(); Field(left.Text.ToString(), left.Nested, findings); }
+        while (open.Count > 0) { var left = open.Pop(); Field(left.Text.ToString(), left.Nested, findings, isNetworkDrive); }
     }
 
     static string Attribute(XmlReader xml, string localName)
@@ -183,7 +187,7 @@ public static class WordCheck
         return value;
     }
 
-    static void Field(string instruction, bool nested, WordFindings findings)
+    static void Field(string instruction, bool nested, WordFindings findings, Func<char, bool>? isNetworkDrive)
     {
         var words = Regex.Matches(instruction, "\"([^\"]*)\"|(\\S+)").Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).ToList();
         if (words.Count == 0) return;
@@ -203,18 +207,32 @@ public static class WordCheck
         var sources = words.Skip(1).Where(w => !(w.Length >= 2 && w[0] == '\\' && w[1] != '\\')).Select(w => w.Replace("\\\\", "\\")).ToList();
         foreach (var source in sources)
         {
-            if (IsRemote(source))
+            if (IsRemote(source, isNetworkDrive))
                 findings.Refusals.Add($"the document holds a field that brings in content from the internet or a network share ({Shorten(source)}). Word would fetch it, so the document was not opened");
             else if (source.Contains('\\') || source.Contains('/') || source.Contains('.'))
-                findings.Notes.Add($"The document holds a field that brings in a file from this computer ({Shorten(source)}). Every field was locked, so it shows what was last saved.");
+                findings.Notes.Add($"CHECK THIS FILE: the document holds a field that brings in a file from this computer ({Shorten(source)}). What the PDF shows there depends on that file, so check that part against the original.");
         }
     }
 
     /// <summary>
     /// True unless the address is plainly a file on this computer: a drive letter, a path beside the document, or file:///.
     /// Anything with another scheme (http, https, ftp and the rest), or naming a server (\\server\share, file://server/), counts as remote.
+    /// So does a drive letter that is a mapped network drive.
     /// </summary>
-    public static bool IsRemote(string target)
+    public static bool IsRemote(string target, Func<char, bool>? isNetworkDrive = null)
+    {
+        if (ElsewhereByAddress(target)) return true;
+        var drive = Regex.Match(target.Trim().Trim('"').Trim().Replace('\\', '/'), @"^(?:file:/*(?:localhost/)?)?([A-Za-z]):", RegexOptions.IgnoreCase);
+        return drive.Success && (isNetworkDrive ?? IsNetworkDrive)(drive.Groups[1].Value[0]);
+    }
+
+    static bool IsNetworkDrive(char letter)
+    {
+        try { return new DriveInfo(letter + ":\\").DriveType == DriveType.Network; }
+        catch (Exception e) when (e is ArgumentException || e is IOException || e is UnauthorizedAccessException) { return false; }
+    }
+
+    static bool ElsewhereByAddress(string target)
     {
         string t = target.Trim().Trim('"').Trim();
         try { t = Uri.UnescapeDataString(t); } catch (UriFormatException) { }
