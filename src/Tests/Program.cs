@@ -899,8 +899,8 @@ Console.WriteLine("--- reading emails (.eml) ---");
        && htmlAndText.TextBody == "Plain version." && htmlAndText.HtmlBody == "<p>HTML version.</p>" && htmlAndText.Attachments.Single().Name == "Quote.pdf",
        "an ordinary email, with two versions of one body and an attachment, has no such mark: the two versions are one text, not two");
     Ok(parts.HtmlBody.Contains("https://example.org/track.gif"), "the HTML is handed on exactly as written, remote picture and all: making it safe is the next step's job, and nothing is fetched here");
-    Ok(parts.Attachments.Select(a => a.Name).SequenceEqual(new[] { "inline-logo@example.org", "Devis r\u00E9vis\u00E9.pdf", "A very long name for the notes that the sender's mail program split in two.txt", "attached message.eml", "unnamed attachment" }),
-       "every attachment is listed, with a name in another alphabet or split over several pieces put back together");
+    Ok(parts.Attachments.Select(a => a.Name).SequenceEqual(new[] { "inline-logo@example.org.png", "Devis r\u00E9vis\u00E9.pdf", "A very long name for the notes that the sender's mail program split in two.txt", "attached message.eml", "unnamed attachment" }),
+       "every attachment is listed, with a name in another alphabet or split over several pieces put back together; a picture with no name is given one that says what kind it is");
     Ok(parts.Attachments[0].Data.SequenceEqual(png) && parts.Attachments[0].Inline && parts.Attachments[0].ContentId == "logo@example.org" && parts.Attachments[0].ContentType == "image/png"
        && parts.Attachments[1].Data.SequenceEqual(pdf) && !parts.Attachments[1].Inline && System.Text.Encoding.ASCII.GetString(parts.Attachments[2].Data) == "Notes kept as a file.",
        "an attachment's bytes come out exactly, and a picture that belongs in the body is marked as such, with the name the body uses for it");

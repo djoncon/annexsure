@@ -165,7 +165,8 @@ public static class EmlReader
         // Everything else travels with the email as a file: nothing is left out without being listed.
         string name = !string.IsNullOrWhiteSpace(fileName) ? fileName!.Trim()
             : type == "message/rfc822" ? "attached message.eml"
-            : contentId.Length > 0 ? $"inline-{contentId}"
+            : contentId.Length > 0 ? $"inline-{contentId}" + type switch
+                { "image/png" => ".png", "image/jpeg" or "image/jpg" => ".jpg", "image/gif" => ".gif", "image/bmp" => ".bmp", "image/webp" => ".webp", "image/tiff" => ".tif", _ => "" }
             : "unnamed attachment";
         bool inline = placing == "inline" || (placing.Length == 0 && contentId.Length > 0);
         mail.Attachments.Add(new MailAttachment(name, content, type, contentId, inline));
