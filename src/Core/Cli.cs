@@ -17,6 +17,8 @@ public static class Cli
           Annexsure new-list "path\folder"                 make a pre-filled list from a folder
           Annexsure template "path\folder"                 make a blank list in a folder
           Annexsure convert "path\folder or files"         turn the Word documents and emails there into PDFs
+          Annexsure convert "path" --timezone "+10:00"     the same, with the sent times of emails shown in that time zone
+                                                           (an offset, a place such as "Australia/Perth", or Windows' name for the zone)
           Annexsure setup                                  make, or find, your service's defaults spreadsheet
           Annexsure sample                                 build a sample bundle from invented documents, to see what comes out
         """;

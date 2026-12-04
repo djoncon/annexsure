@@ -1469,6 +1469,10 @@ Console.WriteLine("--- converting emails ---");
     Ok(code == 0 && sw.ToString().Contains("(given with --timezone)") && typed.Lines(0).Contains("Sent: 3 December 2026, 4:35 pm (UTC+10:30)") && code2 == 0 && typed2.Lines(0).Contains("Sent: 3 December 2026, 6:05 am (UTC+00:00)"),
        "'convert --timezone' takes the place of the zone in the defaults spreadsheet");
     sw = new StringWriter();
+    Cli.Run(new[] { "convert" }, engine, sw, null, prog, null, new FakeMail());
+    Ok(sw.ToString().Contains("--timezone \"+10:00\"") && sw.ToString().Contains("a place such as \"Australia/Perth\"") && MailTime.Resolve("+10:00").Name.StartsWith("UTC+10:00"),
+       "the usage text shown when 'convert' is given nothing to convert names '--timezone' and the forms it takes");
+    sw = new StringWriter();
     code = Cli.Run(new[] { "convert", one, "--timezone", "Sydney time" }, engine, sw, null, prog, null, new FakeMail());
     Ok(code != 0 && sw.ToString().Contains("'Sydney time'") && sw.ToString().Contains("is not one this program knows") && !sw.ToString().Contains("Converted:"),
        "a time zone the program does not know stops the run before anything is converted, with a message saying what it accepts");
