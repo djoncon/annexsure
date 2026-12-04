@@ -1516,6 +1516,33 @@ Console.WriteLine("--- an email whose HTML is cut short ---");
        && onlyLog.Contains("CHECK THIS FILE: the email's HTML opens a 'script' element and never closes it. Whatever follows it in the email could not be told apart from it, and was left out of the page."),
        "with no plain-text version there is nothing to fall back to: the page shows what came before the script, and the log says the rest was left out");
 }
+Console.WriteLine("--- a moving picture in an email ---");
+{
+    string dir = Path.Combine(root, "emails with a moving picture");
+    Directory.CreateDirectory(dir);
+    byte[] moving = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+    string written = "data:image/png;base64," + Convert.ToBase64String(moving);
+    string path = Path.Combine(dir, "Moving.eml");
+    File.WriteAllText(path, string.Join("\r\n",
+        "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The door, opening and closing", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+        "Content-Type: multipart/related; boundary=\"rel\"", "", "--rel", "Content-Type: text/html; charset=utf-8", "",
+        "<p>Watch the door.</p><img src=\"cid:door@invented.example\"><img src=\"" + written + "\">", "--rel",
+        "Content-Type: image/gif", "Content-ID: <door@invented.example>", "Content-Disposition: inline; filename=door.gif", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(moving), "--rel--", ""));
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 4, 12, 0, 0);
+    var still = new FakeMail();
+    var stillRes = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, still);
+    var moves = new FakeMail { Moving = true };
+    var movesRes = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), moves);
+    string stillLog = string.Join("\n", stillRes.Log), movesLog = string.Join("\n", movesRes.Log);
+    Ok(moves.Pages[0].OfType<MailPicture>().Count() == 2 && movesLog.Contains("Pictures drawn: 2, each from bytes inside the email.")
+       && movesLog.Contains("Pictures of which only the first frame is drawn: 2 ('door.gif', a picture written into the body). Each holds more than one frame (a moving picture, say), and a page cannot move."),
+       "a moving picture is drawn, and the log says that only its first frame is on the page, naming it");
+    Ok(File.ReadAllBytes(Path.Combine(movesRes.OutputFolder!, "Moving (from eml) - attachments", "door.gif")).SequenceEqual(moving) && moves.Lines(0).Contains("Attachments (1):\n1. door.gif (70 bytes)"),
+       "a moving picture that came as a part of the email is also saved whole with the attachments, and listed on the page");
+    Ok(still.Pages[0].OfType<MailPicture>().Count() == 2 && !stillLog.Contains("only the first frame") && stillLog.Contains("Attachments: none.") && Directory.GetDirectories(stillRes.OutputFolder!).Length == 0,
+       "a picture that does not move is drawn as before: no note, and it is not saved a second time as an attachment");
+}
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

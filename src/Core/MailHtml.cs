@@ -16,6 +16,11 @@ public sealed class MailBody
     public List<PictureSource> PicturesNotShown = new();
     /// <summary>Pictures inside the email that could not be drawn. They stay in the list of attachments.</summary>
     public int PicturesNotDrawn;
+    /// <summary>
+    /// The names of pictures that hold more than one frame (a moving picture, say), of which only the first is
+    /// drawn. One that came as a part of the email stays in the list of attachments, so that it is saved whole.
+    /// </summary>
+    public List<string> FirstFrameOnly = new();
     /// <summary>Passages the email marks as not to be displayed. They are not shown here either.</summary>
     public int HiddenPassages;
     /// <summary>
@@ -119,7 +124,8 @@ public static class MailHtml
     }
 
     /// <param name="canDraw">Says whether a picture's bytes can be drawn. Null: every picture can.</param>
-    public static MailBody FromHtml(string html, IReadOnlyList<MailAttachment> attachments, Func<byte[], bool>? canDraw = null)
+    /// <param name="onlyFirstFrame">Says whether a picture holds more than one frame, of which only the first is drawn. Null: none does.</param>
+    public static MailBody FromHtml(string html, IReadOnlyList<MailAttachment> attachments, Func<byte[], bool>? canDraw = null, Func<byte[], bool>? onlyFirstFrame = null)
     {
         var body = new MailBody();
         var output = body.Blocks;
@@ -190,7 +196,8 @@ public static class MailHtml
                         Flush();
                         output.Add(new MailPicture(held.Data, held.Name));
                         body.PicturesShown++;
-                        body.Drawn.Add(held.ContentId);
+                        if (onlyFirstFrame != null && onlyFirstFrame(held.Data)) body.FirstFrameOnly.Add(Clean(held.Name).Replace('\n', ' '));
+                        else body.Drawn.Add(held.ContentId);
                     }
                     else
                     {
@@ -214,6 +221,7 @@ public static class MailHtml
                     Flush();
                     output.Add(new MailPicture(data, name));
                     body.PicturesShown++;
+                    if (onlyFirstFrame != null && onlyFirstFrame(data)) body.FirstFrameOnly.Add("a picture written into the body");
                     return;
                 }
             }

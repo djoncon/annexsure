@@ -26,6 +26,12 @@ public interface IMailRenderer
     /// <summary>Whether these bytes are a picture that can be drawn.</summary>
     bool CanDraw(byte[] picture);
 
+    /// <summary>
+    /// Whether the picture holds more than one frame (a moving picture, say). Only the first is drawn, since a page
+    /// cannot move.
+    /// </summary>
+    bool OnlyFirstFrame(byte[] picture);
+
     /// <summary>Whether a font this computer has can draw the character (given as its Unicode number).</summary>
     bool CanWrite(int character);
 

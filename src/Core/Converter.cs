@@ -157,7 +157,7 @@ public static class Converter
         if (renderer == null) throw new ToolException("emails can be turned into PDFs only by the Windows program");
 
         bool fromHtml = mail.HtmlBody.Trim().Length > 0;
-        var body = fromHtml ? MailHtml.FromHtml(mail.HtmlBody, mail.Attachments, renderer.CanDraw) : MailHtml.FromText(mail.TextBody);
+        var body = fromHtml ? MailHtml.FromHtml(mail.HtmlBody, mail.Attachments, renderer.CanDraw, renderer.OnlyFirstFrame) : MailHtml.FromText(mail.TextBody);
         // An HTML body that came to nothing, or that was cut short by an element it never closes, is not relied on where
         // the email also carries its words as plain text: the page is drawn from the plain text, in full.
         string cutShortBy = "";
@@ -206,6 +206,9 @@ public static class Converter
             ? $"Text check: all {check.Words:N0} words given to the page ({check.Characters:N0} characters) were read back from the finished PDF, in order."
             : $"CHECK THIS FILE: the text check failed: {check.Problem}. Compare the PDF with the original email.");
         if (body.PicturesShown > 0) notes.Add($"Pictures drawn: {body.PicturesShown}, each from bytes inside the email.");
+        if (body.FirstFrameOnly.Count > 0)
+            notes.Add($"Pictures of which only the first frame is drawn: {body.FirstFrameOnly.Count} ({string.Join(", ", body.FirstFrameOnly.Select(n => n.StartsWith("a picture") ? n : $"'{n}'"))}). "
+                + "Each holds more than one frame (a moving picture, say), and a page cannot move. One that came as a part of the email is also saved whole with the attachments.");
         if (body.PicturesNotShown.Count > 0)
             notes.Add($"Pictures not shown: {body.PicturesNotShown.Count} ("
                 + string.Join(", ", body.PicturesNotShown.GroupBy(k => k).OrderBy(g => g.Key).Select(g => $"{g.Count()} {MailHtml.Describe(g.Key)}"))

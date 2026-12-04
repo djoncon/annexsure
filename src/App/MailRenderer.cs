@@ -28,7 +28,12 @@ public sealed class MailRenderer : IMailRenderer
     /// <summary>What each picture asked about became, so that it is worked out once.</summary>
     readonly Dictionary<byte[], byte[]?> _drawable = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>The pictures asked about that hold more than one frame.</summary>
+    readonly HashSet<byte[]> _moving = new(ReferenceEqualityComparer.Instance);
+
     public bool CanDraw(byte[] picture) => Drawable(picture) != null;
+
+    public bool OnlyFirstFrame(byte[] picture) => Drawable(picture) != null && _moving.Contains(picture);
 
     public bool CanWrite(int character) => WindowsFonts.CanWrite(character);
 
@@ -45,8 +50,17 @@ public sealed class MailRenderer : IMailRenderer
             if (SensibleSize(picture))
             {
                 byte[] prepared = Prepared(picture);
-                if (Opens(prepared)) made = prepared;
-                else if (ThroughWindows(picture).GetAwaiter().GetResult() is byte[] png && Opens(png)) made = png;
+                if (Opens(prepared))
+                {
+                    made = prepared;
+                    if (MovingPng(picture)) _moving.Add(picture);
+                }
+                else
+                {
+                    var (png, frames) = ThroughWindows(picture).GetAwaiter().GetResult();
+                    if (png != null && Opens(png)) made = png;
+                    if (made != null && frames > 1) _moving.Add(picture);
+                }
             }
         }
         catch { made = null; }
@@ -65,7 +79,7 @@ public sealed class MailRenderer : IMailRenderer
     }
 
     /// <summary>The picture as a PNG, made by Windows. Of a moving picture, the first frame. See-through areas become white.</summary>
-    static async Task<byte[]?> ThroughWindows(byte[] picture)
+    static async Task<(byte[]? Png, uint Frames)> ThroughWindows(byte[] picture)
     {
         using var source = new InMemoryRandomAccessStream();
         using (var writer = new DataWriter(source.GetOutputStreamAt(0)))
@@ -77,11 +91,12 @@ public sealed class MailRenderer : IMailRenderer
         source.Seek(0);
         var decoder = await BitmapDecoder.CreateAsync(source);
         uint w = decoder.PixelWidth, h = decoder.PixelHeight;
-        if (w == 0 || h == 0 || w > 20000 || h > 20000 || (long)w * h > 60_000_000) return null;
+        uint frames = decoder.FrameCount;
+        if (w == 0 || h == 0 || w > 20000 || h > 20000 || (long)w * h > 60_000_000) return (null, frames);
         var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(),
             ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
         byte[] bgra = data.DetachPixelData();
-        if (bgra.Length != (long)w * h * 4) return null;
+        if (bgra.Length != (long)w * h * 4) return (null, frames);
         for (int i = 0; i + 3 < bgra.Length; i += 4)
         {
             int a = bgra[i + 3];
@@ -100,7 +115,22 @@ public sealed class MailRenderer : IMailRenderer
         await reader.LoadAsync(size);
         var bytes = new byte[size];
         reader.ReadBytes(bytes);
-        return bytes;
+        return (bytes, frames);
+    }
+
+    /// <summary>Whether a PNG is a moving one: it says so in a part named 'acTL' that comes before the picture itself.</summary>
+    static bool MovingPng(byte[] d)
+    {
+        if (d.Length < 16 || d[0] != 0x89 || d[1] != 'P' || d[2] != 'N' || d[3] != 'G') return false;
+        for (long p = 8; p + 8 <= d.Length;)
+        {
+            long length = (uint)(d[p] << 24 | d[p + 1] << 16 | d[p + 2] << 8 | d[p + 3]);
+            string kind = Encoding.ASCII.GetString(d, (int)p + 4, 4);
+            if (kind == "acTL") return true;
+            if (kind is "IDAT" or "IEND") return false;
+            p += 12 + length;
+        }
+        return false;
     }
 
     /// <summary>A photograph loses its camera notes (where and when it was taken) before it is drawn, as in a bundle.</summary>
