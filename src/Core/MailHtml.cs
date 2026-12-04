@@ -1,0 +1,481 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace AnnexureTools;
+
+/// <summary>Where a picture in an email's body says it is to be found.</summary>
+public enum PictureSource { InsideTheEmail, WrittenIntoTheBody, WebAddress, NetworkShare, FileOnAComputer, Other }
+
+/// <summary>An email's body as plain building blocks, and what was left out of it on the way.</summary>
+public sealed class MailBody
+{
+    public List<MailBlock> Blocks = new();
+    public int PicturesShown;
+    /// <summary>One entry for each picture that was not shown, saying where the email wanted it fetched from.</summary>
+    public List<PictureSource> PicturesNotShown = new();
+    /// <summary>Pictures inside the email that could not be drawn. They stay in the list of attachments.</summary>
+    public int PicturesNotDrawn;
+    /// <summary>Passages the email marks as not to be displayed. They are not shown here either.</summary>
+    public int HiddenPassages;
+    /// <summary>
+    /// Empty, or the name of an element (a script, say) that the HTML opens and never closes. Nothing after it can
+    /// be told apart from its contents, so the rest of the body was left out.
+    /// </summary>
+    public string CutShortBy = "";
+    /// <summary>The content IDs of the attachments that were drawn in the body.</summary>
+    public HashSet<string> Drawn = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// Turns the HTML of an email's body into plain building blocks: paragraphs, simple tables, and pictures. Nothing
+/// of the HTML itself is passed on, so no script, style sheet, frame, form or link to anything outside can reach
+/// the PDF. A picture is taken only from bytes inside the email. A picture the email wants fetched from anywhere
+/// else (the web, a network share, a file on a computer) is never fetched or opened: a line says it is not shown.
+/// </summary>
+public static class MailHtml
+{
+    /// <summary>Elements whose contents are not text to be read: they are skipped whole.</summary>
+    static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "script", "style", "head", "title", "textarea", "select", "svg", "math", "object", "embed", "iframe", "frame", "frameset", "noframes", "noscript",
+        "template", "applet", "audio", "video", "canvas", "map", "xml", "datalist", "button", "option", "optgroup", "meta", "link", "base",
+    };
+    static readonly HashSet<string> Void = new(StringComparer.OrdinalIgnoreCase)
+        { "br", "img", "hr", "input", "col", "wbr", "area", "source", "track", "param", "meta", "link", "base", "embed", "frame" };
+    static readonly HashSet<string> Blocky = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "blockquote", "pre", "center", "section", "article", "header", "footer", "address",
+        "dl", "dt", "dd", "form", "fieldset", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "main", "aside", "nav", "figure", "figcaption",
+    };
+
+    public static PictureSource Classify(string source)
+    {
+        string s = source.Trim().Trim('"', '\'').Trim();
+        if (s.StartsWith("cid:", StringComparison.OrdinalIgnoreCase)) return PictureSource.InsideTheEmail;
+        if (s.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return PictureSource.WrittenIntoTheBody;
+        string slashes = s.Replace('\\', '/');
+        if (slashes.StartsWith("//")) return s.StartsWith("\\\\") ? PictureSource.NetworkShare : PictureSource.WebAddress;
+        var scheme = Regex.Match(s, @"^([A-Za-z][A-Za-z0-9+.\-]*):");
+        if (!scheme.Success || scheme.Groups[1].Length == 1) return PictureSource.FileOnAComputer;       // a path, with or without a drive letter
+        string name = scheme.Groups[1].Value.ToLowerInvariant();
+        if (name is "http" or "https" or "ftp" or "ftps" or "ws" or "wss") return PictureSource.WebAddress;
+        if (name == "file") return WordCheck.IsRemote(s, _ => false) ? PictureSource.NetworkShare : PictureSource.FileOnAComputer;
+        return PictureSource.Other;
+    }
+
+    public static string Describe(PictureSource source) => source switch
+    {
+        PictureSource.WebAddress => "at a web address",
+        PictureSource.NetworkShare => "on a network share",
+        PictureSource.FileOnAComputer => "in a file on a computer",
+        PictureSource.InsideTheEmail => "named as inside the email, but not there",
+        PictureSource.WrittenIntoTheBody => "written into the body in a form that could not be read",
+        _ => "somewhere this program does not know how to describe",
+    };
+
+    /// <summary>A plain-text body: a paragraph for each run of lines, with the line breaks kept.</summary>
+    public static MailBody FromText(string text)
+    {
+        var body = new MailBody();
+        foreach (var paragraph in Regex.Split(text.Replace("\r\n", "\n").Replace('\r', '\n'), @"\n[ \t]*\n"))
+        {
+            string clean = Clean(paragraph).Trim('\n');
+            if (clean.Trim().Length > 0) body.Blocks.Add(new MailParagraph(new List<MailRun> { new(clean) }));
+        }
+        return body;
+    }
+
+    /// <summary>Takes out what cannot be drawn: control characters, and characters that have no shape of their own (among them the soft hyphen).</summary>
+    public static string Clean(string text)
+    {
+        var kept = new StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            if (c == '\t') { kept.Append(' '); continue; }
+            if (c != '\n' && (char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format)) continue;
+            kept.Append(c);
+        }
+        return kept.ToString();
+    }
+
+    sealed class Element
+    {
+        public string Tag = "";
+        public bool Bold, Italic, Underline, Mono, Pre, Hidden;
+        public int Heading, Indent;
+        public string? Link;
+        public int LinkStart;
+    }
+
+    sealed class TableInProgress
+    {
+        public List<List<List<MailBlock>>> Rows = new();
+        public List<MailBlock> Outer = null!;
+    }
+
+    /// <param name="canDraw">Says whether a picture's bytes can be drawn. Null: every picture can.</param>
+    public static MailBody FromHtml(string html, IReadOnlyList<MailAttachment> attachments, Func<byte[], bool>? canDraw = null)
+    {
+        var body = new MailBody();
+        var output = body.Blocks;
+        var runs = new List<MailRun>();
+        var open = new List<Element>();
+        var lists = new List<(bool Numbered, int Count)>();
+        var tables = new List<TableInProgress>();
+        var now = new Element();
+        string pendingBullet = "";
+
+        void Flush()
+        {
+            // Spaces at either end of a paragraph, and paragraphs with nothing to read in them, are dropped.
+            while (runs.Count > 0 && runs[0].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(0);
+            while (runs.Count > 0 && runs[^1].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(runs.Count - 1);
+            if (runs.Count > 0)
+            {
+                // Text set as typed keeps the spaces it begins with.
+                runs[0] = runs[0] with { Text = now.Pre ? runs[0].Text.TrimStart('\n') : runs[0].Text.TrimStart(' ', '\n') };
+                runs[^1] = runs[^1] with { Text = runs[^1].Text.TrimEnd(' ', '\n') };
+                if (pendingBullet.Length > 0) runs.Insert(0, new MailRun(pendingBullet));
+                output.Add(new MailParagraph(runs.ToList(), now.Heading, now.Indent));
+                pendingBullet = "";
+            }
+            runs.Clear();
+        }
+
+        void Say(string text)
+        {
+            if (now.Hidden || text.Length == 0) return;
+            text = Clean(text);
+            if (!now.Pre)
+            {
+                text = Regex.Replace(text, @"[ \n\r\f\v]+", " ");
+                bool afterSpace = runs.Count == 0 || runs[^1].Text.EndsWith(' ') || runs[^1].Text.EndsWith('\n');
+                if (afterSpace) text = text.TrimStart(' ');
+            }
+            if (text.Length == 0) return;
+            if (runs.Count > 0 && runs[^1] is var last && last.Bold == now.Bold && last.Italic == now.Italic && last.Underline == now.Underline && last.Mono == now.Mono)
+                runs[^1] = last with { Text = last.Text + text };
+            else runs.Add(new MailRun(text, now.Bold, now.Italic, now.Underline, now.Mono));
+        }
+
+        void Aside(string text)
+        {
+            Flush();
+            output.Add(new MailParagraph(new List<MailRun> { new(text, Italic: true) }, 0, now.Indent));
+        }
+
+        void Picture(Dictionary<string, string> attributes)
+        {
+            if (now.Hidden) return;
+            string source = attributes.GetValueOrDefault("src", "").Trim();
+            if (source.Length == 0) return;
+            string described = Clean(attributes.GetValueOrDefault("alt", "")).Replace('\n', ' ').Trim();
+            string alt = described.Length > 0 ? $" The email describes it as '{described}'." : "";
+            var kind = Classify(source);
+            byte[]? data = null;
+            string name = "picture";
+            if (kind == PictureSource.InsideTheEmail)
+            {
+                string id = Uri.UnescapeDataString(source[4..]).Trim('<', '>');
+                var held = attachments.FirstOrDefault(a => a.ContentId.Length > 0 && a.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase) && a.Data.Length > 0);
+                if (held != null)
+                {
+                    if (canDraw == null || canDraw(held.Data))
+                    {
+                        Flush();
+                        output.Add(new MailPicture(held.Data, held.Name));
+                        body.PicturesShown++;
+                        body.Drawn.Add(held.ContentId);
+                    }
+                    else
+                    {
+                        body.PicturesNotDrawn++;
+                        Aside($"[A picture belongs here ('{Clean(held.Name)}'), but it is of a kind this program cannot draw. It is saved with the attachments.{alt}]");
+                    }
+                    return;
+                }
+            }
+            else if (kind == PictureSource.WrittenIntoTheBody)
+            {
+                // The picture's bytes are written out in the body itself, so they are inside the email.
+                var m = Regex.Match(source, @"^data:image/[A-Za-z0-9.+\-]+;base64,(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                if (m.Success)
+                {
+                    try { data = Convert.FromBase64String(Regex.Replace(Uri.UnescapeDataString(m.Groups[1].Value), @"\s+", "")); }
+                    catch (FormatException) { data = null; }
+                }
+                if (data != null && data.Length > 0 && (canDraw == null || canDraw(data)))
+                {
+                    Flush();
+                    output.Add(new MailPicture(data, name));
+                    body.PicturesShown++;
+                    return;
+                }
+            }
+            body.PicturesNotShown.Add(kind);
+            Aside(kind is PictureSource.InsideTheEmail or PictureSource.WrittenIntoTheBody
+                ? $"[A picture belongs here, but it could not be shown: it is {Describe(kind)}.{alt}]"
+                : $"[A picture belongs here, but it is not shown: the email keeps it {Describe(kind)}, and this program fetches nothing.{alt}]");
+        }
+
+        void OpenTable()
+        {
+            Flush();
+            tables.Add(new TableInProgress { Outer = output });
+        }
+        void OpenRow()
+        {
+            if (tables.Count == 0) return;
+            Flush();
+            tables[^1].Rows.Add(new List<List<MailBlock>>());
+            output = tables[^1].Outer;
+        }
+        void OpenCell()
+        {
+            if (tables.Count == 0) return;
+            Flush();
+            if (tables[^1].Rows.Count == 0) tables[^1].Rows.Add(new List<List<MailBlock>>());
+            var cell = new List<MailBlock>();
+            tables[^1].Rows[^1].Add(cell);
+            output = cell;
+        }
+        void CloseTable()
+        {
+            if (tables.Count == 0) return;
+            Flush();
+            var table = tables[^1];
+            tables.RemoveAt(tables.Count - 1);
+            output = table.Outer;
+            var rows = table.Rows.Where(r => r.Count > 0).ToList();
+            int columns = rows.Count == 0 ? 0 : rows.Max(r => r.Count);
+            bool plain = rows.All(r => r.All(c => c.All(b => b is MailParagraph { Heading: 0 })));
+            // Most tables in an email are there to arrange the page, not to hold a table. Only a simple grid of text is kept as one.
+            if (plain && columns is >= 2 and <= 6 && rows.Count >= 2 && tables.Count == 0 && rows.Sum(r => r.Count) >= 4)
+            {
+                output.Add(new MailTable(rows.Select(r => r.Select(c =>
+                {
+                    var cellRuns = new List<MailRun>();
+                    foreach (var paragraph in c.Cast<MailParagraph>())
+                    {
+                        if (cellRuns.Count > 0) cellRuns.Add(new MailRun("\n"));
+                        cellRuns.AddRange(paragraph.Runs);
+                    }
+                    return cellRuns;
+                }).ToList()).ToList()));
+                return;
+            }
+            foreach (var row in rows) foreach (var cell in row) output.AddRange(cell);
+        }
+
+        void Push(string tag, Dictionary<string, string> attributes)
+        {
+            open.Add(now);
+            string style = attributes.GetValueOrDefault("style", "").ToLowerInvariant().Replace(" ", "");
+            now = new Element
+            {
+                Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Hidden = now.Hidden,
+                Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkStart = now.LinkStart,
+            };
+            if (!now.Hidden && (style.Contains("display:none") || style.Contains("visibility:hidden") || style.Contains("mso-hide:all") || attributes.ContainsKey("hidden")))
+            {
+                now.Hidden = true;
+                body.HiddenPassages++;
+            }
+            if (Regex.IsMatch(style, @"font-weight:(bold|[6-9]00)")) now.Bold = true;
+            if (style.Contains("font-style:italic")) now.Italic = true;
+            if (Regex.IsMatch(style, @"text-decoration[a-z\-]*:[^;]*underline")) now.Underline = true;
+            switch (tag)
+            {
+                case "b": case "strong": now.Bold = true; break;
+                case "i": case "em": case "cite": case "var": now.Italic = true; break;
+                case "u": case "ins": now.Underline = true; break;
+                case "code": case "tt": case "kbd": case "samp": now.Mono = true; break;
+                case "pre": now.Mono = true; now.Pre = true; break;
+                case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": now.Heading = tag[1] - '0'; break;
+                case "blockquote": case "dd": now.Indent = Math.Min(now.Indent + 1, 8); break;
+                case "ul": case "ol":
+                    lists.Add((tag == "ol", 0));
+                    now.Indent = Math.Min(now.Indent + 1, 8);
+                    break;
+                case "li":
+                    if (lists.Count > 0)
+                    {
+                        var list = lists[^1];
+                        lists[^1] = (list.Numbered, list.Count + 1);
+                        pendingBullet = list.Numbered ? $"{list.Count + 1}. " : "\u2022 ";
+                    }
+                    else pendingBullet = "\u2022 ";
+                    break;
+                case "a":
+                    now.Link = attributes.GetValueOrDefault("href", "").Trim();
+                    now.LinkStart = runs.Sum(r => r.Text.Length);
+                    break;
+                case "th": now.Bold = true; break;
+            }
+        }
+
+        void Pop(string tag)
+        {
+            // Those still open, outermost first: 'now' is the innermost, and each entry of 'open' is the state to go back to.
+            if (open.Count == 0) return;
+            var chain = open.Skip(1).Append(now).ToList();
+            int found = chain.FindLastIndex(e => e.Tag == tag);
+            if (found < 0) return;
+            for (int i = chain.Count - 1; i >= found; i--)
+            {
+                var closing = chain[i];
+                if (closing.Tag is "ul" or "ol" && lists.Count > 0) lists.RemoveAt(lists.Count - 1);
+                if (closing.Tag == "li") pendingBullet = "";
+                if (closing.Tag == "a" && !closing.Hidden && closing.Link is { Length: > 0 } link)
+                {
+                    // Where a link leads is part of what the email says, so it is written out after the words that carry it.
+                    string words = string.Concat(runs.Select(r => r.Text));
+                    string shown = closing.LinkStart <= words.Length ? words[closing.LinkStart..].Trim() : "";
+                    string target = link.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ? link[7..].Split('?')[0] : link;
+                    bool same = shown.Equals(target, StringComparison.OrdinalIgnoreCase) || shown.Equals(link, StringComparison.OrdinalIgnoreCase)
+                        || target.TrimEnd('/').EndsWith(shown.TrimEnd('/'), StringComparison.OrdinalIgnoreCase) && shown.Contains('.');
+                    if (!same && !link.StartsWith("#") && shown.Length > 0)
+                    {
+                        now = closing;
+                        var before = (now.Bold, now.Italic, now.Underline);
+                        now.Underline = false;
+                        Say($" <{Clean(link).Replace('\n', ' ')}>");
+                        (now.Bold, now.Italic, now.Underline) = before;
+                    }
+                }
+                now = open[^1];
+                open.RemoveAt(open.Count - 1);
+            }
+        }
+
+        int i = 0, n = html.Length, guard = 0;
+        while (i < n && guard++ < 5_000_000)
+        {
+            int lt = html.IndexOf('<', i);
+            if (lt < 0) { Say(Decode(html[i..])); break; }
+            if (lt > i) Say(Decode(html[i..lt]));
+            i = lt;
+            if (string.CompareOrdinal(html, i, "<!--", 0, 4) == 0)
+            {
+                int end = html.IndexOf("-->", i + 4, StringComparison.Ordinal);
+                i = end < 0 ? n : end + 3;
+                continue;
+            }
+            if (i + 1 < n && html[i + 1] is '!' or '?')
+            {
+                int end = html.IndexOf('>', i);
+                i = end < 0 ? n : end + 1;
+                continue;
+            }
+            bool closing = i + 1 < n && html[i + 1] == '/';
+            int nameStart = i + (closing ? 2 : 1), p = nameStart;
+            while (p < n && (char.IsAsciiLetterOrDigit(html[p]) || html[p] is ':' or '-' or '_')) p++;
+            if (p == nameStart || !char.IsAsciiLetter(html[nameStart])) { Say("<"); i++; continue; }          // a '<' that is only a '<'
+            string tag = html[nameStart..p].ToLowerInvariant();
+            var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // Attributes, up to the '>' that ends the tag. A '>' inside quotes does not end it.
+            while (p < n && html[p] != '>')
+            {
+                if (char.IsWhiteSpace(html[p]) || html[p] == '/') { p++; continue; }
+                int keyStart = p;
+                while (p < n && !char.IsWhiteSpace(html[p]) && html[p] is not ('=' or '>' or '/')) p++;
+                string key = html[keyStart..p];
+                while (p < n && char.IsWhiteSpace(html[p])) p++;
+                string value = "";
+                if (p < n && html[p] == '=')
+                {
+                    p++;
+                    while (p < n && char.IsWhiteSpace(html[p])) p++;
+                    if (p < n && html[p] is '"' or '\'')
+                    {
+                        char quote = html[p++];
+                        int close = html.IndexOf(quote, p);
+                        if (close < 0) close = n;
+                        value = html[p..close];
+                        p = Math.Min(n, close + 1);
+                    }
+                    else
+                    {
+                        int valueStart = p;
+                        while (p < n && !char.IsWhiteSpace(html[p]) && html[p] != '>') p++;
+                        value = html[valueStart..p];
+                    }
+                }
+                if (key.Length > 0) attributes.TryAdd(key, Decode(value));
+                else p++;
+            }
+            i = Math.Min(n, p + 1);
+            if (closing)
+            {
+                if (Blocky.Contains(tag)) Flush();
+                if (tag == "table") CloseTable();
+                else if (tag is "td" or "th" or "tr" && tables.Count > 0) { Flush(); if (tag == "tr") output = tables[^1].Outer; }
+                Pop(tag);
+                continue;
+            }
+            if (Skipped.Contains(tag))
+            {
+                if (Void.Contains(tag)) continue;
+                // Everything up to the matching end is passed over. With no end, nothing after it is trusted as text.
+                var end = Regex.Match(html[i..], tag == "head" ? @"</head\s*>|<body\b" : $@"</{Regex.Escape(tag)}\s*>", RegexOptions.IgnoreCase);
+                if (!end.Success && html[i..].Trim().Length > 0) body.CutShortBy = tag;
+                i = !end.Success ? n : i + end.Index + (end.Value.StartsWith("</") ? end.Length : 0);
+                continue;
+            }
+            switch (tag)
+            {
+                case "br": if (!now.Hidden) { if (runs.Count > 0) runs.Add(new MailRun("\n", now.Bold, now.Italic, now.Underline, now.Mono)); } continue;
+                case "hr": Flush(); if (!now.Hidden) output.Add(new MailRule()); continue;
+                case "img": Picture(attributes); continue;
+            }
+            if (Void.Contains(tag)) continue;
+            if (open.Count > 400) continue;                                 // nesting no real email has: what is inside is still read, as text
+            if (Blocky.Contains(tag)) Flush();
+            if (tag == "p" && now.Tag == "p") Pop("p");                     // a new paragraph ends the one before
+            if (tag == "li" && now.Tag == "li") Pop("li");
+            if (tag == "table") OpenTable();
+            else if (tag == "tr") OpenRow();
+            else if (tag is "td" or "th") OpenCell();
+            Push(tag, attributes);
+        }
+        Flush();
+        while (tables.Count > 0) CloseTable();
+        return body;
+    }
+
+    static readonly Dictionary<string, string> Named = new(StringComparer.Ordinal)
+    {
+        ["amp"] = "&", ["lt"] = "<", ["gt"] = ">", ["quot"] = "\"", ["apos"] = "'", ["nbsp"] = "\u00A0", ["copy"] = "\u00A9", ["reg"] = "\u00AE", ["trade"] = "\u2122",
+        ["ndash"] = "\u2013", ["mdash"] = "\u2014", ["lsquo"] = "\u2018", ["rsquo"] = "\u2019", ["ldquo"] = "\u201C", ["rdquo"] = "\u201D", ["sbquo"] = "\u201A", ["bdquo"] = "\u201E",
+        ["hellip"] = "\u2026", ["bull"] = "\u2022", ["middot"] = "\u00B7", ["laquo"] = "\u00AB", ["raquo"] = "\u00BB", ["euro"] = "\u20AC", ["pound"] = "\u00A3", ["yen"] = "\u00A5",
+        ["cent"] = "\u00A2", ["sect"] = "\u00A7", ["para"] = "\u00B6", ["deg"] = "\u00B0", ["plusmn"] = "\u00B1", ["times"] = "\u00D7", ["divide"] = "\u00F7", ["frac12"] = "\u00BD",
+        ["frac14"] = "\u00BC", ["frac34"] = "\u00BE", ["sup2"] = "\u00B2", ["sup3"] = "\u00B3", ["micro"] = "\u00B5", ["iexcl"] = "\u00A1", ["iquest"] = "\u00BF", ["shy"] = "\u00AD",
+        ["ensp"] = " ", ["emsp"] = " ", ["thinsp"] = " ", ["zwnj"] = "", ["zwj"] = "", ["lrm"] = "", ["rlm"] = "", ["dagger"] = "\u2020", ["prime"] = "\u2032", ["minus"] = "\u2212",
+        ["larr"] = "\u2190", ["rarr"] = "\u2192", ["uarr"] = "\u2191", ["darr"] = "\u2193", ["ne"] = "\u2260", ["le"] = "\u2264", ["ge"] = "\u2265", ["infin"] = "\u221E",
+        ["agrave"] = "\u00E0", ["aacute"] = "\u00E1", ["acirc"] = "\u00E2", ["atilde"] = "\u00E3", ["auml"] = "\u00E4", ["aring"] = "\u00E5", ["aelig"] = "\u00E6", ["ccedil"] = "\u00E7",
+        ["egrave"] = "\u00E8", ["eacute"] = "\u00E9", ["ecirc"] = "\u00EA", ["euml"] = "\u00EB", ["igrave"] = "\u00EC", ["iacute"] = "\u00ED", ["icirc"] = "\u00EE", ["iuml"] = "\u00EF",
+        ["ntilde"] = "\u00F1", ["ograve"] = "\u00F2", ["oacute"] = "\u00F3", ["ocirc"] = "\u00F4", ["otilde"] = "\u00F5", ["ouml"] = "\u00F6", ["oslash"] = "\u00F8", ["ugrave"] = "\u00F9",
+        ["uacute"] = "\u00FA", ["ucirc"] = "\u00FB", ["uuml"] = "\u00FC", ["yacute"] = "\u00FD", ["yuml"] = "\u00FF", ["szlig"] = "\u00DF",
+        ["Agrave"] = "\u00C0", ["Aacute"] = "\u00C1", ["Acirc"] = "\u00C2", ["Atilde"] = "\u00C3", ["Auml"] = "\u00C4", ["Aring"] = "\u00C5", ["AElig"] = "\u00C6", ["Ccedil"] = "\u00C7",
+        ["Egrave"] = "\u00C8", ["Eacute"] = "\u00C9", ["Ecirc"] = "\u00CA", ["Euml"] = "\u00CB", ["Igrave"] = "\u00CC", ["Iacute"] = "\u00CD", ["Icirc"] = "\u00CE", ["Iuml"] = "\u00CF",
+        ["Ntilde"] = "\u00D1", ["Ograve"] = "\u00D2", ["Oacute"] = "\u00D3", ["Ocirc"] = "\u00D4", ["Otilde"] = "\u00D5", ["Ouml"] = "\u00D6", ["Oslash"] = "\u00D8", ["Ugrave"] = "\u00D9",
+        ["Uacute"] = "\u00DA", ["Ucirc"] = "\u00DB", ["Uuml"] = "\u00DC", ["Yacute"] = "\u00DD",
+    };
+
+    /// <summary>Turns the HTML's own spellings of characters (&amp;amp; &amp;#233; &amp;#xE9;) into the characters.</summary>
+    public static string Decode(string text)
+    {
+        if (!text.Contains('&')) return text;
+        return Regex.Replace(text, @"&(#[xX][0-9A-Fa-f]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,10});?", m =>
+        {
+            string body = m.Groups[1].Value;
+            if (body[0] != '#') return m.Value.EndsWith(';') && Named.TryGetValue(body, out var named) ? named : m.Value;
+            bool hex = body[1] is 'x' or 'X';
+            if (!int.TryParse(body[(hex ? 2 : 1)..], hex ? NumberStyles.HexNumber : NumberStyles.Integer, CultureInfo.InvariantCulture, out int code)) return m.Value;
+            if (code is >= 0x80 and <= 0x9F) return Charsets.Find("windows-1252")!.GetString(new[] { (byte)code });       // as browsers read them
+            if (code <= 0 || code > 0x10FFFF || code is >= 0xD800 and <= 0xDFFF) return "\uFFFD";
+            return char.ConvertFromUtf32(code);
+        });
+    }
+}

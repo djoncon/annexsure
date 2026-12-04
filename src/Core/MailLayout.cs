@@ -1,0 +1,200 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace AnnexureTools;
+
+// What an email's PDF is made of. Core decides all of it; the Windows program only draws it.
+
+/// <summary>A stretch of text in one style. A line break inside a paragraph is written as '\n'.</summary>
+public sealed record MailRun(string Text, bool Bold = false, bool Italic = false, bool Underline = false, bool Mono = false);
+
+public abstract record MailBlock;
+/// <param name="Heading">0 for ordinary text; 1 to 6 for a heading, 1 the largest.</param>
+/// <param name="Indent">How far in it is set: a quotation or a list, one step for each level.</param>
+public sealed record MailParagraph(List<MailRun> Runs, int Heading = 0, int Indent = 0) : MailBlock;
+/// <summary>A picture, drawn from these bytes and from nowhere else.</summary>
+public sealed record MailPicture(byte[] Data, string Name) : MailBlock;
+/// <summary>A simple grid of text: rows, each of cells, each of runs.</summary>
+public sealed record MailTable(List<List<List<MailRun>>> Rows) : MailBlock;
+/// <summary>A line across the page.</summary>
+public sealed record MailRule : MailBlock;
+
+/// <summary>Draws an email's page and reads its words back. The Windows program does this with MigraDoc.</summary>
+public interface IMailRenderer
+{
+    /// <summary>Whether these bytes are a picture that can be drawn.</summary>
+    bool CanDraw(byte[] picture);
+
+    /// <summary>
+    /// Writes the blocks to a new PDF, top to bottom. Returns the text of the finished PDF, read back from the
+    /// file itself piece by piece in the order it is drawn, so that Core can check nothing was dropped.
+    /// </summary>
+    List<string> Render(IReadOnlyList<MailBlock> blocks, string title, string outPdf);
+}
+
+/// <summary>The time zone that sent times are shown in, and where that choice came from.</summary>
+public sealed record MailZone(TimeZoneInfo Zone, string Name, string ChosenBy);
+
+public static class MailTime
+{
+    /// <summary>Names of places, as many people write a time zone, against the names Windows uses.</summary>
+    static readonly Dictionary<string, string> Places = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Australia/Sydney"] = "AUS Eastern Standard Time", ["Australia/Melbourne"] = "AUS Eastern Standard Time", ["Australia/Canberra"] = "AUS Eastern Standard Time",
+        ["Australia/Hobart"] = "Tasmania Standard Time", ["Australia/Brisbane"] = "E. Australia Standard Time", ["Australia/Adelaide"] = "Cen. Australia Standard Time",
+        ["Australia/Darwin"] = "AUS Central Standard Time", ["Australia/Perth"] = "W. Australia Standard Time", ["Pacific/Auckland"] = "New Zealand Standard Time",
+        ["Europe/London"] = "GMT Standard Time", ["Asia/Singapore"] = "Singapore Standard Time", ["America/New_York"] = "Eastern Standard Time",
+        ["America/Los_Angeles"] = "Pacific Standard Time", ["Etc/UTC"] = "UTC",
+    };
+
+    /// <param name="setting">Empty: this computer's zone. Otherwise a Windows zone name, one of the places this program knows, or an offset such as +10:00.</param>
+    /// <param name="chosenBy">Where the setting came from, for the log.</param>
+    public static MailZone Resolve(string? setting, string chosenBy = "")
+    {
+        string s = (setting ?? "").Trim();
+        if (s.Length == 0 || s.Equals("computer", StringComparison.OrdinalIgnoreCase) || s.Equals("local", StringComparison.OrdinalIgnoreCase))
+            return new MailZone(TimeZoneInfo.Local, TimeZoneInfo.Local.Id, "this computer's time zone");
+        if (s.Equals("UTC", StringComparison.OrdinalIgnoreCase) || s.Equals("GMT", StringComparison.OrdinalIgnoreCase) || s.Equals("Z", StringComparison.OrdinalIgnoreCase))
+            return new MailZone(TimeZoneInfo.Utc, "UTC", chosenBy);
+        var offset = Regex.Match(s, @"^(?:UTC|GMT)?\s*([+\-\u2212])\s*(\d{1,2})(?::?(\d{2}))?$", RegexOptions.IgnoreCase);
+        if (offset.Success)
+        {
+            int hours = int.Parse(offset.Groups[2].Value, CultureInfo.InvariantCulture), minutes = offset.Groups[3].Success ? int.Parse(offset.Groups[3].Value, CultureInfo.InvariantCulture) : 0;
+            if (hours <= 14 && minutes < 60)
+            {
+                var span = new TimeSpan(hours, minutes, 0);
+                if (offset.Groups[1].Value != "+") span = -span;
+                string name = "UTC" + Offset(span);
+                return new MailZone(TimeZoneInfo.CreateCustomTimeZone(name, span, name, name), name + " (a fixed offset, with no daylight saving)", chosenBy);
+            }
+        }
+        foreach (string id in Places.TryGetValue(s, out var windows) ? new[] { windows, s } : new[] { s })
+        {
+            try { return new MailZone(TimeZoneInfo.FindSystemTimeZoneById(id), s, chosenBy); }
+            catch (Exception e) when (e is TimeZoneNotFoundException || e is InvalidTimeZoneException) { }
+        }
+        throw new ToolException($"the time zone '{s}' is not one this program knows. Use the name Windows gives the zone (such as 'AUS Eastern Standard Time'), "
+            + "a place such as 'Australia/Sydney' or 'Australia/Perth', or an offset such as '+10:00'. Leave it empty to use this computer's time zone");
+    }
+
+    static readonly string[] Months = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+
+    public static string Offset(TimeSpan offset) => $"{(offset < TimeSpan.Zero ? "-" : "+")}{Math.Abs(offset.Hours):00}:{Math.Abs(offset.Minutes):00}";
+
+    /// <summary>'4 December 2026, 4:39 pm': the date and time as the clock read, whatever language the computer is set to.</summary>
+    public static string Clock(DateTimeOffset when) =>
+        $"{when.Day} {Months[when.Month - 1]} {when.Year}, {(when.Hour % 12 == 0 ? 12 : when.Hour % 12)}:{when.Minute:00} {(when.Hour < 12 ? "am" : "pm")}";
+
+    /// <summary>The moment, shown in the zone: '4 December 2026, 4:39 pm (UTC+11:00)'.</summary>
+    public static string InZone(DateTimeOffset when, TimeZoneInfo zone)
+    {
+        var there = TimeZoneInfo.ConvertTime(when, zone);
+        return $"{Clock(there)} (UTC{Offset(there.Offset)})";
+    }
+}
+
+/// <summary>The result of checking the finished PDF's text against the email's.</summary>
+/// <param name="Words">How many words the page was given.</param>
+/// <param name="Characters">How many letters, figures and marks those words come to.</param>
+/// <param name="Problem">Empty if every one was read back in order; otherwise what differs.</param>
+public sealed record TextCheck(int Words, int Characters, string Problem)
+{
+    public bool Passed => Problem.Length == 0;
+}
+
+/// <summary>Sets out an email as a page: who, when, what was attached, and then the body.</summary>
+public static class MailLayout
+{
+    /// <summary>Everything about the page that Core decides.</summary>
+    public sealed record Page(List<MailBlock> Blocks, string Title, MailBody Body, bool FromHtml, List<MailAttachment> Listed, List<string> Notes);
+
+    /// <param name="savedAs">The name each attachment in 'listed' was saved under, in the same order.</param>
+    public static Page Build(Mail mail, MailZone zone, IReadOnlyList<MailAttachment> listed, IReadOnlyList<string> savedAs, MailBody body, bool fromHtml)
+    {
+        var notes = new List<string>();
+        var blocks = new List<MailBlock>();
+        string OneLine(string s) => Regex.Replace(MailHtml.Clean(s), @"\s+", " ").Trim();
+        string subject = OneLine(mail.Subject);
+        blocks.Add(new MailParagraph(new List<MailRun> { new(subject.Length > 0 ? subject : "(no subject)") }, Heading: 1));
+        void Line(string label, string value)
+        {
+            value = OneLine(value);
+            if (value.Length > 0) blocks.Add(new MailParagraph(new List<MailRun> { new(label + " ", Bold: true), new(value) }));
+        }
+        Line("From:", mail.From);
+        Line("To:", mail.To);
+        Line("Cc:", mail.Cc);
+        Line("Bcc:", mail.Bcc);
+        if (mail.Sent is DateTimeOffset sent && mail.SentHasZone) Line("Sent:", MailTime.InZone(sent, zone.Zone));
+        else if (mail.Sent is DateTimeOffset unzoned) Line("Sent:", MailTime.Clock(unzoned) + " (the email does not record a time zone, so the time is shown as written)");
+        else Line("Sent:", "not recorded in a form this program can read");
+        // The sent time as the file itself holds it, always shown beneath, so the page can be checked against the email.
+        if (mail.SentRaw.Trim().Length > 0) Line("As recorded in the email:", mail.SentRaw);
+        else if (mail.Sent is DateTimeOffset stored) Line("As recorded in the file:", $"{MailTime.Clock(stored)} (UTC{MailTime.Offset(stored.Offset)})");
+        Line("Subject:", subject.Length > 0 ? subject : "(no subject)");
+        if (listed.Count == 0) Line("Attachments:", "none");
+        else
+        {
+            var runs = new List<MailRun> { new($"Attachments ({listed.Count}):", Bold: true) };
+            for (int i = 0; i < listed.Count; i++) runs.Add(new MailRun($"\n{i + 1}. {savedAs[i]} ({Size(listed[i].Data.Length)})"));
+            blocks.Add(new MailParagraph(runs));
+        }
+        blocks.Add(new MailRule());
+        if (body.Blocks.Count == 0) blocks.Add(new MailParagraph(new List<MailRun> { new("[The email has no body.]", Italic: true) }));
+        blocks.AddRange(body.Blocks);
+
+        string all = Text(blocks);
+        if (all.Any(c => (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF)))
+            notes.Add("CHECK THIS FILE: the email has text in a script written from right to left (Hebrew or Arabic, say). This program sets every letter down from left to right and does not join letters, so those words will not read as they should. Check them against the original.");
+        if (all.Any(c => (c >= 0x0900 && c <= 0x0E7F) || (c >= 0x1000 && c <= 0x109F) || (c >= 0x1780 && c <= 0x17FF)))
+            notes.Add("CHECK THIS FILE: the email has text in a script whose letters combine as they are written (Hindi, Tamil or Thai, say). This program does not combine them, so those words may not read as they should. Check them against the original.");
+        if (all.Any(char.IsSurrogate))
+            notes.Add("CHECK THIS FILE: the email uses emoji or other rare symbols, which this program may not be able to draw. Check them against the original.");
+        return new Page(blocks, subject.Length > 0 ? subject : "Email", body, fromHtml, listed.ToList(), notes);
+    }
+
+    public static string Size(long bytes) => bytes < 1024 ? $"{bytes} bytes" : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.#} KB" : $"{bytes / (1024.0 * 1024.0):0.#} MB";
+
+    /// <summary>All the text of the blocks, in the order it is drawn.</summary>
+    public static string Text(IEnumerable<MailBlock> blocks)
+    {
+        var text = new StringBuilder();
+        foreach (var block in blocks)
+        {
+            if (block is MailParagraph p) foreach (var run in p.Runs) text.Append(run.Text);
+            else if (block is MailTable t) foreach (var row in t.Rows) foreach (var cell in row) { foreach (var run in cell) text.Append(run.Text); text.Append('\n'); }
+            text.Append('\n');
+        }
+        return text.ToString();
+    }
+
+    /// <summary>What is left of text when everything that takes no ink is removed: spaces, line breaks, and characters with no shape.</summary>
+    static string Ink(string text)
+    {
+        var kept = new StringBuilder(text.Length);
+        foreach (char c in text)
+            if (!char.IsWhiteSpace(c) && !char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format) kept.Append(c);
+        return kept.ToString();
+    }
+
+    /// <summary>
+    /// Compares the text the page was given with the text read back from the finished PDF, letter by letter and in
+    /// order, ignoring only spaces and line breaks (the PDF holds words at places on a page, not the spaces between).
+    /// </summary>
+    public static TextCheck Check(IReadOnlyList<MailBlock> blocks, IEnumerable<string> readBack)
+    {
+        string given = Text(blocks), expected = Ink(given), found = Ink(string.Concat(readBack));
+        int words = given.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        if (expected == found) return new TextCheck(words, expected.Length, "");
+        int at = 0;
+        while (at < expected.Length && at < found.Length && expected[at] == found[at]) at++;
+        string Near(string s) => s.Substring(Math.Max(0, at - 20), Math.Min(s.Length, at + 20) - Math.Max(0, at - 20));
+        string problem = at >= found.Length
+            ? $"the PDF's text stops early, after {found.Length:N0} of {expected.Length:N0} characters (near '{Near(expected)}')"
+            : at >= expected.Length
+                ? $"the PDF holds more text than the email gave it ({found.Length:N0} characters against {expected.Length:N0})"
+                : $"the text differs after {at:N0} of {expected.Length:N0} characters: the email has '{Near(expected)}' where the PDF has '{Near(found)}'";
+        return new TextCheck(words, expected.Length, problem);
+    }
+}

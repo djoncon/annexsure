@@ -1153,6 +1153,184 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
        && Directory.GetFiles(msgDir, "*", SearchOption.AllDirectories).Length == 3 && Directory.GetFiles(root, "*CON.pdf", SearchOption.AllDirectories).Length == 1,
        "a message is read from its file, which is left exactly as it was, and its attachments' names are made safe before anything is saved");
 }
+// ------------------------------------------------------------------ an email's page
+Console.WriteLine("--- an email's page: what is kept, what is left out ---");
+{
+    byte[] inside = { 0x89, 0x50, 0x4E, 0x47, 9, 8, 7, 6 }, written = { 0x89, 0x50, 0x4E, 0x47, 1, 1, 1 }, onDisk = { 0x89, 0x50, 0x4E, 0x47, 66, 66, 66, 66, 66 };
+    var held = new List<MailAttachment> { new("logo.png", inside, "image/png", "logo@invented.example", true), new("Quote.pdf", System.Text.Encoding.ASCII.GetBytes("%PDF invented"), "application/pdf", "f_1@invented.example") };
+    string Words(MailBody b) => MailLayout.Text(b.Blocks);
+    List<MailParagraph> Paragraphs(MailBody b) => b.Blocks.OfType<MailParagraph>().ToList();
+    string Shown(MailParagraph p) => string.Concat(p.Runs.Select(r => r.Text));
+
+    // Pictures: only bytes inside the email are ever drawn.
+    string picDir = Path.Combine(root, "pictures on disk");
+    Directory.CreateDirectory(picDir);
+    string diskPicture = Path.Combine(picDir, "real.png");
+    File.WriteAllBytes(diskPicture, onDisk);
+    var asked = new List<byte[]>();
+    var pictures = MailHtml.FromHtml($"""
+        <p>One <img src="cid:logo@invented.example" alt="Our logo"> two
+        <img src="data:image/png;base64,{Convert.ToBase64String(written)}">
+        <img src="https://example.org/a.png" alt="Tracker"> <img src=http://example.org/b.gif> <IMG SRC='//example.org/c.png'> <img src="ftp://example.org/d.png">
+        <img src="{diskPicture}"> <img src="file:///{diskPicture.Replace('\\', '/')}"> <img src="images/relative.png"> <img src="file://localhost/{diskPicture.Replace('\\', '/')}">
+        <img src="\\fileserver\share\e.png"> <img src="file://fileserver/share/f.png"> <img src="file:////fileserver/share/g.png">
+        <img src="cid:nothing-by-this-name"> <img src="data:image/png;base64,@@@not base64@@@"> <img src="blob:https://example.org/1234"> <img alt="no source at all">
+        <img srcset="https://example.org/h.png 2x"> <input type="image" src="https://example.org/i.png"> <video poster="https://example.org/j.png"></video></p>
+        <table background="https://example.org/k.png"><tr><td background="https://example.org/l.png" style="background-image:url('https://example.org/m.png')">cell</td></tr></table>
+        """, held, bytes => { asked.Add(bytes); return true; });
+    var drawn = pictures.Blocks.OfType<MailPicture>().ToList();
+    Ok(drawn.Count == 2 && drawn[0].Data.SequenceEqual(inside) && drawn[1].Data.SequenceEqual(written) && pictures.PicturesShown == 2 && pictures.Drawn.SetEquals(new[] { "logo@invented.example" }),
+       "a picture is drawn only from bytes inside the email: one that came with it, and one written out in the body itself");
+    int Count(PictureSource kind) => pictures.PicturesNotShown.Count(k => k == kind);
+    Ok(Count(PictureSource.WebAddress) == 4 && Words(pictures).Split("the email keeps it at a web address, and this program fetches nothing").Length == 5 && Words(pictures).Contains("The email describes it as 'Tracker'."),
+       "a picture pointing at a web address (https, http, ftp, or an address with no scheme) is not loaded: each is counted, and a line on the page marks its place");
+    Ok(Count(PictureSource.FileOnAComputer) == 4 && Words(pictures).Split("the email keeps it in a file on a computer, and this program fetches nothing").Length == 5,
+       "a picture pointing at a file on a computer (a path, file:///, a path beside the email, file://localhost/) is not loaded, and each is counted");
+    Ok(Count(PictureSource.NetworkShare) == 3 && Words(pictures).Split("the email keeps it on a network share, and this program fetches nothing").Length == 4,
+       "a picture pointing at a network share (\\\\server\\share or file://server/) is not loaded, and each is counted");
+    Ok(Count(PictureSource.InsideTheEmail) == 1 && Count(PictureSource.WrittenIntoTheBody) == 1 && Count(PictureSource.Other) == 1 && pictures.PicturesNotShown.Count == 14,
+       "a picture the email names but does not hold, one written out unreadably, and one of an unknown kind are each counted too; a picture given in any other way (srcset, a background, a form button, a video) is simply not there");
+    Ok(asked.Count == 2 && asked.All(a => a.SequenceEqual(inside) || a.SequenceEqual(written)) && !pictures.Blocks.OfType<MailPicture>().Any(p => p.Data.SequenceEqual(onDisk))
+       && !Words(pictures).Contains("example.org/k.png") && !Words(pictures).Contains("url("),
+       "the picture that really is on this computer's disk, named by its path and by file://, was never opened: the only bytes offered for drawing came from the email");
+    Ok(MailHtml.Classify(" HTTPS://example.org/x ") == PictureSource.WebAddress && MailHtml.Classify("C:/x.png") == PictureSource.FileOnAComputer && MailHtml.Classify("/x.png") == PictureSource.FileOnAComputer
+       && MailHtml.Classify("file:C:/x.png") == PictureSource.FileOnAComputer && MailHtml.Classify("\\\\?\\UNC\\server\\share\\x.png") == PictureSource.NetworkShare && MailHtml.Classify("CID:x") == PictureSource.InsideTheEmail
+       && MailHtml.Classify("javascript:alert(1)") == PictureSource.Other && MailHtml.Classify("x-apple-data-detectors://1") == PictureSource.Other,
+       "where a picture is kept is told from its address alone, whatever case it is written in");
+    var undrawable = MailHtml.FromHtml("<p>Before</p><img src=\"cid:logo@invented.example\"><p>After</p>", held, _ => false);
+    Ok(!undrawable.Blocks.OfType<MailPicture>().Any() && undrawable.PicturesNotDrawn == 1 && undrawable.Drawn.Count == 0 && Words(undrawable).Contains("of a kind this program cannot draw. It is saved with the attachments."),
+       "a picture inside the email that cannot be drawn is marked on the page, counted, and left among the attachments to be saved");
+
+    // What does not survive.
+    var hostile = MailHtml.FromHtml("""
+        <html><head><title>TITLE-TEXT</title><meta http-equiv="refresh" content="0;url=https://example.org/META"><link rel="stylesheet" href="https://example.org/LINK.css">
+        <style>@import url(https://example.org/IMPORT.css); p { background: url(https://example.org/STYLE.png) } STYLE-TEXT</style><base href="https://example.org/BASE/"></head>
+        <body onload="ONLOAD()" background="https://example.org/BODY.png">
+        <script>SCRIPT-TEXT; fetch('https://example.org/SCRIPT')</script><SCRIPT src="https://example.org/EXTERNAL.js"></SCRIPT>
+        <p onclick="ONCLICK()" style="color:red;background-image:url(https://example.org/INLINE.png)">Kept one.</p>
+        <iframe src="https://example.org/IFRAME">IFRAME-TEXT</iframe><frame src="https://example.org/FRAME"><object data="https://example.org/OBJECT">OBJECT-TEXT</object>
+        <embed src="https://example.org/EMBED"><applet code="APPLET">APPLET-TEXT</applet><svg><text>SVG-TEXT</text><image href="https://example.org/SVG.png"/></svg>
+        <form action="https://example.org/FORM"><input type="text" value="INPUT-VALUE"><textarea>TEXTAREA-TEXT</textarea><select><option>OPTION-TEXT</option></select><button>BUTTON-TEXT</button>Kept two.</form>
+        <!-- COMMENT-TEXT <img src="https://example.org/COMMENT.png"> --><!--[if gte mso 9]><xml>CONDITIONAL-TEXT</xml><v:imagedata src="https://example.org/VML.png"/><![endif]-->
+        <xml><o:OfficeDocumentSettings>OFFICE-XML</o:OfficeDocumentSettings></xml><audio src="https://example.org/AUDIO">AUDIO-TEXT</audio><video src="https://example.org/VIDEO">VIDEO-TEXT</video>
+        <noscript>NOSCRIPT-TEXT</noscript><template>TEMPLATE-TEXT</template><math>MATH-TEXT</math><p>Kept three.</p>
+        <style>LATE-STYLE { }</style><p>Kept four.</p><script>UNCLOSED-SCRIPT <p>Never shown, because the script does not end.</p>
+        """, held);
+    string hostileWords = Words(hostile);
+    Ok(Paragraphs(hostile).Select(Shown).SequenceEqual(new[] { "Kept one.", "Kept two.", "Kept three.", "Kept four." }),
+       "of a page full of scripts, style sheets, frames, objects, forms, comments and media, only the words meant to be read are kept");
+    Ok(!System.Text.RegularExpressions.Regex.IsMatch(hostileWords, "[A-Z]{4,}-[A-Z]+|example\\.org|ONLOAD|ONCLICK|url\\(|<|Never shown") && hostile.PicturesNotShown.Count == 0 && !hostile.Blocks.OfType<MailPicture>().Any() && hostile.CutShortBy == "script" && MailHtml.FromHtml("<p>x</p><script>y</script><p>z</p>", held).CutShortBy == "",
+       "no script, no style that fetches, no embedded frame, and no address from any of them survives the cleaner; what follows a script that never ends is not trusted as text, and the email is marked as cut short there");
+    Ok(hostile.Blocks.All(b => b is MailParagraph or MailPicture or MailTable or MailRule) && typeof(MailBlock).Assembly.GetTypes().Count(t => t.IsSubclassOf(typeof(MailBlock))) == 4,
+       "what is handed on for drawing is only ever text, a simple table, a line, or the bytes of a picture: there is nothing in it that could carry an address to fetch");
+
+    // What is kept, and how.
+    var styled = MailHtml.FromHtml("""
+        <h2>Notice   to
+        vacate</h2><p>Plain <b>bold <i>both</i></b> <em>slanted</em> <u>under</u> <span style="font-weight:700">heavy</span> <code>typed</code> caf&eacute; &amp; &#8364;5 &#x2013; &#147;quoted&#148; a &lt; b &nosuchthing; AT&T</p>
+        <p>Line one<br>Line two<br/>
+        Line three</p><p>&nbsp;</p><p>   </p><div><div><div>Deep</div></div></div>
+        <ul><li>First</li><li><p>Second</p></li><li>Third<ol><li>Inner one<li>Inner two</ol></li></ul>
+        <blockquote>Quoted <blockquote>twice</blockquote></blockquote><hr><pre>  kept   as
+          typed</pre>
+        <p>See <a href="https://example.org/photos?id=1&amp;x=2">the photos</a>, <a href="https://example.org/">https://example.org/</a>, <a href="mailto:alex.sample@example.org?subject=x">alex.sample@example.org</a>, <a href="#top">top</a> and <a href="mailto:office@example.net">write to us</a>.</p>
+        <p>3 < 4 and a tag-like <notatag> word</p>
+        """, held);
+    var sp = Paragraphs(styled);
+    Ok(sp[0].Heading == 2 && Shown(sp[0]) == "Notice to vacate" && Shown(sp[1]) == "Plain bold both slanted under heavy typed caf\u00E9 & \u20AC5 \u2013 \u201Cquoted\u201D a < b &nosuchthing; AT&T"
+       && sp[1].Runs.Single(r => r.Text == "both").Bold && sp[1].Runs.Single(r => r.Text == "both").Italic && sp[1].Runs.Single(r => r.Text == "bold ").Bold && !sp[1].Runs.Single(r => r.Text == "bold ").Italic
+       && sp[1].Runs.Single(r => r.Text == "slanted").Italic && sp[1].Runs.Single(r => r.Text == "under").Underline && sp[1].Runs.Single(r => r.Text == "heavy").Bold && sp[1].Runs.Single(r => r.Text == "typed").Mono,
+       "headings, bold, slanted and underlined words are kept as such; spaces and line ends in the HTML are closed up; the HTML's spellings of characters are turned into the characters");
+    Ok(Shown(sp[2]) == "Line one\nLine two\nLine three" && Shown(sp[3]) == "Deep" && sp.Count(p => Shown(p).Trim().Length == 0) == 0,
+       "a line break stays a line break inside its paragraph, and paragraphs with nothing in them are dropped");
+    Ok(Shown(sp[4]) == "\u2022 First" && Shown(sp[5]) == "\u2022 Second" && Shown(sp[6]) == "\u2022 Third" && Shown(sp[7]) == "1. Inner one" && Shown(sp[8]) == "2. Inner two" && sp[4].Indent == 1 && sp[7].Indent == 2
+       && Shown(sp[9]) == "Quoted" && sp[9].Indent == 1 && Shown(sp[10]) == "twice" && sp[10].Indent == 2 && styled.Blocks.OfType<MailRule>().Count() == 1,
+       "lists keep their bullets and numbers, a quotation is set in (twice for a quotation inside a quotation), and a ruled line stays a line");
+    Ok(Shown(sp[11]) == "  kept   as\n  typed" && sp[11].Runs.All(r => r.Mono), "text set as typed keeps its spaces and line ends");
+    Ok(Shown(sp[12]) == "See the photos <https://example.org/photos?id=1&x=2>, https://example.org/, alex.sample@example.org, top and write to us <mailto:office@example.net>."
+       && Shown(sp[13]) == "3 < 4 and a tag-like word",
+       "where a link leads is written out after its words, unless the words already say it; nothing on the page is a link that can be followed");
+    var tables = MailHtml.FromHtml("""
+        <table><tr><th>Date</th><th>What</th></tr><tr><td>27 Nov</td><td>Lock <b>broke</b><br>again</td></tr><tr><td>1 Dec</td></tr></table>
+        <table><tr><td><table><tr><td>Layout A</td><td>Layout B</td></tr><tr><td>Layout C</td><td>Layout D</td></tr></table></td></tr></table>
+        <table><tr><td><p>Only one cell</p></td></tr></table><table><tr><td>Picture cell <img src="cid:logo@invented.example"></td><td>x</td></tr><tr><td>y</td><td>z</td></tr></table>
+        <table><tr><td>Never closed<td>anywhere
+        """, held);
+    var grid = tables.Blocks.OfType<MailTable>().ToList();
+    Ok(grid.Count == 1 && grid[0].Rows.Count == 3 && grid[0].Rows[0].Count == 2 && grid[0].Rows[2].Count == 1 && grid[0].Rows[0][0].Single().Bold
+       && string.Concat(grid[0].Rows[1][1].Select(r => r.Text)) == "Lock broke\nagain" && grid[0].Rows[1][1].Single(r => r.Text.StartsWith("broke")).Bold,
+       "a simple table of text stays a table, with its rows, cells and bold headings");
+    Ok(Paragraphs(tables).Select(Shown).SequenceEqual(new[] { "Layout A", "Layout B", "Layout C", "Layout D", "Only one cell", "Picture cell", "x", "y", "z", "Never closed", "anywhere" }) && tables.PicturesShown == 1,
+       "a table used only to arrange the page (inside another, with one cell, or holding a picture) is read out cell by cell, in order, and a table that is never closed loses nothing");
+    var hidden = MailHtml.FromHtml("<p>Seen</p><div style=\"display: none; max-height:0\">Preheader <b>words</b><img src=\"https://example.org/open.gif\"></div><span style='mso-hide:all'>x</span><p hidden>y</p><p style=\"visibility:hidden\">z</p><p>Seen too</p>", held);
+    Ok(Paragraphs(hidden).Select(Shown).SequenceEqual(new[] { "Seen", "Seen too" }) && hidden.HiddenPassages == 4 && hidden.PicturesNotShown.Count == 0,
+       "a passage the email marks as not to be displayed is left out, as a mail program leaves it out, and counted for the log");
+    var broken = MailHtml.FromHtml("Loose words <b>bold never closed <p title=\"a > b\" class=x>Second</i></span></p> &amp <i\n>slanted</I> <p>end<", held);
+    Ok(Paragraphs(broken).Select(Shown).SequenceEqual(new[] { "Loose words bold never closed", "Second", "&amp slanted", "end<" }) && Paragraphs(broken)[1].Runs[0].Bold,
+       "HTML that is not as it should be (tags never closed, closed twice, a '>' inside a quoted value, a stray '<') is still read through to the end");
+    var deepHtml = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<div><table><tr><td>", 3000)) + "bottom" + string.Concat(Enumerable.Repeat("<b>", 3000)) + "words", held);
+    Ok(Words(deepHtml).Contains("bottom") && Words(deepHtml).Contains("words") && MailHtml.FromHtml("", held).Blocks.Count == 0 && MailHtml.FromHtml("<<<>>><!-- <!", held).Blocks.Count <= 1,
+       "absurdly deep nesting, an empty body, and a body of stray marks do no harm");
+    var fromText = MailHtml.FromText("Dear agent,\r\n\r\nThe door <b>still</b> does not lock.\r\nIt has been a week.\r\n\r\n\r\n  \r\nAlex\u0007\u200B\u00AD Sample\r\n");
+    Ok(Paragraphs(fromText).Select(Shown).SequenceEqual(new[] { "Dear agent,", "The door <b>still</b> does not lock.\nIt has been a week.", "Alex Sample" }),
+       "a plain-text body becomes a paragraph for each run of lines, with its line breaks kept, its marks left exactly as typed, and characters that cannot be drawn removed");
+
+    // Times.
+    var sydney = MailTime.Resolve("Australia/Sydney", "given with --timezone");
+    var summer = new DateTimeOffset(2026, 12, 4, 5, 39, 30, TimeSpan.Zero);
+    var winter = new DateTimeOffset(2026, 6, 4, 14, 5, 0, TimeSpan.Zero);
+    Ok(MailTime.InZone(summer, sydney.Zone) == "4 December 2026, 4:39 pm (UTC+11:00)" && MailTime.InZone(winter, sydney.Zone) == "5 June 2026, 12:05 am (UTC+10:00)" && sydney.Name == "Australia/Sydney" && sydney.ChosenBy == "given with --timezone",
+       "a sent time is shown in the chosen zone with its offset, daylight saving included: 05:39 UTC on 4 December is 4:39 pm in Sydney, and a June time falls on the next day at UTC+10:00");
+    Ok(MailTime.InZone(summer, MailTime.Resolve("+08:00").Zone) == "4 December 2026, 1:39 pm (UTC+08:00)" && MailTime.InZone(summer, MailTime.Resolve("UTC-3:30").Zone) == "4 December 2026, 2:09 am (UTC-03:30)"
+       && MailTime.InZone(summer, MailTime.Resolve("utc").Zone) == "4 December 2026, 5:39 am (UTC+00:00)" && MailTime.InZone(summer, MailTime.Resolve("+1030").Zone) == "4 December 2026, 4:09 pm (UTC+10:30)"
+       && MailTime.InZone(summer, MailTime.Resolve("Australia/Perth").Zone) == "4 December 2026, 1:39 pm (UTC+08:00)" && MailTime.Resolve("+08:00").Name.Contains("fixed offset"),
+       "a zone can be given as an offset, as UTC, or as a place; a fixed offset is named as one in the log");
+    Ok(MailTime.Resolve("").Zone.Equals(TimeZoneInfo.Local) && MailTime.Resolve(null).ChosenBy == "this computer's time zone" && MailTime.Resolve(" computer ").Zone.Equals(TimeZoneInfo.Local)
+       && MailTime.Clock(new DateTimeOffset(2026, 1, 9, 0, 5, 0, TimeSpan.Zero)) == "9 January 2026, 12:05 am" && MailTime.Clock(new DateTimeOffset(2026, 1, 9, 12, 0, 0, TimeSpan.Zero)) == "9 January 2026, 12:00 pm",
+       "with no zone given the computer's own is used and named as such; midnight and midday are written as 12 am and 12 pm");
+    string BadZone(string z) { try { MailTime.Resolve(z); return ""; } catch (ToolException e) { return e.Message; } }
+    Ok(BadZone("Sydney time").Contains("is not one this program knows") && BadZone("+25:00").Contains("not one this program knows") && BadZone("+10:75").Length > 0, "a zone the program does not know is refused with a message saying what it accepts");
+
+    // The page.
+    var letter = new Mail { Subject = "Repair to the\r\n front door", From = "Alex Sample <alex.sample@example.org>", To = "Example Property Agents <office@example.net>", Cc = "records@example.org",
+        Sent = new DateTimeOffset(2026, 12, 4, 5, 39, 30, TimeSpan.Zero), SentHasZone = true, SentRaw = "Fri, 4 Dec 2026 05:39:30 +0000" };
+    var bodyOf = MailHtml.FromText("The door still does not lock.");
+    var page = MailLayout.Build(letter, sydney, new[] { held[1] }, new[] { "Quote.pdf" }, bodyOf, false);
+    var lines = page.Blocks.OfType<MailParagraph>().Select(Shown).ToList();
+    int sentAt = lines.IndexOf("Sent: 4 December 2026, 4:39 pm (UTC+11:00)");
+    Ok(lines[0] == "Repair to the front door" && page.Blocks.OfType<MailParagraph>().First().Heading == 1 && lines[1] == "From: Alex Sample <alex.sample@example.org>" && lines[2] == "To: Example Property Agents <office@example.net>"
+       && lines[3] == "Cc: records@example.org" && !lines.Any(l => l.StartsWith("Bcc:")) && lines.Contains("Subject: Repair to the front door") && lines.Contains("Attachments (1):\n1. Quote.pdf (13 bytes)")
+       && lines[^1] == "The door still does not lock." && page.Blocks.OfType<MailRule>().Count() == 1 && page.Title == "Repair to the front door",
+       "an email's page opens with its subject, who it is from and to, and what was attached, then a line, then the body");
+    Ok(sentAt > 0 && lines[sentAt + 1] == "As recorded in the email: Fri, 4 Dec 2026 05:39:30 +0000",
+       "the Sent line shows the time in the chosen zone, with its offset, and the Date header exactly as recorded is on the line beneath");
+    var unzoned = MailLayout.Build(new Mail { Subject = "", Sent = new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.Zero), SentHasZone = false, SentRaw = "Fri, 4 Dec 2026 09:15:00" }, sydney, Array.Empty<MailAttachment>(), Array.Empty<string>(), new MailBody(), true)
+        .Blocks.OfType<MailParagraph>().Select(Shown).ToList();
+    var stored = MailLayout.Build(new Mail { Subject = "x", Sent = summer, SentHasZone = true, SentRaw = "" }, sydney, Array.Empty<MailAttachment>(), Array.Empty<string>(), bodyOf, false).Blocks.OfType<MailParagraph>().Select(Shown).ToList();
+    var undated = MailLayout.Build(new Mail { Subject = "x", SentRaw = "some time last week" }, sydney, Array.Empty<MailAttachment>(), Array.Empty<string>(), bodyOf, false).Blocks.OfType<MailParagraph>().Select(Shown).ToList();
+    Ok(unzoned[0] == "(no subject)" && unzoned.Contains("Sent: 4 December 2026, 9:15 am (the email does not record a time zone, so the time is shown as written)") && unzoned.Contains("As recorded in the email: Fri, 4 Dec 2026 09:15:00")
+       && unzoned.Contains("Attachments: none") && unzoned[^1] == "[The email has no body.]"
+       && stored.Contains("Sent: 4 December 2026, 4:39 pm (UTC+11:00)") && stored.Contains("As recorded in the file: 4 December 2026, 5:39 am (UTC+00:00)")
+       && undated.Contains("Sent: not recorded in a form this program can read") && undated.Contains("As recorded in the email: some time last week"),
+       "a time with no zone is shown as written and not moved; a time taken from Outlook's own record shows that record beneath; a date that cannot be read is shown as recorded and not guessed");
+    var scripts = MailLayout.Build(new Mail { Subject = "\u05E9\u05DC\u05D5\u05DD" }, sydney, Array.Empty<MailAttachment>(), Array.Empty<string>(), MailHtml.FromText("\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35 \U0001F600"), false);
+    Ok(scripts.Notes.Count == 3 && scripts.Notes.All(n => n.StartsWith("CHECK THIS FILE")) && page.Notes.Count == 0,
+       "an email in a script this program cannot set out properly (right to left, combining letters, emoji) is marked to be checked");
+
+    // The check that nothing was dropped.
+    var given = page.Blocks;
+    var asDrawn = MailLayout.Text(given).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
+    var good = MailLayout.Check(given, asDrawn);
+    var split = MailLayout.Check(given, asDrawn.SelectMany(w => w.Length > 3 ? new[] { w[..2] + "\u200B", w[2..] + " \n" } : new[] { w }));
+    var dropped = MailLayout.Check(given, asDrawn.Where(w => w != "lock."));
+    var changed = MailLayout.Check(given, asDrawn.Select(w => w == "Alex" ? "A\uFFFDex" : w));
+    var extra = MailLayout.Check(given, asDrawn.Append("Page 1"));
+    var cut = MailLayout.Check(given, asDrawn.Take(10));
+    Ok(good.Passed && good.Words == asDrawn.Count && good.Characters == string.Concat(asDrawn).Length && split.Passed,
+       "the text check passes when every letter given to the page is read back in order, however the PDF divides the words into pieces or lines");
+    Ok(!dropped.Passed && dropped.Problem.Contains("stops early") && !changed.Passed && changed.Problem.Contains("differs after") && changed.Problem.Contains("A\uFFFDex") && !extra.Passed && extra.Problem.Contains("more text") && !cut.Passed,
+       "the text check fails, saying where, when a word is dropped, a letter cannot be accounted for, text is added, or the page is cut short");
+}
 try { Directory.Delete(root, true); } catch { }
 Console.WriteLine();
 Console.WriteLine(failed == 0 ? $"ALL {passed} TESTS PASSED" : $"{failed} TEST(S) FAILED, {passed} passed");
