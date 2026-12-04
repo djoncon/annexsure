@@ -39,10 +39,17 @@ public static class WordCheck
                 throw new ToolException("this is not a Word document (or it is damaged)");
             try
             {
+                // The parts are read first, to learn which linked pictures the document also holds a copy of.
+                var pictures = new Dictionary<string, LinkedPictures>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in zip.Entries)
+                    if (IsWordPart(entry)) Fields(entry, findings, isNetworkDrive, pictures[entry.FullName] = new LinkedPictures(new(), new()));
                 foreach (var entry in zip.Entries)
                 {
-                    if (entry.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) Relationships(entry, findings, isNetworkDrive);
-                    else if (IsWordPart(entry)) Fields(entry, findings, isNetworkDrive);
+                    if (!entry.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) continue;
+                    // word/_rels/document.xml.rels speaks for word/document.xml
+                    int at = entry.FullName.LastIndexOf("_rels/", StringComparison.OrdinalIgnoreCase);
+                    string part = at < 0 ? "" : entry.FullName[..at] + entry.FullName[(at + 6)..^5];
+                    Relationships(entry, findings, isNetworkDrive, pictures.GetValueOrDefault(part));
                 }
             }
             catch (Exception e) when (e is XmlException || e is InvalidDataException)
@@ -54,11 +61,18 @@ public static class WordCheck
         return new WordFindings(findings.Refusals.Distinct().ToList(), findings.Notes.Distinct().ToList());
     }
 
+    /// <summary>The links to pictures found in one part, by relationship id: those the document also holds a copy of, and those it does not.</summary>
+    sealed record LinkedPictures(HashSet<string> WithCopy, HashSet<string> WithoutCopy);
+
     /// <summary>
-    /// Writes a working copy of the document in which every field is marked as locked. Word fills in a date field
-    /// afresh the moment it opens a document, before anything can be done about it, unless the file itself says
-    /// the field is locked. Converting the copy therefore shows each date as it was last saved. Page numbers in
-    /// headers and footers still count. The source is only read, and the copy must be a new file.
+    /// Writes a working copy of the document that shows what was last saved, whatever Word's own settings are:
+    /// - every field is marked as locked. Word fills in a date field afresh the moment it opens a document, before
+    ///   anything can be done about it, unless the file itself says the field is locked. Page numbers in headers
+    ///   and footers still count;
+    /// - every object linked to another file is marked as locked, so Word does not bring it up to date;
+    /// - where a picture is linked to a file and the document also holds its own copy, the link is left out, so
+    ///   the copy is what is shown.
+    /// The source is only read, and the copy must be a new file.
     /// </summary>
     public static void LockedCopy(string source, string copy)
     {
@@ -76,32 +90,70 @@ public static class WordCheck
     static bool IsWordPart(ZipArchiveEntry entry) =>
         entry.FullName.StartsWith("word/", StringComparison.OrdinalIgnoreCase) && entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Copies one part exactly, adding the 'locked' mark to each field it holds.</summary>
+    const string RelationshipsSpace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+    /// <summary>Copies one part exactly, but for the three changes LockedCopy describes.</summary>
     static void LockFields(Stream from, Stream to)
     {
         using var xml = XmlReader.Create(from, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
         using var w = XmlWriter.Create(to, new XmlWriterSettings { Encoding = new UTF8Encoding(false), NewLineHandling = NewLineHandling.Entitize });
+        // Inside a linked object: how deep it began, the prefix and namespace it uses, and whether its 'locked' mark has been written.
+        int depth = 0, objectAt = -1;
+        string objectPrefix = "", objectSpace = "";
+        bool lockWritten = false, inLock = false;
+        void WriteLock()
+        {
+            w.WriteStartElement(objectPrefix, "LockedField", objectSpace);
+            w.WriteString("true");
+            w.WriteEndElement();
+            lockWritten = true;
+        }
         while (xml.Read())
             switch (xml.NodeType)
             {
                 case XmlNodeType.Element:
-                    string prefix = xml.Prefix, space = xml.NamespaceURI;
+                    string prefix = xml.Prefix, local = xml.LocalName, space = xml.NamespaceURI;
                     bool empty = xml.IsEmptyElement;
-                    bool field = xml.LocalName == "fldSimple" || (xml.LocalName == "fldChar" && Attribute(xml, "fldCharType") == "begin");
-                    w.WriteStartElement(prefix, xml.LocalName, space);
+                    var attributes = new List<(string Prefix, string Local, string Space, string Value)>();
                     if (xml.MoveToFirstAttribute())
                     {
-                        do { if (!(field && xml.LocalName == "fldLock")) w.WriteAttributeString(xml.Prefix, xml.LocalName, xml.NamespaceURI, xml.Value); }
-                        while (xml.MoveToNextAttribute());
+                        do attributes.Add((xml.Prefix, xml.LocalName, xml.NamespaceURI, xml.Value)); while (xml.MoveToNextAttribute());
                         xml.MoveToElement();
                     }
+                    string Value(string name, string? inSpace = null) => attributes.FirstOrDefault(a => a.Local == name && (inSpace == null || a.Space == inSpace)).Value ?? "";
+
+                    bool field = local == "fldSimple" || (local == "fldChar" && Value("fldCharType") == "begin");
+                    if (field) attributes.RemoveAll(a => a.Local == "fldLock");
+                    // A picture that is both kept in the document and linked to a file: the link is left out.
+                    if (local == "blip" && Value("embed", RelationshipsSpace).Length > 0) attributes.RemoveAll(a => a.Local == "link" && a.Space == RelationshipsSpace);
+                    if (local == "imagedata" && Value("id", RelationshipsSpace).Length > 0) attributes.RemoveAll(a => a.Local == "href" && a.Space == RelationshipsSpace);
+                    bool linkedObject = local == "OLEObject" && Value("Type").Equals("Link", StringComparison.OrdinalIgnoreCase);
+                    if (linkedObject) attributes.RemoveAll(a => a.Local == "UpdateMode");
+                    bool lockMark = objectAt >= 0 && local == "LockedField" && depth == objectAt + 1;
+                    // The mark belongs before the object's field codes, if it has not come by then.
+                    if (objectAt >= 0 && depth == objectAt + 1 && local == "FieldCodes" && !lockWritten) WriteLock();
+
+                    w.WriteStartElement(prefix, local, space);
+                    foreach (var a in attributes) w.WriteAttributeString(a.Prefix, a.Local, a.Space, a.Value);
                     if (field) w.WriteAttributeString(prefix.Length > 0 ? prefix : null, "fldLock", space, "true");
-                    if (empty) w.WriteEndElement();
+                    if (linkedObject)
+                    {
+                        w.WriteAttributeString("UpdateMode", "OnCall");                 // brought up to date only when asked, which this program never does
+                        objectAt = depth; objectPrefix = prefix; objectSpace = space; lockWritten = false;
+                        if (empty) { WriteLock(); objectAt = -1; }
+                    }
+                    if (lockMark) { w.WriteString("true"); lockWritten = true; inLock = !empty; }
+                    if (empty) w.WriteEndElement(); else depth++;
                     break;
-                case XmlNodeType.EndElement: w.WriteFullEndElement(); break;
-                case XmlNodeType.Text: w.WriteString(xml.Value); break;
+                case XmlNodeType.EndElement:
+                    depth--;
+                    if (depth == objectAt) { if (!lockWritten) WriteLock(); objectAt = -1; }
+                    inLock = false;
+                    w.WriteFullEndElement();
+                    break;
+                case XmlNodeType.Text: if (!inLock) w.WriteString(xml.Value); break;
                 case XmlNodeType.Whitespace:
-                case XmlNodeType.SignificantWhitespace: w.WriteWhitespace(xml.Value); break;
+                case XmlNodeType.SignificantWhitespace: if (!inLock) w.WriteWhitespace(xml.Value); break;
                 case XmlNodeType.CDATA: w.WriteCData(xml.Value); break;
                 case XmlNodeType.Comment: w.WriteComment(xml.Value); break;
                 case XmlNodeType.ProcessingInstruction: w.WriteProcessingInstruction(xml.Name, xml.Value); break;
@@ -112,14 +164,14 @@ public static class WordCheck
         XmlReader.Create(entry.Open(), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CloseInput = true });
 
     /// <summary>A document says in its relationship parts what it uses from outside itself. A link the reader clicks is harmless; anything else is loaded.</summary>
-    static void Relationships(ZipArchiveEntry entry, WordFindings findings, Func<char, bool>? isNetworkDrive)
+    static void Relationships(ZipArchiveEntry entry, WordFindings findings, Func<char, bool>? isNetworkDrive, LinkedPictures? pictures)
     {
         using var xml = Open(entry);
         while (xml.Read())
         {
             if (xml.NodeType != XmlNodeType.Element || xml.LocalName != "Relationship") continue;
             if (!string.Equals(xml.GetAttribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase)) continue;
-            string type = xml.GetAttribute("Type") ?? "", target = xml.GetAttribute("Target") ?? "";
+            string type = xml.GetAttribute("Type") ?? "", target = xml.GetAttribute("Target") ?? "", id = xml.GetAttribute("Id") ?? "";
             string kind = type[(type.LastIndexOf('/') + 1)..];
             if (kind.Equals("hyperlink", StringComparison.OrdinalIgnoreCase)) continue;
             string what = kind.ToLowerInvariant() switch
@@ -135,14 +187,18 @@ public static class WordCheck
                 findings.Refusals.Add($"the document links to {what} kept on the internet or a network share ({Shorten(target)}). Word would fetch it on opening the document, so the document was not opened");
             else if (what == "a template")
                 findings.Notes.Add($"The document is attached to a template on this computer ({Shorten(target)}).");
+            else if (what == "a picture" && pictures != null && pictures.WithCopy.Contains(id) && !pictures.WithoutCopy.Contains(id))
+                findings.Notes.Add($"The document links to a picture kept outside it, on this computer ({Shorten(target)}), and also holds its own copy of that picture. The link was left out of the working copy, so the PDF shows the picture as it was saved in the document.");
+            else if (what == "a linked object")
+                findings.Notes.Add($"CHECK THIS FILE: the document holds an object linked to another file on this computer ({Shorten(target)}). The object was locked in the working copy so that Word would not bring it up to date, and the PDF should show it as last saved. Check that part against the original.");
             else
-                // The picture or object is not in the document, so what the PDF shows depends on what is at that place on this computer.
+                // The picture or other content is not in the document, so what the PDF shows depends on what is at that place on this computer.
                 findings.Notes.Add($"CHECK THIS FILE: the document links to {what} kept outside it, on this computer ({Shorten(target)}). What the PDF shows there depends on that file, so check that part against the original.");
         }
     }
 
     /// <summary>A field can bring in a picture or text when the document opens. Its instruction may be split across several runs, so the pieces are joined first.</summary>
-    static void Fields(ZipArchiveEntry entry, WordFindings findings, Func<char, bool>? isNetworkDrive)
+    static void Fields(ZipArchiveEntry entry, WordFindings findings, Func<char, bool>? isNetworkDrive, LinkedPictures pictures)
     {
         var open = new Stack<(StringBuilder Text, bool Nested)>();
         using var xml = Open(entry);
@@ -153,6 +209,12 @@ public static class WordCheck
             {
                 case "fldSimple":
                     Field(Attribute(xml, "instr"), false, findings, isNetworkDrive);
+                    break;
+                case "blip":
+                case "imagedata":
+                    string link = xml.GetAttribute(xml.LocalName == "blip" ? "link" : "href", RelationshipsSpace) ?? "";
+                    string kept = xml.GetAttribute(xml.LocalName == "blip" ? "embed" : "id", RelationshipsSpace) ?? "";
+                    if (link.Length > 0) (kept.Length > 0 ? pictures.WithCopy : pictures.WithoutCopy).Add(link);
                     break;
                 case "fldChar":
                     string state = Attribute(xml, "fldCharType");

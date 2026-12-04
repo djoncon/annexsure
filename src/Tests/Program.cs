@@ -519,6 +519,12 @@ string MakeDocx(string path, string body = "<w:p><w:r><w:t>An invented letter.</
 string Rels(string kind, string target, bool external = true) =>
     "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" "
     + $"Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{target}\"{(external ? " TargetMode=\"External\"" : "")}/></Relationships>";
+// A picture as a document holds it, with the given references: r:embed for a copy kept in the document, r:link for a file outside it.
+string Blip(string references) =>
+    $"<a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" {references}/>";
+// rId1 leads outside the document, to the target given; rId2 is a picture kept inside it.
+string TwoRels(string kind, string target) =>
+    Rels(kind, target).Replace("</Relationships>", "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/></Relationships>");
 string FieldRuns(params string[] pieces) =>
     "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" + string.Concat(pieces.Select(p => $"<w:r><w:instrText>{p}</w:instrText></w:r>"))
     + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>shown</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
@@ -547,6 +553,18 @@ string FieldRuns(params string[] pieces) =>
     var linkField = Check("linkfield.docx", FieldRuns(" LINK Excel.Sheet.12 &quot;C:\\\\Books\\\\ledger.xlsx&quot; &quot;Sheet1!R1C1&quot; \\a \\t "));
     Ok(linkField.Refusals.Count == 0 && linkField.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) >= 1 && linkField.Notes.Any(n => n.Contains("ledger.xlsx")) && !linkField.Notes.Any(n => n.Contains("(Excel.Sheet.12)")),
        "a field linking to a spreadsheet on the computer is marked to be checked, naming the file and not the kind of object");
+    var keptPicture = Check("keptpicture.docx", "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "file:///C:\\Pictures\\seal.png")));
+    var bareLink = Check("barelink.docx", "<w:p><w:r>" + Blip("r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "file:///C:\\Pictures\\seal.png")));
+    var bothWays = Check("bothways.docx", "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + Blip("r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "file:///C:\\Pictures\\seal.png")));
+    Ok(keptPicture.Refusals.Count == 0 && keptPicture.Notes.Single().Contains("also holds its own copy of that picture") && keptPicture.Notes.Single().Contains("shows the picture as it was saved") && !keptPicture.Notes.Single().Contains("CHECK"),
+       "a linked picture that the document also holds a copy of is noted for the log, without 'CHECK THIS FILE': the copy is what the PDF will show");
+    Ok(bareLink.Notes.Single().StartsWith("CHECK THIS FILE") && bothWays.Notes.Single().StartsWith("CHECK THIS FILE"),
+       "a linked picture with no saved copy, anywhere it is used, keeps 'CHECK THIS FILE'");
+    var linkedObject = Check("linkedobject.docx", null, ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx!Sheet1!R1C1")));
+    Ok(linkedObject.Refusals.Count == 0 && linkedObject.Notes.Single().StartsWith("CHECK THIS FILE: the document holds an object linked to another file") && linkedObject.Notes.Single().Contains("locked in the working copy"),
+       "an object linked to a file on the computer is allowed, marked to be checked, and the log says it was locked");
+    Ok(Check("remotekept.docx", "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "https://example.org/seal.png"))).Refusals.Count == 1,
+       "a picture linked to the internet is refused even when the document holds a copy of it");
     Func<char, bool> mapped = letter => char.ToUpperInvariant(letter) == 'S';
     var onMapped = WordCheck.Inspect(MakeDocx(D("mapped.docx"), parts: ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "file:///S:\\Templates\\Letter.dotx"))), mapped);
     Ok(onMapped.Refusals.Count == 1 && onMapped.Refusals[0].Contains("network share") && WordCheck.IsRemote("s:\\Templates\\Letter.dotx", mapped) && WordCheck.IsRemote("file://localhost/S:/a.dotx", mapped)
@@ -620,6 +638,28 @@ Console.WriteLine("--- converting Word documents to PDF ---");
        "a document that would make Word fetch something is never handed to Word; the others are still converted, and the log says which was not");
 
     // Word is never given the source itself, but a copy in which every field is locked, so that a date stays as it was saved.
+    string linkedDir = Path.Combine(root, "convert linked");
+    Directory.CreateDirectory(linkedDir);
+    const string office = "xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    string linkedDoc = MakeDocx(Path.Combine(linkedDir, "Linked.docx"),
+        "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + Blip("r:link=\"rId3\"") + "</w:r>"
+        + $"<w:r><w:pict {office}><v:imagedata r:id=\"rId4\" r:href=\"rId5\"/></w:pict></w:r>"
+        + $"<w:r><w:object {office}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId6\" UpdateMode=\"Always\"><o:LinkType>Picture</o:LinkType><o:LockedField>false</o:LockedField><o:FieldCodes>\\a</o:FieldCodes></o:OLEObject></w:object></w:r>"
+        + $"<w:r><w:object {office}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId7\"><o:LinkType>Picture</o:LinkType><o:FieldCodes>\\a</o:FieldCodes></o:OLEObject></w:object></w:r>"
+        + $"<w:r><w:object {office}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId8\" UpdateMode=\"Always\"/></w:object></w:r>"
+        + $"<w:r><w:object {office}><o:OLEObject Type=\"Embed\" ProgID=\"Excel.Sheet.12\" r:id=\"rId9\"><o:LockedField>false</o:LockedField></o:OLEObject></w:object></w:r></w:p>");
+    string linkedPrint = Builder.Sha256(linkedDoc);
+    var linkedWord = new FakeWord();
+    var linkedRes = Converter.Run(new[] { linkedDoc }, engine, linkedWord, new ConvertOptions(WorkRoot: Path.Combine(root, "working copies linked")), when);
+    string lb = linkedWord.LastBody;
+    Ok(linkedRes.ExitCode == 0 && !lb.Contains("r:link=\"rId1\"") && lb.Contains("r:embed=\"rId2\"") && !lb.Contains("r:href") && lb.Contains("r:id=\"rId4\"") && lb.Contains("r:link=\"rId3\""),
+       "in the working copy a picture that is both kept and linked loses its link, so the kept copy is shown; a picture that is only linked is left as it is");
+    Ok(lb.Split("UpdateMode=\"OnCall\"").Length == 4 && !lb.Contains("UpdateMode=\"Always\"") && lb.Split("<o:LockedField>true</o:LockedField>").Length == 4
+       && lb.Contains("<o:LinkType>Picture</o:LinkType><o:LockedField>true</o:LockedField><o:FieldCodes>\\a</o:FieldCodes></o:OLEObject>")
+       && lb.Contains("r:id=\"rId8\" UpdateMode=\"OnCall\"><o:LockedField>true</o:LockedField></o:OLEObject>"),
+       "in the working copy every object linked to another file is locked and set to be brought up to date only when asked, whether or not it said anything on the point before");
+    Ok(lb.Contains("<o:OLEObject Type=\"Embed\" ProgID=\"Excel.Sheet.12\" r:id=\"rId9\"><o:LockedField>false</o:LockedField></o:OLEObject>") && Builder.Sha256(linkedDoc) == linkedPrint,
+       "an object kept inside the document is left exactly as it was, and so is the source");
     string dated = Path.Combine(root, "convert dated");
     Directory.CreateDirectory(dated);
     string datedDoc = MakeDocx(Path.Combine(dated, "Dated letter.docx"), "<w:p><w:r><w:t xml:space=\"preserve\">Written  on </w:t></w:r></w:p>" + FieldRuns(" DATE \\@ &quot;d MMMM yyyy&quot; ")
