@@ -1595,6 +1595,59 @@ Console.WriteLine("--- emoji ---");
        && noFontLog.Contains($"so each is drawn as an empty box or not at all. Check them against the original: '{melting}' (U+1FAE0)."),
        "a whole conversion: the log names the joined emoji and, on a computer with no font for one, the character that could not be drawn");
 }
+Console.WriteLine("--- the log of a run in which a file fails part-way ---");
+{
+    string dir = Path.Combine(root, "a run with a failure");
+    Directory.CreateDirectory(dir);
+    File.WriteAllText(Path.Combine(dir, "1 Sound.eml"), string.Join("\r\n",
+        "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The gate is fixed", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+        "Content-Type: text/plain; charset=utf-8", "", "The gate now closes.", ""));
+    File.WriteAllText(Path.Combine(dir, "2 Faulty.eml"), string.Join("\r\n",
+        "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: A quote for the fence", "Date: Fri, 4 Dec 2026 10:15:00 +0800", "MIME-Version: 1.0",
+        "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "The quote is attached.", "--mix",
+        "Content-Type: text/plain; name=quote.txt", "Content-Disposition: attachment; filename=quote.txt", "", "An invented quote.", "--mix--", ""));
+    MakeDocx(Path.Combine(dir, "3 Letter.docx"));
+    File.WriteAllBytes(Path.Combine(dir, "4 Damaged.msg"), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 4, 14, 0, 0);
+    string workRoot = Path.Combine(root, "failure work");
+    FakeMail Faulty(Exception? with = null, bool unreadable = false) => new FakeMail { FaultyTitle = "fence", FailWith = with, Unreadable = unreadable };
+    // What a file's entry in the log says: the lines from its name to the next empty line.
+    string Entry(IEnumerable<string> lines, string name) => string.Join("\n", lines.SkipWhile(l => l != name).TakeWhile(l => l.Length > 0));
+
+    var causes = new (string What, FakeMail Mail, FakeWord Word, string File, string Says)[]
+    {
+        ("a fault the program names", Faulty(new ToolException("the email's page could not be drawn (test)")), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED: the email's page could not be drawn (test)."),
+        ("a fault nobody expected", Faulty(new InvalidOperationException("an invented fault (test)")), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED (unexpected error): InvalidOperationException: an invented fault (test)"),
+        ("a fault in reading or writing a file", Faulty(new IOException("the disk is full (test)")), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED: the file is open in another program or could not be read (the disk is full (test))."),
+        ("a fault whose message holds half an emoji", Faulty(new InvalidOperationException("the name 'fence \uD83D' could not be used (test)")), new FakeWord(), "2 Faulty.eml", "InvalidOperationException: the name 'fence �' could not be used (test)"),
+        ("a fault found only once the PDF is in its place", Faulty(unreadable: true), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED: the PDF is password-protected."),
+        ("a fault in Word", new FakeMail(), new FakeWord { FailPartWay = true }, "3 Letter.docx", "  NOT CONVERTED: Word reported: the document could not be read (test)."),
+    };
+    for (int i = 0; i < causes.Length; i++)
+    {
+        var c = causes[i];
+        var res = Converter.Run(new[] { dir }, engine, c.Word, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(i), c.Mail);
+        string logFile = res.OutputFolder == null ? "" : Path.Combine(res.OutputFolder, "Conversion log.txt");
+        var written = File.Exists(logFile) ? File.ReadAllLines(logFile) : Array.Empty<string>();
+        string stem = Path.GetFileNameWithoutExtension(c.File);
+        Ok(res.ExitCode == 1 && written.Length > 0 && written.SequenceEqual(res.Log)
+           && Entry(written, c.File).Contains("  source fingerprint (SHA-256): ") && Entry(written, c.File).EndsWith(c.Says) && !Entry(written, c.File).Contains("->")
+           && Entry(written, "4 Damaged.msg").Contains("  NOT CONVERTED") && Entry(written, "1 Sound.eml").Contains("-> 1 Sound (from eml).pdf (1 page(s))")
+           && written.Contains("Converted: 2.  Not converted: 2."),
+           $"the log is written when a file fails part-way ({c.What}): it names the file and the failure, and the files before and after it are still dealt with");
+        Ok(res.OutputFolder != null && Directory.GetFiles(res.OutputFolder, "*.pdf").Length == 2 && !Directory.GetFileSystemEntries(res.OutputFolder).Any(e => Path.GetFileName(e).StartsWith(stem)) && !Directory.Exists(workRoot),
+           $"and nothing of the file that failed is left beside the log ({c.What})");
+    }
+
+    // Where no file at all is converted there is no output folder, and so no file for the log: it is returned to be shown on the screen.
+    int before = Directory.GetDirectories(dir).Length;
+    var alone = Converter.Run(new[] { Path.Combine(dir, "2 Faulty.eml") }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(30), Faulty(unreadable: true));
+    Ok(alone.ExitCode == 1 && alone.OutputFolder == null && Entry(alone.Log, "2 Faulty.eml").EndsWith("  NOT CONVERTED: the PDF is password-protected.") && alone.Log.Contains("Converted: 0.  Not converted: 1.")
+       && Directory.GetDirectories(dir).Length == before && !Directory.Exists(workRoot),
+       "where the only file fails, even once its PDF is in place, the log given back for the screen names the file and the failure, and no empty folder is left");
+}
+
 try { Directory.Delete(root, true); } catch { }
 Console.WriteLine();
 Console.WriteLine(failed == 0 ? $"ALL {passed} TESTS PASSED" : $"{failed} TEST(S) FAILED, {passed} passed");

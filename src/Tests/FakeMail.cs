@@ -28,10 +28,22 @@ public sealed class FakeMail : IMailRenderer
     public HashSet<int> NoShapeFor = new();
     public bool CanWrite(int character) => !NoShapeFor.Contains(character);
 
+    /// <summary>The fault to end with, after starting to write the PDF, for an email whose title has <see cref="FaultyTitle"/> in it.</summary>
+    public Exception? FailWith;
+    public string FaultyTitle = "";
+    /// <summary>True: for such an email, finish with a PDF that cannot be read, so that the fault is found only once the PDF is in its place.</summary>
+    public bool Unreadable;
+
     public List<string> Render(IReadOnlyList<MailBlock> blocks, string title, string outPdf)
     {
         Pages.Add(blocks);
         Titles.Add(title);
+        if (FaultyTitle.Length > 0 && title.Contains(FaultyTitle))
+        {
+            File.WriteAllText(outPdf, Unreadable ? "encrypted" : "half");
+            if (FailWith != null) throw FailWith;
+            if (Unreadable) return MailLayout.Text(blocks).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
+        }
         File.WriteAllText(outPdf, FailPartWay ? "half" : "pages: 595x842");
         if (FailPartWay) throw new ToolException("the email's page could not be drawn (test)");
         return MailLayout.Text(blocks).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(w => w != Drop).ToList();

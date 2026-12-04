@@ -112,11 +112,13 @@ public static class Converter
             string name = Path.GetFileName(source), ext = Path.GetExtension(source).ToLowerInvariant();
             string outPdf = Builder.Unique(Path.Combine(outDir, $"{Text.SafeFileName(Path.GetFileNameWithoutExtension(name))} (from {ext.TrimStart('.')}).pdf"));
             log.Add(name);
+            // What this file's conversion puts beside the PDF, so that all of it can be taken away again if the conversion fails later.
+            var placed = new List<string>();
             try
             {
                 string before = Builder.Sha256(source);
                 log.Add($"  source fingerprint (SHA-256): {before}");
-                var notes = IsEmail(source) ? ConvertMail(source, outPdf, mail, zone!, options) : ConvertWord(source, outPdf, word, options);
+                var notes = IsEmail(source) ? ConvertMail(source, outPdf, mail, zone!, options, placed) : ConvertWord(source, outPdf, word, options);
                 int pages = engine.Inspect(outPdf).Pages.Count;
                 if (Builder.Sha256(source) != before) notes.Add("CHECK THIS FILE: the source file changed while it was being converted.");
                 log.Add($"  -> {Path.GetFileName(outPdf)} ({pages} page(s))  {Builder.Sha256(outPdf)}");
@@ -134,11 +136,18 @@ public static class Converter
                 });
                 // Removes only a PDF that this run put there: the name was unused a moment ago.
                 try { if (File.Exists(outPdf)) File.Delete(outPdf); } catch { }
+                // The same holds for a folder of attachments: it was made by this run, under a name that was unused.
+                foreach (var folder in placed) try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch { }
             }
             log.Add("");
         }
         log.Add($"Converted: {done}.  Not converted: {failed}.");
-        if (done == 0) return new ConvertResult(1, null, log);
+        if (done == 0)
+        {
+            // A file can fail after the folder was made for its PDF. The folder is this run's own, and is removed only if empty.
+            try { if (Directory.Exists(outDir)) Directory.Delete(outDir); } catch { }
+            return new ConvertResult(1, null, log);
+        }
         log.Add("");
         log.Add("Check each PDF against its original before using it. The original file remains the record.");
         // Half an emoji left by itself (in a damaged email, say) cannot be written to a file: it is replaced by the mark for 'not a character'.
@@ -151,7 +160,7 @@ public static class Converter
     /// An email: read it, set out its page, have the page drawn, check the finished PDF's text against the email's,
     /// and save its attachments in a folder beside the PDF. The attachments are saved as they are, not converted.
     /// </summary>
-    static List<string> ConvertMail(string source, string outPdf, IMailRenderer? renderer, MailZone zone, ConvertOptions options)
+    static List<string> ConvertMail(string source, string outPdf, IMailRenderer? renderer, MailZone zone, ConvertOptions options, List<string> placed)
     {
         var mail = Path.GetExtension(source).Equals(".msg", StringComparison.OrdinalIgnoreCase) ? MsgReader.Read(source) : EmlReader.Read(source);
         if (renderer == null) throw new ToolException("emails can be turned into PDFs only by the Windows program");
@@ -188,6 +197,7 @@ public static class Converter
         if (savedAs.Count > 0)
         {
             folder = Builder.Unique(Path.Combine(Path.GetDirectoryName(outPdf)!, Path.GetFileNameWithoutExtension(outPdf) + " - attachments"));
+            placed.Add(folder);
             try
             {
                 Directory.CreateDirectory(folder);
