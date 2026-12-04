@@ -9,6 +9,9 @@ public sealed class ServiceDefaults
 {
     public const string FileName = "Annexsure defaults.xlsx";
 
+    /// <summary>A setting kept only here, not on a list: the zone that emails' sent times are shown in when they are turned into PDFs.</summary>
+    public const string TimeZoneSetting = "Time zone";
+
     /// <summary>Settings that belong to one matter. They are left off the defaults spreadsheet.</summary>
     static readonly string[] PerMatter = { "Case title", "Deponent", "Date", "Output name", "First annexure page number" };
 
@@ -52,7 +55,7 @@ public sealed class ServiceDefaults
             {
                 string name = row.Count > 0 ? Text.S(row[0]) : "", value = row.Count > 1 ? Text.S(row[1]) : "";
                 if (name.Length == 0 || value.Length == 0 || name.Equals("Setting", StringComparison.OrdinalIgnoreCase)) continue;
-                if (known.Contains(name)) defaults.Values[name] = value;
+                if (known.Contains(name) || name.Equals(TimeZoneSetting, StringComparison.OrdinalIgnoreCase)) defaults.Values[name] = value;
                 else defaults.Warnings.Add($"Defaults sheet: '{name}' is not a setting this program knows, so it was ignored. Check the spelling in the first column.");
             }
         if (sheets.TryGetValue("Wording", out var wording))
@@ -65,6 +68,8 @@ public sealed class ServiceDefaults
     {
         string path = Path.Combine(folder, FileName);
         var settings = ListMaker.SettingsRows().Where(r => !PerMatter.Contains(Text.S(r[0]))).ToList();
+        settings.Add(new object?[] { TimeZoneSetting, "", "For emails turned into PDFs: the time zone their sent times are shown in. Leave empty to use each computer's own. "
+            + "Otherwise the name Windows gives the zone (AUS Eastern Standard Time), a place (Australia/Sydney, Australia/Perth), or an offset (+10:00)." });
         XlsxWriter.Write(path, new[]
         {
             new XlsxWriter.Sheet("How to use", HowTo.Select(l => (IReadOnlyList<object?>)new object?[] { l }).ToList(), new double[] { 120 }),

@@ -9,14 +9,14 @@ public static class Cli
         Drag a 'Bundle list' spreadsheet onto the program to build its bundle.
         Drag a folder onto the program to start a new list from the PDFs and pictures in it.
         Or drag several PDFs and pictures at once to start a list of just those.
-        Drag Word documents (.docx) onto the program to turn them into PDFs, using the Word on this computer.
+        Drag Word documents (.docx) or emails (.eml, .msg) onto the program to turn them into PDFs.
 
         Or from a command prompt:
           Annexsure build "path\Bundle list.xlsx"          build the bundle
           Annexsure check "path\Bundle list.xlsx"          check the list, build nothing
           Annexsure new-list "path\folder"                 make a pre-filled list from a folder
           Annexsure template "path\folder"                 make a blank list in a folder
-          Annexsure convert "path\folder or files"         turn the Word documents there into PDFs
+          Annexsure convert "path\folder or files"         turn the Word documents and emails there into PDFs
           Annexsure setup                                  make, or find, your service's defaults spreadsheet
           Annexsure sample                                 build a sample bundle from invented documents, to see what comes out
         """;
@@ -24,7 +24,8 @@ public static class Cli
     /// <param name="openFolder">Called with the output folder after a successful build (the Windows program opens it in Explorer).</param>
     /// <param name="programFolder">Where the program itself is. The service's defaults spreadsheet is kept there. Null: no defaults are used.</param>
     /// <param name="word">Converts Word documents. Null: this computer cannot (the tests, or a build without Windows).</param>
-    public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null, IWordConverter? word = null)
+    /// <param name="mail">Draws emails as PDFs. Null: this computer cannot.</param>
+    public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null, IWordConverter? word = null, IMailRenderer? mail = null)
     {
         try
         {
@@ -43,18 +44,29 @@ public static class Cli
 
             if (command == "convert")
             {
-                var options = args.Skip(1).Where(a => a.StartsWith("--")).Select(a => a.ToLowerInvariant()).ToList();
-                var targets = args.Skip(1).Where(a => !a.StartsWith("--")).Select(a => a.Trim('"')).ToList();
+                var options = new List<string>();
+                var targets = new List<string>();
+                string? timeZone = null;
+                for (int i = 1; i < args.Length; i++)
+                {
+                    string a = args[i];
+                    if (a.StartsWith("--timezone=", StringComparison.OrdinalIgnoreCase)) timeZone = a[11..].Trim('"');
+                    else if (a.Equals("--timezone", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) timeZone = args[++i].Trim('"');
+                    else if (a.StartsWith("--")) options.Add(a.ToLowerInvariant());
+                    else targets.Add(a.Trim('"'));
+                }
                 if (targets.Count == 0 || options.Any(o => o is not ("--recursive" or "--word-markup-as-final"))) { output.WriteLine(Usage); return 2; }
-                return Convert(targets, new ConvertOptions(options.Contains("--recursive"), options.Contains("--word-markup-as-final")), engine, word, output, openFolder);
+                var chosen = new ConvertOptions(options.Contains("--recursive"), options.Contains("--word-markup-as-final"));
+                chosen = timeZone != null ? chosen with { TimeZone = timeZone } : WithServiceZone(chosen, programFolder, output);
+                return Convert(targets, chosen, engine, word, mail, output, openFolder);
             }
 
-            // Dragged Word documents, one or several: convert them.
+            // Dragged Word documents and emails, one or several: convert them.
             if (command is not ("build" or "check" or "new-list" or "template"))
             {
                 var documents = args.Select(a => a.Trim('"')).ToList();
                 if (documents.All(f => File.Exists(f) && Converter.NeedsConverting(f)))
-                    return Convert(documents, new ConvertOptions(), engine, word, output, openFolder);
+                    return Convert(documents, WithServiceZone(new ConvertOptions(), programFolder, output), engine, word, mail, output, openFolder);
             }
 
             // Several dragged PDFs and pictures: start a list of just those.
@@ -67,7 +79,7 @@ public static class Cli
                     output.WriteLine("To start a list from several files, drag only PDFs and pictures (.pdf, .jpg, .png, .bmp). These are not:");
                     foreach (var f in odd) output.WriteLine("  " + f);
                     output.WriteLine();
-                    output.WriteLine("To build a bundle, drag just the one spreadsheet. To turn Word documents into PDFs, drag just those.");
+                    output.WriteLine("To build a bundle, drag just the one spreadsheet. To turn Word documents or emails into PDFs, drag just those.");
                     return 2;
                 }
                 var fromFiles = LoadDefaults(programFolder, output);
@@ -169,9 +181,18 @@ public static class Cli
         }
     }
 
-    static int Convert(IReadOnlyList<string> targets, ConvertOptions options, IPdfEngine engine, IWordConverter? word, TextWriter output, Action<string>? openFolder)
+    /// <summary>The zone for emails' sent times that the service has set in its defaults spreadsheet, if it has set one.</summary>
+    static ConvertOptions WithServiceZone(ConvertOptions options, string? programFolder, TextWriter output)
     {
-        var result = Converter.Run(targets, engine, word, options);
+        var defaults = LoadDefaults(programFolder, output);
+        return defaults != null && defaults.Values.TryGetValue(ServiceDefaults.TimeZoneSetting, out var zone) && zone.Trim().Length > 0
+            ? options with { TimeZone = zone, TimeZoneChosenBy = "set in your service's defaults spreadsheet" }
+            : options;
+    }
+
+    static int Convert(IReadOnlyList<string> targets, ConvertOptions options, IPdfEngine engine, IWordConverter? word, IMailRenderer? mail, TextWriter output, Action<string>? openFolder)
+    {
+        var result = Converter.Run(targets, engine, word, options, mail: mail);
         foreach (var line in result.Log) output.WriteLine(line);
         if (result.OutputFolder != null)
         {
@@ -228,7 +249,7 @@ public static class Cli
         }
         catch (Exception e) when (e is ToolException || e is IOException || e is UnauthorizedAccessException)
         {
-            output.WriteLine($"The defaults spreadsheet could not be read ({e.Message}), so this list starts from the built-in settings.");
+            output.WriteLine($"The defaults spreadsheet could not be read ({e.Message}), so the built-in settings are used.");
             return null;
         }
     }

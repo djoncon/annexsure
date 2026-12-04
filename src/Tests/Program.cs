@@ -1331,6 +1331,134 @@ Console.WriteLine("--- an email's page: what is kept, what is left out ---");
     Ok(!dropped.Passed && dropped.Problem.Contains("stops early") && !changed.Passed && changed.Problem.Contains("differs after") && changed.Problem.Contains("A\uFFFDex") && !extra.Passed && extra.Problem.Contains("more text") && !cut.Passed,
        "the text check fails, saying where, when a word is dropped, a letter cannot be accounted for, text is added, or the page is cut short");
 }
+// ------------------------------------------------------------------ converting emails
+Console.WriteLine("--- converting emails ---");
+{
+    var engine = new FakeEngine();
+    string dir = Path.Combine(root, "convert emails");
+    Directory.CreateDirectory(dir);
+    byte[] logo = { 0x89, 0x50, 0x4E, 0x47, 4, 5, 6 }, quote = System.Text.Encoding.ASCII.GetBytes("%PDF invented quote"), onDisk = { 0x89, 0x50, 0x4E, 0x47, 77, 77, 77, 77 };
+    string diskPicture = Path.Combine(dir, "on disk.png");
+    File.WriteAllBytes(diskPicture, onDisk);
+    string B64(byte[] b) => Convert.ToBase64String(b);
+    string html = $"""
+        <html><head><style>@import url(https://example.org/STYLE.css);</style><script src="https://example.org/EXTERNAL.js"></script></head><body>
+        <p>The front door still does not lock.</p><script>SCRIPT-TEXT</script><iframe src="https://example.org/FRAME">FRAME-TEXT</iframe>
+        <p><img src="cid:logo@invented.example"><img src="https://example.org/track.gif"><img src="{diskPicture}"><img src="file:///{diskPicture.Replace('\\', '/')}"><img src="\\fileserver\share\x.png"></p>
+        <p>Alex Sample</p></body></html>
+        """;
+    string Part(string headers, string body) => "--mix\r\n" + headers + "\r\n\r\n" + body + "\r\n";
+    File.WriteAllText(Path.Combine(dir, "1 Door repair.eml"), string.Join("\r\n",
+        "From: Alex Sample <alex.sample@example.org>", "To: Example Property Agents <office@example.net>", "Subject: Repair to the front door", "Date: Fri, 4 Dec 2026 09:15:00 +0800",
+        "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"mix\"", "", "")
+        + Part("Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64", B64(System.Text.Encoding.UTF8.GetBytes(html)))
+        + Part("Content-Type: image/png\r\nContent-ID: <logo@invented.example>\r\nContent-Disposition: inline; filename=logo.png\r\nContent-Transfer-Encoding: base64", B64(logo))
+        + Part("Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"..\\\\..\\\\Quote: locksmith.pdf\"\r\nContent-Transfer-Encoding: base64", B64(quote))
+        + Part("Content-Type: text/plain\r\nContent-Disposition: attachment; filename=\"notes.txt\"", "First notes.")
+        + Part("Content-Type: text/plain\r\nContent-Disposition: attachment; filename=\"notes.txt\"", "Second notes.")
+        + "--mix--\r\n");
+    File.WriteAllBytes(Path.Combine(dir, "2 Reply from the agent.msg"), new MsgMaker().Text(0x0037, "Re: Repair to the front door").Text(0x0C1A, "Maria Example").Text(0x0C1E, "SMTP").Text(0x0C1F, "maria@example.net")
+        .Text(0x1000, "Dear Alex,\r\n\r\nWe will send a locksmith on Monday.\r\n\r\nMaria").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\nSubject: Re: Repair to the front door\r\n")
+        .Recipient(1, "Alex Sample", "alex.sample@example.org").Build());
+    MakeDocx(Path.Combine(dir, "3 Letter.docx"));
+    var before = Hashes(dir);
+    var when = new DateTime(2026, 12, 4, 9, 30, 0);
+    var mail = new FakeMail();
+    var word = new FakeWord();
+    var res = Converter.Run(new[] { dir }, engine, word, new ConvertOptions(TimeZone: "Australia/Sydney"), when, mail);
+    string outDir = Path.Combine(dir, "Converted to PDF 2026-12-04 0930"), log = string.Join("\n", res.Log);
+    string attDir = Path.Combine(outDir, "1 Door repair (from eml) - attachments");
+    Ok(res.ExitCode == 0 && File.Exists(Path.Combine(outDir, "1 Door repair (from eml).pdf")) && File.Exists(Path.Combine(outDir, "2 Reply from the agent (from msg).pdf")) && File.Exists(Path.Combine(outDir, "3 Letter (from docx).pdf"))
+       && log.Contains("Converted: 3.  Not converted: 0.") && word.Opened.Count == 1 && mail.Titles.SequenceEqual(new[] { "Repair to the front door", "Re: Repair to the front door" }),
+       "emails (.eml and .msg) in a folder are converted alongside its Word documents, each PDF named for where it came from");
+    Ok(before.SequenceEqual(Hashes(dir)) && log.Contains("source fingerprint (SHA-256): " + before[Path.Combine(dir, "1 Door repair.eml")])
+       && log.Contains("-> 1 Door repair (from eml).pdf (1 page(s))  " + Builder.Sha256(Path.Combine(outDir, "1 Door repair (from eml).pdf"))),
+       "no email was changed, and the log records each one's fingerprint and its PDF's");
+    Ok(log.Contains("Pictures drawn: 1, each from bytes inside the email.")
+       && log.Contains("Pictures not shown: 4 (1 at a web address, 1 on a network share, 2 in a file on a computer). Nothing was fetched or opened."),
+       "the log counts the pictures left out, by where the email keeps them: at a web address, in a file on a computer (by path and by file://), and on a network share");
+    Ok(mail.Offered.Count == 1 && mail.Offered[0].SequenceEqual(logo) && mail.Pages[0].OfType<MailPicture>().Single().Data.SequenceEqual(logo) && File.Exists(diskPicture),
+       "the only picture offered for drawing was the one inside the email: the picture really on this disk, which the email points to twice, was not read");
+    string pageText = MailLayout.Text(mail.Pages[0]);
+    Ok(!pageText.Contains("SCRIPT-TEXT") && !pageText.Contains("FRAME-TEXT") && !pageText.Contains("example.org/") && pageText.Contains("The front door still does not lock."),
+       "nothing of the email's script, style sheet or frame reaches the page");
+    int sentLine = mail.Lines(0).IndexOf("Sent: 4 December 2026, 12:15 pm (UTC+11:00)");
+    Ok(sentLine > 0 && mail.Lines(0)[sentLine + 1] == "As recorded in the email: Fri, 4 Dec 2026 09:15:00 +0800" && mail.Lines(1).Contains("Sent: 3 December 2026, 5:05 pm (UTC+11:00)")
+       && log.Contains("Sent times of emails are shown in the time zone 'Australia/Sydney' (given with --timezone), with the time as each email records it beneath."),
+       "the Sent line shows the time in the chosen zone with the Date header as recorded beneath it, and the log names the zone and who chose it");
+    Ok(Directory.GetFiles(attDir).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "Quote- locksmith.pdf", "notes (2).txt", "notes.txt" })
+       && File.ReadAllBytes(Path.Combine(attDir, "Quote- locksmith.pdf")).SequenceEqual(quote) && File.ReadAllText(Path.Combine(attDir, "notes (2).txt")).Trim() == "Second notes."
+       && Directory.GetDirectories(outDir).Length == 1 && Directory.GetFiles(outDir).Length == 4 && Directory.GetFileSystemEntries(dir).Length == before.Count + 1,
+       "attachments are saved as they are in a folder beside the PDF, under names made safe, with nothing written anywhere else; the picture drawn in the body is not among them");
+    Ok(log.Contains("Attachments, saved as they are (not converted) in '1 Door repair (from eml) - attachments':")
+       && log.Contains($"1. Quote- locksmith.pdf  (19 bytes)  {Builder.Sha256(Path.Combine(attDir, "Quote- locksmith.pdf"))}  [named '..\\..\\Quote: locksmith.pdf' in the email]")
+       && log.Contains("3. notes (2).txt") && log.Contains("[named 'notes.txt' in the email]") && log.Contains("Attachments: none.")
+       && mail.Lines(0).Any(l => l.StartsWith("Attachments (3):\n1. Quote- locksmith.pdf (19 bytes)\n2. notes.txt")),
+       "the log lists each attachment with its size, its fingerprint, and its name in the email where that differs; the page lists them too");
+    Ok(System.Text.RegularExpressions.Regex.Matches(log, "Text check: all [0-9,]+ words given to the page \\([0-9,]+ characters\\) were read back from the finished PDF, in order\\.").Count == 2
+       && log.Contains("The page was drawn from the email's HTML body.") && log.Contains("The page was drawn from the email's plain-text body."),
+       "the log records, for each email, which body the page was drawn from and that every word given to the page was read back from the PDF");
+
+    var lossy = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(TimeZone: "+08:00"), when.AddMinutes(1), new FakeMail { Drop = "lock." });
+    string lossyLog = string.Join("\n", lossy.Log);
+    Ok(lossyLog.Contains("CHECK THIS FILE: the text check failed:") && lossyLog.Contains("Compare the PDF with the original email.") && !lossyLog.Contains("Text check: all")
+       && lossyLog.Contains("the email has 'rontdoorstilldoesnotlock.") && lossyLog.Contains("time zone 'UTC+08:00 (a fixed offset, with no daylight saving)'"),
+       "a PDF that does not give back every word is marked 'CHECK THIS FILE' in the log, saying where the text differs");
+    var none = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(2), new FakeMail { Draws = false });
+    string noneLog = string.Join("\n", none.Log);
+    Ok(noneLog.Contains("CHECK THIS FILE: 1 picture(s) inside the email are of a kind this program cannot draw") && Directory.GetFiles(Path.Combine(none.OutputFolder!, "1 Door repair (from eml) - attachments")).Length == 4,
+       "a picture inside the email that cannot be drawn is saved with the attachments, and the log says to check");
+    var partWay = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(WorkRoot: Path.Combine(root, "mail work")), when.AddMinutes(3), new FakeMail { FailPartWay = true });
+    Ok(partWay.ExitCode == 1 && string.Join("\n", partWay.Log).Contains("NOT CONVERTED: the email's page could not be drawn (test).") && !Directory.Exists(Path.Combine(root, "mail work"))
+       && (partWay.OutputFolder == null || !Directory.Exists(partWay.OutputFolder) || Directory.GetFiles(partWay.OutputFolder, "*.pdf").Length + Directory.GetDirectories(partWay.OutputFolder).Length == 0),
+       "an email that fails part-way leaves no half-made PDF, no attachments, and no working files behind");
+    Ok(string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, now: when.AddMinutes(4)).Log).Contains("emails can be turned into PDFs only by the Windows program")
+       && string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "2 Reply from the agent.msg") }, engine, null, now: when.AddMinutes(5), mail: new FakeMail()).Log).Contains("(this computer's time zone)"),
+       "without the Windows program to draw the page the message says so plainly; with no zone chosen, the log says the computer's own was used");
+    string notMail = Path.Combine(root, "not an email");
+    Directory.CreateDirectory(notMail);
+    File.WriteAllText(Path.Combine(notMail, "Empty.eml"), "");
+    File.WriteAllBytes(Path.Combine(notMail, "Not a message.msg"), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 });
+    var bad = Converter.Run(new[] { notMail }, engine, null, now: when, mail: new FakeMail());
+    Ok(bad.ExitCode == 1 && string.Join("\n", bad.Log).Contains("Converted: 0.  Not converted: 2.") && !string.Join("\n", bad.Log).Contains("unexpected"), "a file that is an email in name only is refused with a plain message");
+
+    // The command line, dragging, and the service's defaults.
+    string prog = Path.Combine(root, "program folder for emails");
+    Directory.CreateDirectory(prog);
+    Cli.Run(new[] { "setup" }, engine, new StringWriter(), null, prog);
+    var made = XlsxReader.Read(Path.Combine(prog, ServiceDefaults.FileName))["Defaults"];
+    Ok(made.Any(r => Text.S(r[0]) == "Time zone" && Text.S(r[1]) == "") && !ServiceDefaults.Load(prog)!.Values.ContainsKey("Time zone") && ServiceDefaults.Load(prog)!.Warnings.Count == 0,
+       "the defaults spreadsheet has a 'Time zone' row, left empty so that each computer's own zone is used");
+    File.Delete(Path.Combine(prog, ServiceDefaults.FileName));
+    XlsxWriter.Write(Path.Combine(prog, ServiceDefaults.FileName), new[] { new XlsxWriter.Sheet("Defaults", new List<IReadOnlyList<object?>> { new object?[] { "Setting", "Value" }, new object?[] { "Time zone", "Australia/Perth" } }) });
+    string one = Path.Combine(dir, "2 Reply from the agent.msg");
+    var sw = new StringWriter();
+    string opened = "";
+    var dragged = new FakeMail();
+    int code = Cli.Run(new[] { one }, engine, sw, f => opened = f, prog, null, dragged);
+    Ok(code == 0 && Directory.GetFiles(opened, "2 Reply from the agent (from msg).pdf").Length == 1 && sw.ToString().Contains("time zone 'Australia/Perth' (set in your service's defaults spreadsheet)")
+       && dragged.Lines(0).Contains("Sent: 3 December 2026, 2:05 pm (UTC+08:00)") && dragged.Lines(0).Contains("As recorded in the email: Thu, 3 Dec 2026 17:05:00 +1100"),
+       "dragging an email converts it, with its sent time in the zone set in the service's defaults spreadsheet");
+    sw = new StringWriter();
+    var typed = new FakeMail();
+    code = Cli.Run(new[] { "convert", one, "--timezone", "+10:30" }, engine, sw, null, prog, null, typed);
+    var typed2 = new FakeMail();
+    int code2 = Cli.Run(new[] { "convert", "--TimeZone=utc", one }, engine, new StringWriter(), null, prog, null, typed2);
+    Ok(code == 0 && sw.ToString().Contains("(given with --timezone)") && typed.Lines(0).Contains("Sent: 3 December 2026, 4:35 pm (UTC+10:30)") && code2 == 0 && typed2.Lines(0).Contains("Sent: 3 December 2026, 6:05 am (UTC+00:00)"),
+       "'convert --timezone' takes the place of the zone in the defaults spreadsheet");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { "convert", one, "--timezone", "Sydney time" }, engine, sw, null, prog, null, new FakeMail());
+    Ok(code != 0 && sw.ToString().Contains("'Sydney time'") && sw.ToString().Contains("is not one this program knows") && !sw.ToString().Contains("Converted:"),
+       "a time zone the program does not know stops the run before anything is converted, with a message saying what it accepts");
+    string mixed = Path.Combine(root, "folder with an email");
+    Directory.CreateDirectory(mixed);
+    File.Copy(one, Path.Combine(mixed, "Reply.msg"));
+    File.WriteAllText(Path.Combine(mixed, "1 Lease.pdf"), "pages: 595x842");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { mixed }, engine, sw, null, null, null, new FakeMail());
+    Ok(code == 0 && File.Exists(Path.Combine(mixed, "Bundle list.xlsx")) && sw.ToString().Contains("  Reply.msg") && Directory.GetFiles(mixed).Length == 3 && Directory.GetDirectories(mixed).Length <= 1,
+       "dragging a folder converts no email: it makes the list and names the email as needing to be converted first");
+}
 try { Directory.Delete(root, true); } catch { }
 Console.WriteLine();
 Console.WriteLine(failed == 0 ? $"ALL {passed} TESTS PASSED" : $"{failed} TEST(S) FAILED, {passed} passed");

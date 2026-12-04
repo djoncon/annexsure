@@ -34,7 +34,10 @@ public interface IWordConverter
 /// <param name="WordMarkupAsFinal">Convert a Word document that still has tracked changes or comments, showing the text as if every change were accepted.</param>
 /// <param name="WordTimeLimit">How long Word is given for one document before it is closed. Null: five minutes.</param>
 /// <param name="WorkRoot">Where working copies are kept while Word has them open. Null: the computer's temporary folder.</param>
-public sealed record ConvertOptions(bool Recursive = false, bool WordMarkupAsFinal = false, TimeSpan? WordTimeLimit = null, string? WorkRoot = null);
+/// <param name="TimeZone">The zone an email's sent time is shown in. Null or empty: this computer's. See MailTime.Resolve.</param>
+/// <param name="TimeZoneChosenBy">Where TimeZone came from, for the log.</param>
+public sealed record ConvertOptions(bool Recursive = false, bool WordMarkupAsFinal = false, TimeSpan? WordTimeLimit = null, string? WorkRoot = null,
+    string? TimeZone = null, string TimeZoneChosenBy = "given with --timezone");
 
 public sealed record ConvertResult(int ExitCode, string? OutputFolder, List<string> Log);
 
@@ -51,9 +54,13 @@ public static class Converter
     /// <summary>Known, but not converted: there is no way to check one of these for linked content before Word opens it.</summary>
     static readonly HashSet<string> OlderWordTypes = new(StringComparer.OrdinalIgnoreCase) { ".doc", ".rtf" };
 
+    static readonly HashSet<string> MailTypes = new(StringComparer.OrdinalIgnoreCase) { ".eml", ".msg" };
+
     /// <summary>True for a file this command deals with, including the kinds it can only explain how to prepare.</summary>
     public static bool NeedsConverting(string path) =>
-        !Path.GetFileName(path).StartsWith("~$") && (WordTypes.Contains(Path.GetExtension(path)) || OlderWordTypes.Contains(Path.GetExtension(path)));
+        !Path.GetFileName(path).StartsWith("~$") && (WordTypes.Contains(Path.GetExtension(path)) || OlderWordTypes.Contains(Path.GetExtension(path)) || MailTypes.Contains(Path.GetExtension(path)));
+
+    public static bool IsEmail(string path) => MailTypes.Contains(Path.GetExtension(path));
 
     public static bool IsOlderWordType(string path) => OlderWordTypes.Contains(Path.GetExtension(path));
 
@@ -73,7 +80,8 @@ public static class Converter
         };
     }
 
-    public static ConvertResult Run(IReadOnlyList<string> targets, IPdfEngine engine, IWordConverter? word, ConvertOptions? options = null, DateTime? now = null)
+    /// <param name="mail">Draws emails. Null: this computer cannot (the tests, or a build without Windows).</param>
+    public static ConvertResult Run(IReadOnlyList<string> targets, IPdfEngine engine, IWordConverter? word, ConvertOptions? options = null, DateTime? now = null, IMailRenderer? mail = null)
     {
         options ??= new ConvertOptions();
         var started = now ?? DateTime.Now;
@@ -82,8 +90,16 @@ public static class Converter
         var files = Gather(targets, options.Recursive);
         if (files.Count == 0)
         {
-            log.Add("No Word documents (.docx, .docm) were found. Nothing was converted.");
+            log.Add("No Word documents (.docx, .docm) or emails (.eml, .msg) were found. Nothing was converted.");
             return new ConvertResult(1, null, log);
+        }
+        // Decided once, before anything is converted, so that a mistyped zone stops the run and is not found out file by file.
+        MailZone? zone = null;
+        if (files.Any(IsEmail))
+        {
+            zone = MailTime.Resolve(options.TimeZone, options.TimeZoneChosenBy);
+            log.Add($"Sent times of emails are shown in the time zone '{zone.Name}' ({zone.ChosenBy}), with the time as each email records it beneath.");
+            log.Add("");
         }
 
         string first = Path.GetFullPath(targets[0].Trim('"'));
@@ -100,7 +116,7 @@ public static class Converter
             {
                 string before = Builder.Sha256(source);
                 log.Add($"  source fingerprint (SHA-256): {before}");
-                var notes = ConvertWord(source, outPdf, word, options);
+                var notes = IsEmail(source) ? ConvertMail(source, outPdf, mail, zone!, options) : ConvertWord(source, outPdf, word, options);
                 int pages = engine.Inspect(outPdf).Pages.Count;
                 if (Builder.Sha256(source) != before) notes.Add("CHECK THIS FILE: the source file changed while it was being converted.");
                 log.Add($"  -> {Path.GetFileName(outPdf)} ({pages} page(s))  {Builder.Sha256(outPdf)}");
@@ -127,6 +143,80 @@ public static class Converter
         log.Add("Check each PDF against its original before using it. The original file remains the record.");
         File.WriteAllLines(Path.Combine(outDir, LogName), log);
         return new ConvertResult(failed == 0 ? 0 : 1, outDir, log);
+    }
+
+    /// <summary>
+    /// An email: read it, set out its page, have the page drawn, check the finished PDF's text against the email's,
+    /// and save its attachments in a folder beside the PDF. The attachments are saved as they are, not converted.
+    /// </summary>
+    static List<string> ConvertMail(string source, string outPdf, IMailRenderer? renderer, MailZone zone, ConvertOptions options)
+    {
+        var mail = Path.GetExtension(source).Equals(".msg", StringComparison.OrdinalIgnoreCase) ? MsgReader.Read(source) : EmlReader.Read(source);
+        if (renderer == null) throw new ToolException("emails can be turned into PDFs only by the Windows program");
+
+        bool fromHtml = mail.HtmlBody.Trim().Length > 0;
+        var body = fromHtml ? MailHtml.FromHtml(mail.HtmlBody, mail.Attachments, renderer.CanDraw) : MailHtml.FromText(mail.TextBody);
+        if (fromHtml && body.Blocks.Count == 0 && mail.TextBody.Trim().Length > 0) { body = MailHtml.FromText(mail.TextBody); fromHtml = false; }
+        // A picture drawn in the body is part of the page. Everything else that came with the email is an attachment.
+        var attachments = mail.Attachments.Where(a => !(a.ContentId.Length > 0 && body.Drawn.Contains(a.ContentId))).ToList();
+        var toSave = attachments.Where(a => a.Data.Length > 0).ToList();
+
+        var notes = new List<string>();
+        using var work = new WorkFolder(options.WorkRoot);
+        // Everything is made in a folder apart, and moved beside the user's documents only when the PDF is finished.
+        string staging = Path.Combine(work.Folder, "attachments");
+        var savedAs = AttachmentFiles.Save(toSave, staging);
+        var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml);
+        string made = Path.Combine(work.Folder, "made.pdf");
+        var readBack = renderer.Render(page.Blocks, page.Title, made);
+        if (!File.Exists(made)) throw new ToolException("the PDF was not written");
+        var check = MailLayout.Check(page.Blocks, readBack);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(outPdf)!);
+        File.Move(made, outPdf);
+        string folder = "";
+        if (savedAs.Count > 0)
+        {
+            folder = Builder.Unique(Path.Combine(Path.GetDirectoryName(outPdf)!, Path.GetFileNameWithoutExtension(outPdf) + " - attachments"));
+            try
+            {
+                Directory.CreateDirectory(folder);
+                foreach (var name in savedAs) File.Move(Path.Combine(staging, name), Path.Combine(folder, name));
+            }
+            catch
+            {
+                // Removes only the folder this run made a moment ago: the name was unused.
+                try { Directory.Delete(folder, true); } catch { }
+                throw;
+            }
+        }
+
+        notes.Add($"The page was drawn from the email's {(fromHtml ? "HTML" : "plain-text")} body. The sent time is shown in the time zone '{zone.Name}'.");
+        notes.Add(check.Passed
+            ? $"Text check: all {check.Words:N0} words given to the page ({check.Characters:N0} characters) were read back from the finished PDF, in order."
+            : $"CHECK THIS FILE: the text check failed: {check.Problem}. Compare the PDF with the original email.");
+        if (body.PicturesShown > 0) notes.Add($"Pictures drawn: {body.PicturesShown}, each from bytes inside the email.");
+        if (body.PicturesNotShown.Count > 0)
+            notes.Add($"Pictures not shown: {body.PicturesNotShown.Count} ("
+                + string.Join(", ", body.PicturesNotShown.GroupBy(k => k).OrderBy(g => g.Key).Select(g => $"{g.Count()} {MailHtml.Describe(g.Key)}"))
+                + "). Nothing was fetched or opened. A line on the page marks where each belongs.");
+        if (body.PicturesNotDrawn > 0) notes.Add($"CHECK THIS FILE: {body.PicturesNotDrawn} picture(s) inside the email are of a kind this program cannot draw. A line on the page marks where each belongs, and each is saved with the attachments.");
+        if (body.CutShortBy.Length > 0)
+            notes.Add($"CHECK THIS FILE: the email's HTML opens a '{body.CutShortBy}' element and never closes it. Whatever follows it in the email could not be told apart from it, and was left out of the page. Compare the PDF with the original email.");
+        if (body.HiddenPassages > 0) notes.Add($"{body.HiddenPassages} passage(s) that the email marks as not to be displayed were left out, as a mail program leaves them out.");
+        if (savedAs.Count > 0)
+        {
+            notes.Add($"Attachments, saved as they are (not converted) in '{Path.GetFileName(folder)}':");
+            for (int i = 0; i < savedAs.Count; i++)
+                notes.Add($"  {i + 1}. {savedAs[i]}  ({MailLayout.Size(toSave[i].Data.Length)})  {Builder.Sha256(Path.Combine(folder, savedAs[i]))}"
+                    + (savedAs[i] != toSave[i].Name ? $"  [named '{MailHtml.Clean(toSave[i].Name).Replace('\n', ' ')}' in the email]" : ""));
+        }
+        else notes.Add("Attachments: none.");
+        foreach (var a in attachments.Where(a => a.Note.Length > 0)) notes.Add($"Attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}': {a.Note}");
+        foreach (var a in attachments.Where(a => a.Data.Length == 0 && a.Note.Length == 0)) notes.Add($"CHECK THIS FILE: the attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}' is empty, so there was nothing to save.");
+        notes.AddRange(mail.Notes);
+        notes.AddRange(page.Notes);
+        return notes;
     }
 
     static List<string> ConvertWord(string source, string outPdf, IWordConverter? word, ConvertOptions options)
