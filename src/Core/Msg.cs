@@ -1,0 +1,231 @@
+using System.Globalization;
+using System.Text;
+
+namespace AnnexureTools;
+
+/// <summary>
+/// Reads an email that Outlook saved as a .msg file, giving the same Mail as the .eml reader does. Written for
+/// this program from the published description of the format, using nothing outside .NET. The file is only read.
+/// </summary>
+public static class MsgReader
+{
+    const string PropertiesName = "__properties_version1.0", NamesName = "__nameid_version1.0";
+
+    public static Mail Read(string path)
+    {
+        byte[] data;
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            data = new byte[fs.Length];
+            fs.ReadExactly(data);
+        }
+        return Parse(data);
+    }
+
+    public static Mail Parse(byte[] data)
+    {
+        if (data.Length == 0) throw new ToolException("this is not an email (the file is empty)");
+        if (!CompoundFile.LooksLikeOne(data)) throw new ToolException("this is not an Outlook message (.msg) file, whatever its name says");
+        var root = CompoundFile.Read(data);
+        if (root.Child(PropertiesName) == null) throw new ToolException("this is not an Outlook message: it is some other file of the same general kind (an older Word or Excel file, perhaps)");
+        return Message(root, root, headerLength: 32);
+    }
+
+    /// <summary>The properties of one message, recipient, or attachment: short ones kept together in one stream, longer ones in a stream each.</summary>
+    sealed class Properties
+    {
+        readonly CfbEntry _storage;
+        readonly Dictionary<int, (int Type, long Value)> _fixed = new();
+        public int CodePage = 1252;
+
+        public Properties(CfbEntry storage, int headerLength)
+        {
+            _storage = storage;
+            byte[] table = storage.Child(PropertiesName)?.Data ?? Array.Empty<byte>();
+            for (int at = headerLength; at + 16 <= table.Length; at += 16)
+                _fixed.TryAdd(BitConverter.ToUInt16(table, at + 2), (BitConverter.ToUInt16(table, at), BitConverter.ToInt64(table, at + 8)));
+        }
+
+        public string? Text(int id)
+        {
+            if (_storage.Child($"__substg1.0_{id:X4}001F") is CfbEntry wide) return Encoding.Unicode.GetString(wide.Data, 0, wide.Data.Length & ~1).TrimEnd('\0');
+            if (_storage.Child($"__substg1.0_{id:X4}001E") is CfbEntry narrow)
+            {
+                Encoding? encoding = null;
+                try { encoding = CodePage == 65001 ? Encoding.UTF8 : Encoding.GetEncoding(CodePage); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
+                return (encoding ?? Charsets.Find("windows-1252")!).GetString(narrow.Data).TrimEnd('\0');
+            }
+            return null;
+        }
+
+        /// <summary>The first of these that is there and not empty.</summary>
+        public string First(params int[] ids) => ids.Select(Text).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t))?.Trim() ?? "";
+        public byte[]? Bytes(int id) => _storage.Child($"__substg1.0_{id:X4}0102")?.Data;
+        public CfbEntry? Storage(int id) => _storage.Child($"__substg1.0_{id:X4}000D") is { IsStorage: true } s ? s : null;
+        public int? Number(int id) => _fixed.TryGetValue(id, out var p) && p.Type is 0x0003 or 0x0002 ? (int)p.Value : null;
+        public bool Flag(int id) => _fixed.TryGetValue(id, out var p) && p.Type == 0x000B && (p.Value & 0xFFFF) != 0;
+
+        public DateTimeOffset? Time(int id)
+        {
+            if (!_fixed.TryGetValue(id, out var p) || p.Type != 0x0040 || p.Value <= 0) return null;
+            try { return new DateTimeOffset(DateTime.FromFileTimeUtc(p.Value), TimeSpan.Zero); }
+            catch (ArgumentOutOfRangeException) { return null; }
+        }
+    }
+
+    static Mail Message(CfbEntry storage, CfbEntry root, int headerLength)
+    {
+        Charsets.Find("windows-1252");                                      // makes the code pages that come with .NET available
+        var mail = new Mail();
+        var p = new Properties(storage, headerLength);
+        p.CodePage = p.Number(0x3FFD) ?? p.Number(0x3FDE) ?? 1252;
+
+        mail.Subject = p.First(0x0037);
+        string headers = p.First(0x007D);
+        Mail? fromHeaders = null;
+        if (headers.Length > 0)
+        {
+            try { fromHeaders = EmlReader.Parse(Encoding.UTF8.GetBytes(headers.Replace("\r\n", "\n").Replace("\n", "\r\n") + "\r\n\r\n")); }
+            catch (ToolException) { mail.Notes.Add("The lines the mail servers added to the email could not be read, so they were not used."); }
+        }
+
+        // Who it is from. An address inside an organisation's own mail system is not an email address, and is left out.
+        string senderName = p.First(0x0C1A, 0x0042);
+        string senderAddress = p.First(0x5D01, 0x5D02);
+        if (senderAddress.Length == 0 && p.First(0x0C1E).Equals("SMTP", StringComparison.OrdinalIgnoreCase)) senderAddress = p.First(0x0C1F);
+        if (senderAddress.Length == 0 && p.First(0x0064).Equals("SMTP", StringComparison.OrdinalIgnoreCase)) senderAddress = p.First(0x0065);
+        mail.From = Person(senderName, senderAddress);
+        if (mail.From.Length == 0 || (senderAddress.Length == 0 && fromHeaders?.From.Length > 0)) mail.From = fromHeaders?.From ?? mail.From;
+
+        // Who it went to: from the list of recipients kept in the file, which (unlike the servers' lines) includes any blind copies.
+        var lists = new Dictionary<int, List<string>> { [1] = new(), [2] = new(), [3] = new() };
+        foreach (var recipient in storage.Children.Where(c => c.IsStorage && c.Name.StartsWith("__recip_version1.0_#", StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var r = new Properties(recipient, 8) { CodePage = p.CodePage };
+            string address = r.First(0x39FE);
+            if (address.Length == 0 && (r.First(0x3002).Equals("SMTP", StringComparison.OrdinalIgnoreCase) || r.First(0x3003).Contains('@'))) address = r.First(0x3003);
+            string person = Person(r.First(0x3001, 0x5FF6), address);
+            if (person.Length > 0 && lists.TryGetValue((r.Number(0x0C15) ?? 1) & 0xF, out var list)) list.Add(person);
+        }
+        mail.To = lists[1].Count > 0 ? string.Join(", ", lists[1]) : p.First(0x0E04);
+        mail.Cc = lists[2].Count > 0 ? string.Join(", ", lists[2]) : p.First(0x0E03);
+        mail.Bcc = lists[3].Count > 0 ? string.Join(", ", lists[3]) : p.First(0x0E02);
+
+        Sent(mail, fromHeaders, p.Time(0x0039) ?? p.Time(0x0E06));
+        Body(mail, p);
+
+        foreach (var attachment in storage.Children.Where(c => c.IsStorage && c.Name.StartsWith("__attach_version1.0_#", StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+            mail.Attachments.Add(Attachment(new Properties(attachment, 8) { CodePage = p.CodePage }, root, mail.HtmlBody));
+        return mail;
+    }
+
+    static string Person(string name, string address)
+    {
+        name = name.Trim().Trim('\'');
+        if (address.Length == 0 || name.Equals(address, StringComparison.OrdinalIgnoreCase)) return name;
+        return name.Length == 0 ? address : $"{name} <{address}>";
+    }
+
+    /// <summary>
+    /// The sent time. The Date line the sender's mail program wrote is the record, and carries the sender's time
+    /// zone. Outlook also stores the time, always in UTC; that is used when there is no Date line to go by.
+    /// </summary>
+    static void Sent(Mail mail, Mail? fromHeaders, DateTimeOffset? stored)
+    {
+        mail.SentRaw = fromHeaders?.SentRaw ?? "";
+        string storedText = stored?.ToString("d MMMM yyyy HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) ?? "";
+        if (fromHeaders?.Sent != null && fromHeaders.SentHasZone)
+        {
+            mail.Sent = fromHeaders.Sent;
+            mail.SentHasZone = true;
+            if (stored != null && (stored.Value - mail.Sent.Value).Duration() > TimeSpan.FromMinutes(2))
+                mail.Notes.Add($"CHECK THIS FILE: the Date line of the email and the sent time Outlook stored in the file differ. The Date line is shown. The stored time is {storedText}.");
+            return;
+        }
+        if (stored != null)
+        {
+            mail.Sent = stored;
+            mail.SentHasZone = true;
+            mail.Notes.Add(mail.SentRaw.Length == 0
+                ? "The file holds no Date line for the email (one sent from this mailbox, or never sent, has none). The sent time is the one Outlook stored in the file, which it keeps in UTC."
+                : "The Date line of the email has no time zone, or could not be read. The sent time is the one Outlook stored in the file, which it keeps in UTC. The Date line is shown as written.");
+            return;
+        }
+        mail.Sent = fromHeaders?.Sent;
+        mail.Notes.Add(mail.SentRaw.Length == 0 ? "The file does not say when the email was sent." : mail.Sent == null ? "The Date header could not be read; it is shown as written." : "The Date header has no time zone; it is shown as written.");
+    }
+
+    static void Body(Mail mail, Properties p)
+    {
+        mail.TextBody = (p.Text(0x1000) ?? "").Replace("\r\n", "\n");
+        if (p.Bytes(0x1013) is byte[] html)
+        {
+            int page = p.Number(0x3FDE) ?? 0;
+            Encoding? encoding = null;
+            try { if (page != 0) encoding = Encoding.GetEncoding(page); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
+            mail.HtmlBody = encoding != null ? encoding.GetString(html) : Charsets.DecodeLoose(html);
+        }
+        else if (p.Text(0x1013) is string htmlText) mail.HtmlBody = htmlText;
+        if (mail.HtmlBody.Length > 0 || p.Bytes(0x1009) is not byte[] packed) return;
+
+        // No HTML of its own: the formatted body is rich text, which may have the original HTML wrapped inside it.
+        byte[] rtf;
+        try { rtf = Rtf.Decompress(packed); }
+        catch (ToolException e)
+        {
+            mail.Notes.Add($"CHECK THIS FILE: {e.Message}, so only the plain-text body is shown.");
+            return;
+        }
+        if (Rtf.ToHtml(rtf) is string wrapped && wrapped.Trim().Length > 0) { mail.HtmlBody = wrapped; return; }
+        string words = Rtf.ToText(rtf).Replace("\r\n", "\n").Trim();
+        if (mail.TextBody.Trim().Length == 0) mail.TextBody = words;
+        if (words.Length > 0)
+            mail.Notes.Add("CHECK THIS FILE: the email's formatted body is rich text, which this program does not draw. Its words are shown as plain text, without their formatting, and any pictures or tables in it are not shown.");
+    }
+
+    static MailAttachment Attachment(Properties a, CfbEntry root, string htmlBody)
+    {
+        string name = a.First(0x3707, 0x3704, 0x3001), type = a.First(0x370E), contentId = a.First(0x3712).Trim('<', '>');
+        int method = a.Number(0x3705) ?? 1;
+        byte[] data = a.Bytes(0x3701) ?? Array.Empty<byte>();
+        string note = "";
+        if (a.Storage(0x3701) is CfbEntry inner)
+        {
+            if (method == 5 && inner.Child(PropertiesName) != null)
+            {
+                // An email attached to the email is kept inside it, not as a file. It is made into a .msg file of its own.
+                data = Standalone(inner, root);
+                string subject = new Properties(inner, 24).First(0x0037);
+                if (name.Length == 0) name = subject;
+                if (name.Length == 0) name = "attached message";
+                if (!name.EndsWith(".msg", StringComparison.OrdinalIgnoreCase)) name += ".msg";
+                type = "application/vnd.ms-outlook";
+                note = "An email attached to this email. It is kept inside the file, so it was written out as a .msg file of its own.";
+            }
+            else note = "CHECK THIS FILE: this attachment is an object placed in the email by another program, not a file. It could not be saved.";
+        }
+        else if (method is 2 or 3 or 4 or 7 && data.Length == 0)
+            note = $"CHECK THIS FILE: the email holds only a link to this attachment ({a.First(0x370D, 0x3708)}), not the file itself. There was nothing to save.";
+        // Outlook can give an ordinary attachment a content ID as well. It belongs in the body only if the body uses it.
+        bool inline = contentId.Length > 0 && htmlBody.Contains("cid:" + contentId, StringComparison.OrdinalIgnoreCase);
+        return new MailAttachment(name.Length > 0 ? name : AttachmentFiles.Unnamed, data, type, contentId, inline, note);
+    }
+
+    /// <summary>
+    /// A message kept inside another has a slightly shorter table of properties, and relies on the outer message's
+    /// list of named properties. Both are put right, so that what is written opens as a message by itself.
+    /// </summary>
+    static byte[] Standalone(CfbEntry inner, CfbEntry root)
+    {
+        var top = CfbEntry.Storage("Root Entry");
+        foreach (var child in inner.Children)
+        {
+            if (child.Name.Equals(NamesName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!child.IsStorage && child.Name.Equals(PropertiesName, StringComparison.OrdinalIgnoreCase) && child.Data.Length >= 24)
+                top.Children.Add(CfbEntry.Stream(child.Name, child.Data[..24].Concat(new byte[8]).Concat(child.Data[24..]).ToArray()));
+            else top.Children.Add(child);
+        }
+        if (root.Child(NamesName) is CfbEntry names) top.Children.Add(names);
+        return CompoundFile.Write(top);
+    }
+}

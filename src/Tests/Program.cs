@@ -997,6 +997,162 @@ Console.WriteLine("--- reading emails (.eml) ---");
     Ok(fromFile.Subject == "Repair" && fromFile.TextBody == "The front door still does not lock." && Builder.Sha256(emlPath) == emlPrint && Directory.GetFiles(emlDir).Length == 1,
        "an email is read from its file, which is left exactly as it was");
 }
+// ------------------------------------------------------------------ reading Outlook messages (.msg)
+Console.WriteLine("--- reading Outlook messages (.msg) ---");
+{
+    // Every message here is invented, and made by the test's own writer (MsgMaker).
+    string Refused(Func<object> read) { try { read(); return ""; } catch (ToolException e) { return e.Message; } }
+    byte[] Fill(int length, int seed) { var b = new byte[length]; new Random(seed).NextBytes(b); return b; }
+    string japanese = "\u8CC3\u8CB8\u5951\u7D04\u306B\u3064\u3044\u3066";
+
+    // The file a message is kept in: a small file system inside one file.
+    var tree = CfbEntry.Storage("Root Entry",
+        CfbEntry.Stream("small", Fill(100, 1)), CfbEntry.Stream("exactly one piece", Fill(64, 2)), CfbEntry.Stream("just under the line", Fill(4095, 3)), CfbEntry.Stream("on the line", Fill(4096, 4)),
+        CfbEntry.Stream("large", Fill(70_000, 5)), CfbEntry.Stream("empty", Array.Empty<byte>()), CfbEntry.Stream("\u8CC3\u8CB8", Fill(9, 6)),
+        CfbEntry.Storage("folder", CfbEntry.Stream("a", Fill(5, 7)), CfbEntry.Stream("B", Fill(5000, 8)), CfbEntry.Storage("inner", CfbEntry.Stream("deep", Fill(700, 9))), CfbEntry.Storage("nothing in it")));
+    string Flat(CfbEntry e, string path = "") => e.IsStorage
+        ? $"[{path}/{e.Name}]" + string.Concat(e.Children.OrderBy(c => c.Name, StringComparer.Ordinal).Select(c => Flat(c, path + "/" + e.Name)))
+        : $"{path}/{e.Name}={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(e.Data))[..12]}:{e.Data.Length};";
+    byte[] container = CompoundFile.Write(tree);
+    Ok(Flat(CompoundFile.Read(container)) == Flat(tree) && container.Length % 512 == 0 && CompoundFile.LooksLikeOne(container) && !CompoundFile.LooksLikeOne(new byte[] { 1, 2, 3 }),
+       "a file of the kind Outlook keeps a message in is read back whole: small and large streams, an empty one, folders within folders, a name in another alphabet");
+    var bigTree = CfbEntry.Storage("Root Entry", CfbEntry.Stream("big", Fill(8_000_000, 10)), CfbEntry.Stream("little", Fill(10, 11)));
+    byte[] bigContainer = CompoundFile.Write(bigTree);
+    Ok(BitConverter.ToUInt32(bigContainer, 72) >= 1 && BitConverter.ToUInt32(bigContainer, 44) > 109 && Flat(CompoundFile.Read(bigContainer)) == Flat(bigTree),
+       "a file over about 7 MB, which needs the extra layer of the storage format, is read back whole");
+    bool Harmless(byte[] bytes) { try { CompoundFile.Read(bytes); return true; } catch (ToolException) { return true; } catch { return false; } }
+    var loop = (byte[])container.Clone();
+    for (int i = 0; i < 128; i++) BitConverter.TryWriteBytes(loop.AsSpan(512 + 4 * i, 4), (uint)i);        // every piece says the next piece is itself
+    var wild = (byte[])container.Clone();
+    new Random(12).NextBytes(wild.AsSpan(512, 1024));
+    var noRoot = (byte[])container.Clone();
+    int dirAt = (int)(BitConverter.ToUInt32(container, 48) + 1) * 512;
+    noRoot[dirAt + 66] = 2;
+    var tangled = (byte[])container.Clone();
+    BitConverter.TryWriteBytes(tangled.AsSpan(dirAt + 128 + 68, 4), 1u);                                      // an entry whose left-hand neighbour is itself
+    Ok(Refused(() => CompoundFile.Read(container[..300])).Contains("cut short") && Refused(() => CompoundFile.Read(loop)).Contains("damaged") && Refused(() => CompoundFile.Read(noRoot)).Contains("no root")
+       && Refused(() => CompoundFile.Read(tangled)).Contains("damaged") && Harmless(wild) && Harmless(container[..5000]) && Harmless(container[..(container.Length - 700)])
+       && Enumerable.Range(0, 60).All(seed => { var b = (byte[])container.Clone(); var r = new Random(seed); for (int k = 0; k < 40; k++) b[r.Next(b.Length < 3000 ? b.Length : 3000)] = (byte)r.Next(256); return Harmless(b); }),
+       "a damaged file is refused with a plain message, and cannot send the reader round in circles: cut short, chained to itself, tangled, or scrambled");
+
+    // Outlook's packed rich text.
+    byte[] FromHex(string hex) => Convert.FromHexString(hex.Replace(" ", ""));
+    string Ascii(byte[] b) => System.Text.Encoding.ASCII.GetString(b);
+    Ok(Ascii(Rtf.Decompress(FromHex("2d000000 2b000000 4c5a4675 f1c5c7a7 03000a00 72637067 31323542 320af320 68656c09 00206277 05b06c64 7d0a800f a0"))) == "{\\rtf1\\ansi\\ansicpg1252\\pard hello world}\r\n"
+       && Ascii(Rtf.Decompress(FromHex("1a000000 1c000000 4c5a4675 e2d44b51 41000420 5758595a 0d6e7d01 0eb0"))) == "{\\rtf1 WXYZWXYZWXYZWXYZWXYZ}",
+       "packed rich text is unpacked: the two worked examples in the published description of the format come out as it says they should");
+    byte[] longRtf = System.Text.Encoding.ASCII.GetBytes("{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss Arial;}}" + string.Concat(Enumerable.Range(0, 300).Select(i => $"\\par Line {i} of an invented letter about the bond. ")) + "}");
+    byte[] packedLong = MsgMaker.CompressRtf(longRtf);
+    byte[] plainPacked = BitConverter.GetBytes((uint)(longRtf.Length + 12)).Concat(BitConverter.GetBytes((uint)longRtf.Length)).Concat(BitConverter.GetBytes(0x414C454Du)).Concat(new byte[4]).Concat(longRtf).ToArray();
+    Ok(Rtf.Decompress(packedLong).SequenceEqual(longRtf) && packedLong.Length < longRtf.Length / 3 && Rtf.Decompress(plainPacked).SequenceEqual(longRtf),
+       "a longer body, packed with many references back to earlier text, and one stored unpacked, both come out exactly");
+    Ok(Refused(() => Rtf.Decompress(new byte[5])).Contains("cut short") && Refused(() => Rtf.Decompress(new byte[40])).Contains("not packed in a way")
+       && Enumerable.Range(0, 40).All(seed => { var b = (byte[])packedLong.Clone(); var r = new Random(seed); for (int k = 0; k < 20; k++) b[16 + r.Next(b.Length - 16)] = (byte)r.Next(256); try { Rtf.Decompress(b); return true; } catch (ToolException) { return true; } catch { return false; } }),
+       "packed rich text that is cut short, of an unknown kind, or scrambled does no harm");
+
+    // The HTML that Outlook wraps inside rich text.
+    string Hex(byte[] b) => string.Concat(b.Select(x => $"\\'{x:x2}"));
+    string wrappedRtf = "{\\rtf1\\ansi\\ansicpg1252\\fromhtml1 \\fbidi \\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}{\\f1\\fnil\\fcharset128 MS Gothic;}}\n{\\colortbl\\red0\\green0\\blue0;}\n{\\*\\generator Invented;}\n"
+        + "{\\*\\htmltag19 <html>}{\\*\\htmltag34 <head>}{\\*\\htmltag241 <style>p \\{margin:0;\\}</style>}{\\*\\htmltag41 </head>}\n{\\*\\htmltag50 <body>\\par }{\\*\\htmltag64 <p>}\\htmlrtf {\\htmlrtf0 "
+        + "Caf\\'e9 costs \\u8364\\'80 5 & {\\*\\htmltag84 <b>}\\htmlrtf {\\b \\htmlrtf0 bold{\\*\\htmltag92 </b>}\\htmlrtf }\\htmlrtf0 {\\*\\htmltag84 &nbsp;}\\htmlrtf \\'a0\\htmlrtf0 \\htmlrtf\\par}\\htmlrtf0\n"
+        + "{\\*\\htmltag72 </p>}{\\*\\htmltag64 <p>}\\htmlrtf {\\htmlrtf0 {\\f1 " + Hex(Charsets.Find("shift_jis")!.GetBytes(japanese[..2])) + $"}} \\u{(short)japanese[0]} ? end\\htmlrtf }}\\htmlrtf0 "
+        + "{\\*\\htmltag72 </p>}{\\*\\htmltag58 </body>}{\\*\\htmltag27 </html>}}";
+    byte[] wrappedBytes = System.Text.Encoding.ASCII.GetBytes(wrappedRtf);
+    Ok(Rtf.ToHtml(wrappedBytes) == $"<html><head><style>p {{margin:0;}}</style></head><body>\r\n<p>Caf\u00E9 costs \u20AC 5 & <b>bold</b>&nbsp;</p><p>{japanese[..2]} {japanese[0]} end</p></body></html>",
+       "HTML wrapped inside rich text is recovered exactly: its tags, its words in more than one alphabet, and none of the rich text Outlook put around them");
+    byte[] plainRtf = System.Text.Encoding.ASCII.GetBytes("{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss Arial;}}{\\*\\generator Invented;}\\pard\\f0\\fs20 Dear agent,\\par The \\b door\\b0  still does not lock \\emdash  it costs \\'a35.\\par}");
+    Ok(Rtf.ToHtml(plainRtf) == null && Rtf.ToText(plainRtf) == "Dear agent,\r\nThe door still does not lock \u2014 it costs \u00A35.\r\n" && Rtf.ToText(wrappedBytes).Contains("Caf\u00E9 costs") && !Rtf.ToText(wrappedBytes).Contains("<p>")
+       && Rtf.ToHtml(System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("{", 5000)) + "\\fromhtml1 x")) == null && Rtf.ToText(new byte[] { (byte)'\\' }) == "",
+       "rich text with no HTML inside says so, and gives up its words without the formatting; absurd nesting and a cut-off ending do no harm");
+
+    // A whole message.
+    byte[] png = { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4, 5 }, pdf = System.Text.Encoding.ASCII.GetBytes("%PDF-1.4 invented");
+    string htmlBody = $"<html><body><p>Ch\u00E8re Zo\u00EB, {japanese}</p><img src=\"cid:seal@invented.example\"></body></html>";
+    string serverLines = "Received: from mail.example.org by mx.example.net; Fri, 4 Dec 2026 09:15:02 +1100\r\nFrom: =?utf-8?Q?Ren=C3=A9e_D=C3=BCrer?= <renee@example.org>\r\nTo: zoe@example.net\r\nSubject: ignored here\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\n";
+    MsgMaker Whole() => new MsgMaker()
+        .Text(0x0037, $"Bail \u2013 {japanese}").Text(0x0C1A, "Ren\u00E9e D\u00FCrer").Text(0x0C1E, "SMTP").Text(0x0C1F, "renee@example.org").Text(0x5D01, "renee@example.org")
+        .Text(0x1000, $"Ch\u00E8re Zo\u00EB, {japanese}\r\n\r\nRen\u00E9e").Bytes(0x1013, System.Text.Encoding.UTF8.GetBytes(htmlBody)).Number(0x3FDE, 65001).Number(0x3FFD, 1252)
+        .Text(0x007D, serverLines).Time(0x0039, new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero))
+        .Recipient(1, "Zo\u00EB Example", "zoe@example.net").Recipient(1, "\u0410\u043D\u043D\u0430 \u041F\u0440\u0438\u043C\u0435\u0440", "anna@example.net").Recipient(2, "records@example.org", "records@example.org")
+        .Recipient(3, "Example Archive", "archive@example.org").Recipient(1, "Internal Person", null)
+        .Attachment("seal.png", png, "image/png", "seal@invented.example", hidden: true)
+        .Attachment("Devis r\u00E9vis\u00E9.pdf", pdf, "application/pdf", "f_invented@example", hidden: false);
+    var whole = MsgReader.Parse(Whole().Build());
+    Ok(whole.Subject == $"Bail \u2013 {japanese}" && whole.From == "Ren\u00E9e D\u00FCrer <renee@example.org>"
+       && whole.To == "Zo\u00EB Example <zoe@example.net>, \u0410\u043D\u043D\u0430 \u041F\u0440\u0438\u043C\u0435\u0440 <anna@example.net>, Internal Person" && whole.Cc == "records@example.org" && whole.Bcc == "Example Archive <archive@example.org>",
+       "a message's subject, sender and recipients are read, in several alphabets: To, Cc and Bcc apart, a person with no email address in the file shown by name");
+    Ok(whole.TextBody == $"Ch\u00E8re Zo\u00EB, {japanese}\n\nRen\u00E9e" && whole.HtmlBody == htmlBody, "the plain and HTML bodies are read, in several alphabets");
+    Ok(whole.Sent == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11)) && whole.Sent!.Value.Offset == TimeSpan.FromHours(11) && whole.SentHasZone && whole.SentRaw == "Fri, 4 Dec 2026 09:15:00 +1100" && whole.Notes.Count == 0,
+       "the sent time is taken from the email's own Date line, keeping the sender's time-zone offset, with the line as written beside it; the time Outlook stored agrees, so nothing is noted");
+    Ok(whole.Attachments.Count == 2 && whole.Attachments[0].Name == "seal.png" && whole.Attachments[0].Inline && whole.Attachments[0].Data.SequenceEqual(png) && whole.Attachments[0].ContentId == "seal@invented.example"
+       && whole.Attachments[1].Name == "Devis r\u00E9vis\u00E9.pdf" && !whole.Attachments[1].Inline && whole.Attachments[1].Data.SequenceEqual(pdf) && whole.Attachments[1].ContentType == "application/pdf" && whole.Attachments[1].ContentId.Length > 0,
+       "a picture the body uses is marked as part of the body; a real attachment that Outlook has also given a content ID is still an attachment; both come out byte for byte");
+
+    // Sent times when the Date line cannot settle it.
+    var sentItem = MsgReader.Parse(new MsgMaker().Text(0x0037, "Sent from this mailbox").Text(0x0C1A, "Alex Sample").Text(0x0C1E, "EX").Text(0x0C1F, "/o=Example/cn=alex").Text(0x1000, "x")
+        .Time(0x0039, new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero)).Text(0x0E04, "Zo\u00EB Example; Maria Example").Build());
+    Ok(sentItem.Sent == new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero) && sentItem.Sent!.Value.Offset == TimeSpan.Zero && sentItem.SentHasZone && sentItem.SentRaw == "" && sentItem.Notes.Single().Contains("holds no Date line")
+       && sentItem.Notes.Single().Contains("UTC") && sentItem.From == "Alex Sample" && sentItem.To == "Zo\u00EB Example; Maria Example",
+       "a message with no Date line (one sent from the mailbox) takes the time Outlook stored, in UTC, and says so; an address inside an organisation's mail system is not shown as an email address");
+    var disagree = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Text(0x007D, serverLines).Time(0x0039, new DateTimeOffset(2026, 12, 4, 3, 0, 0, TimeSpan.Zero)).Build());
+    var zoneless = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Text(0x007D, "From: a@example.org\r\nDate: Fri, 4 Dec 2026 09:15:00\r\n").Time(0x0039, new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero)).Build());
+    var timeless = MsgReader.Parse(new MsgMaker().Text(0x0037, "A draft").Text(0x1000, "x").Build());
+    Ok(disagree.Sent!.Value.Offset == TimeSpan.FromHours(11) && disagree.Notes.Single().StartsWith("CHECK THIS FILE: the Date line of the email and the sent time Outlook stored in the file differ") && disagree.Notes.Single().Contains("4 December 2026 03:00:00 UTC")
+       && disagree.From == "Ren\u00E9e D\u00FCrer <renee@example.org>"
+       && zoneless.Sent == new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero) && zoneless.SentRaw == "Fri, 4 Dec 2026 09:15:00" && zoneless.Notes.Single().Contains("has no time zone, or could not be read")
+       && timeless.Sent == null && timeless.Notes.Single() == "The file does not say when the email was sent.",
+       "a Date line that disagrees with the stored time marks the email to be checked; one with no zone gives way to the stored time; a message with neither says so");
+
+    // Bodies kept only as rich text.
+    var fromRtf = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Text(0x1000, "Caf\u00E9").Bytes(0x1009, MsgMaker.CompressRtf(wrappedBytes)).Build());
+    var richOnly = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Bytes(0x1009, MsgMaker.CompressRtf(plainRtf)).Build());
+    var badRtf = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Text(0x1000, "Plain words survive.").Bytes(0x1009, new byte[30]).Build());
+    Ok(fromRtf.HtmlBody.StartsWith("<html><head>") && fromRtf.HtmlBody.Contains($"<p>{japanese[..2]} {japanese[0]} end</p>") && fromRtf.TextBody == "Caf\u00E9" && fromRtf.Notes.Count == 1,
+       "a message with no HTML body of its own, as Outlook often saves them, has its HTML recovered from inside the packed rich text");
+    Ok(richOnly.HtmlBody == "" && richOnly.TextBody == "Dear agent,\nThe door still does not lock \u2014 it costs \u00A35." && richOnly.Notes.Any(n => n.StartsWith("CHECK THIS FILE: the email's formatted body is rich text"))
+       && badRtf.TextBody == "Plain words survive." && badRtf.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("only the plain-text body is shown")),
+       "a body that is rich text and nothing else is shown as its words, and marked to be checked; a formatted body too damaged to unpack leaves the plain text, and is marked too");
+
+    // An older message, with text kept one byte to a letter.
+    var older = MsgReader.Parse(new MsgMaker { Unicode = false, CodePage = 1251 }.Number(0x3FFD, 1251).Text(0x0037, "\u041F\u0440\u0438\u0432\u0435\u0442").Text(0x0C1A, "\u0410\u043D\u043D\u0430").Text(0x1000, "\u0414\u043E\u0433\u043E\u0432\u043E\u0440")
+        .Recipient(1, "\u041F\u0451\u0442\u0440", "petr@example.net").Attachment("\u0441\u0447\u0451\u0442.pdf", pdf).Build());
+    Ok(older.Subject == "\u041F\u0440\u0438\u0432\u0435\u0442" && older.From == "\u0410\u043D\u043D\u0430" && older.TextBody == "\u0414\u043E\u0433\u043E\u0432\u043E\u0440" && older.To == "\u041F\u0451\u0442\u0440 <petr@example.net>" && older.Attachments.Single().Name == "\u0441\u0447\u0451\u0442.pdf",
+       "an older message, whose text is not Unicode, is read in the character set the message names");
+
+    // An email attached to an email, and a file large enough to need the extra layer of the storage format.
+    var innerMsg = new MsgMaker().Text(0x0037, "Earlier: the bond").Text(0x0C1A, "Maria Example").Text(0x5D01, "maria@example.net").Text(0x1000, "Earlier words.")
+        .Time(0x0039, new DateTimeOffset(2026, 11, 30, 1, 0, 0, TimeSpan.Zero)).Recipient(1, "Alex Sample", "alex.sample@example.org").Attachment("Receipt.pdf", pdf, "application/pdf");
+    byte[] bigFile = Fill(8_000_000, 13);
+    byte[] outerBytes = Whole().AttachedMessage("Earlier: the bond", innerMsg).Attachment("Scan of the lease.bin", bigFile).LinkedAttachment("On the shared drive.docx", "S:\\Shared\\On the shared drive.docx")
+        .Add(CfbEntry.Storage("__nameid_version1.0", CfbEntry.Stream("__substg1.0_00020102", Fill(16, 14)))).Build();
+    var outer = MsgReader.Parse(outerBytes);
+    var carried = outer.Attachments[2];
+    var reread = MsgReader.Parse(carried.Data);
+    Ok(outer.Attachments.Count == 5 && carried.Name == "Earlier: the bond.msg" && carried.ContentType == "application/vnd.ms-outlook" && carried.Note.Contains("written out as a .msg file of its own") && !carried.Inline
+       && reread.Subject == "Earlier: the bond" && reread.From == "Maria Example <maria@example.net>" && reread.To == "Alex Sample <alex.sample@example.org>" && reread.TextBody == "Earlier words."
+       && reread.Sent == new DateTimeOffset(2026, 11, 30, 1, 0, 0, TimeSpan.Zero) && reread.Attachments.Single().Name == "Receipt.pdf" && reread.Attachments.Single().Data.SequenceEqual(pdf)
+       && CompoundFile.Read(carried.Data).Child("__nameid_version1.0") != null,
+       "an email attached to an email is kept as an attachment, written out as a message of its own that reads back with its sender, recipients, body, sent time and its own attachment");
+    Ok(outerBytes.Length > 8_000_000 && BitConverter.ToUInt32(outerBytes, 72) >= 1 && outer.Attachments[3].Name == "Scan of the lease.bin" && outer.Attachments[3].Data.SequenceEqual(bigFile) && outer.Subject == whole.Subject && outer.HtmlBody == htmlBody,
+       "an 8 MB attachment, in a message large enough to need the extra layer of the storage format, comes out byte for byte");
+    Ok(outer.Attachments[4].Name == "On the shared drive.docx" && outer.Attachments[4].Data.Length == 0 && outer.Attachments[4].Note.StartsWith("CHECK THIS FILE: the email holds only a link to this attachment (S:\\Shared\\On the shared drive.docx)"),
+       "an attachment the email only points to is listed, with a note that there was nothing to save");
+
+    // Files that are not messages, and saving.
+    Ok(Refused(() => MsgReader.Parse(Array.Empty<byte>())).Contains("empty") && Refused(() => MsgReader.Parse(System.Text.Encoding.ASCII.GetBytes("From: a@example.org\r\n\r\nx"))).Contains("not an Outlook message (.msg) file")
+       && Refused(() => MsgReader.Parse(container)).Contains("some other file of the same general kind") && Refused(() => MsgReader.Parse(Whole().Build()[..2000])).Contains("damaged"),
+       "an empty file, an email of the other kind given the wrong name, an older Word or Excel file, and a message cut short are each refused with a plain message");
+    string msgDir = Path.Combine(root, "msg");
+    Directory.CreateDirectory(msgDir);
+    string msgPath = Path.Combine(msgDir, "Bail.msg");
+    File.WriteAllBytes(msgPath, new MsgMaker().Text(0x0037, "Bail").Text(0x1000, "x").Attachment("..\\..\\CON.pdf", pdf).Attachment("a/b:c.pdf", pdf).Build());
+    string msgPrint = Builder.Sha256(msgPath);
+    var msgFromFile = MsgReader.Read(msgPath);
+    var msgSaved = AttachmentFiles.Save(msgFromFile.Attachments, Path.Combine(msgDir, "Bail - attachments"));
+    Ok(msgFromFile.Subject == "Bail" && Builder.Sha256(msgPath) == msgPrint && Directory.GetFiles(msgDir).Length == 1 && msgSaved.SequenceEqual(new[] { "_CON.pdf", "a-b-c.pdf" })
+       && Directory.GetFiles(msgDir, "*", SearchOption.AllDirectories).Length == 3 && Directory.GetFiles(root, "*CON.pdf", SearchOption.AllDirectories).Length == 1,
+       "a message is read from its file, which is left exactly as it was, and its attachments' names are made safe before anything is saved");
+}
 try { Directory.Delete(root, true); } catch { }
 Console.WriteLine();
 Console.WriteLine(failed == 0 ? $"ALL {passed} TESTS PASSED" : $"{failed} TEST(S) FAILED, {passed} passed");
