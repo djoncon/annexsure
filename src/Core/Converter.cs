@@ -1,0 +1,166 @@
+namespace AnnexureTools;
+
+/// <summary>What Word found and did. Converted is false when the document was left alone because it still has tracked changes or comments.</summary>
+public sealed record WordOutcome(bool Converted, int Revisions, int Comments);
+
+/// <summary>
+/// Turns a Word document into a PDF using the Word installed on the computer. Core decides which documents may
+/// be opened and where the PDF goes; this only carries that out.
+/// </summary>
+public interface IWordConverter
+{
+    /// <summary>
+    /// Opens the document read-only in a hidden copy of Word started for the purpose, with macros and link updates
+    /// off, writes the PDF and closes Word again, whatever happens. If the document has tracked changes or comments
+    /// and markupAsFinal is false, nothing is written. Throws ToolException with a plain message if Word is not
+    /// installed or reports a problem. Must never change the source file.
+    /// </summary>
+    WordOutcome Convert(string source, string outPdf, bool markupAsFinal);
+}
+
+/// <param name="Recursive">Look in the folders inside a folder too.</param>
+/// <param name="WordMarkupAsFinal">Convert a Word document that still has tracked changes or comments, showing the text as if every change were accepted.</param>
+public sealed record ConvertOptions(bool Recursive = false, bool WordMarkupAsFinal = false);
+
+public sealed record ConvertResult(int ExitCode, string? OutputFolder, List<string> Log);
+
+/// <summary>
+/// Runs a whole conversion: finds the files, converts each into a new folder beside the sources, and writes a log.
+/// Never overwrites, and never changes a source file.
+/// </summary>
+public static class Converter
+{
+    public const string FolderPrefix = "Converted to PDF";
+    public const string LogName = "Conversion log.txt";
+    /// <summary>Starts the name of the copy Word is given to open. The copy is removed as soon as Word has finished with it.</summary>
+    public const string WorkingCopyPrefix = "~working copy of ";
+
+    static readonly HashSet<string> WordTypes = new(StringComparer.OrdinalIgnoreCase) { ".docx", ".docm" };
+    /// <summary>Known, but not converted: there is no way to check one of these for linked content before Word opens it.</summary>
+    static readonly HashSet<string> OlderWordTypes = new(StringComparer.OrdinalIgnoreCase) { ".doc", ".rtf" };
+
+    /// <summary>True for a file this command deals with, including the kinds it can only explain how to prepare.</summary>
+    public static bool NeedsConverting(string path) =>
+        !Path.GetFileName(path).StartsWith("~$") && (WordTypes.Contains(Path.GetExtension(path)) || OlderWordTypes.Contains(Path.GetExtension(path)));
+
+    public static bool IsOlderWordType(string path) => OlderWordTypes.Contains(Path.GetExtension(path));
+
+    public static ConvertResult Run(IReadOnlyList<string> targets, IPdfEngine engine, IWordConverter? word, ConvertOptions? options = null, DateTime? now = null)
+    {
+        options ??= new ConvertOptions();
+        var started = now ?? DateTime.Now;
+        var log = new List<string> { $"Annexsure {Builder.Version} - converting to PDF", $"Run: {started:d MMMM yyyy HH:mm}", "" };
+        var files = Gather(targets, options.Recursive);
+        if (files.Count == 0)
+        {
+            log.Add("No Word documents (.docx, .docm) were found. Nothing was converted.");
+            return new ConvertResult(1, null, log);
+        }
+
+        string first = Path.GetFullPath(targets[0].Trim('"'));
+        string baseFolder = Directory.Exists(first) ? first : Path.GetDirectoryName(first) ?? ".";
+        string outDir = Builder.Unique(Path.Combine(baseFolder, $"{FolderPrefix} {started:yyyy-MM-dd HHmm}"));
+        Directory.CreateDirectory(outDir);
+        int done = 0, failed = 0;
+        foreach (var source in files)
+        {
+            string name = Path.GetFileName(source), ext = Path.GetExtension(source).ToLowerInvariant();
+            string outPdf = Builder.Unique(Path.Combine(outDir, $"{Text.SafeFileName(Path.GetFileNameWithoutExtension(name))} (from {ext.TrimStart('.')}).pdf"));
+            log.Add(name);
+            try
+            {
+                string before = Builder.Sha256(source);
+                log.Add($"  source fingerprint (SHA-256): {before}");
+                var notes = ConvertWord(source, outPdf, word, options.WordMarkupAsFinal);
+                if (!File.Exists(outPdf)) throw new ToolException("Word finished without writing the PDF");
+                int pages = engine.Inspect(outPdf).Pages.Count;
+                if (Builder.Sha256(source) != before) notes.Add("CHECK THIS FILE: the source file changed while it was being converted.");
+                log.Add($"  -> {Path.GetFileName(outPdf)} ({pages} page(s))  {Builder.Sha256(outPdf)}");
+                log.AddRange(notes.Select(n => "  note: " + n));
+                done++;
+            }
+            catch (Exception e)
+            {
+                failed++;
+                log.Add(e switch
+                {
+                    ToolException => $"  NOT CONVERTED: {e.Message}.",
+                    IOException or UnauthorizedAccessException => $"  NOT CONVERTED: the file is open in another program or could not be read ({e.Message}).",
+                    _ => $"  NOT CONVERTED (unexpected error): {e.GetType().Name}: {e.Message}",
+                });
+                // Removes only a half-made PDF that this run started: the name was unused a moment ago.
+                try { if (File.Exists(outPdf)) File.Delete(outPdf); } catch { }
+            }
+            log.Add("");
+        }
+        log.Add($"Converted: {done}.  Not converted: {failed}.");
+        if (done == 0)
+        {
+            // Nothing was made, so leave no empty folder behind.
+            try { Directory.Delete(outDir); } catch { }
+            return new ConvertResult(1, null, log);
+        }
+        log.Add("");
+        log.Add("Check each PDF against its original before using it. The original file remains the record.");
+        File.WriteAllLines(Path.Combine(outDir, LogName), log);
+        return new ConvertResult(failed == 0 ? 0 : 1, outDir, log);
+    }
+
+    static List<string> ConvertWord(string source, string outPdf, IWordConverter? word, bool markupAsFinal)
+    {
+        string ext = Path.GetExtension(source).ToLowerInvariant();
+        if (OlderWordTypes.Contains(ext))
+            throw new ToolException($"'{ext}' files are not converted. Open it in Word, save it as a Word Document (.docx), and convert that");
+        if (!WordTypes.Contains(ext))
+            throw new ToolException($"'{ext}' files are not converted");
+        // Checked before Word sees it. A document that would make Word fetch something is never opened.
+        var findings = WordCheck.Inspect(source);
+        if (findings.Refusals.Count > 0) throw new ToolException(string.Join(". Also, ", findings.Refusals));
+        if (word == null) throw new ToolException("Word documents can be converted only by the Windows program, using the Word installed on the computer");
+        // Word is given a copy with every field locked, never the source: see WordCheck.LockedCopy.
+        string copy = Builder.Unique(Path.Combine(Path.GetDirectoryName(outPdf) ?? ".", WorkingCopyPrefix + Path.GetFileName(source)));
+        WordOutcome outcome;
+        try
+        {
+            WordCheck.LockedCopy(source, copy);
+            outcome = word.Convert(copy, outPdf, markupAsFinal);
+        }
+        finally
+        {
+            try { if (File.Exists(copy)) File.Delete(copy); } catch { }
+        }
+        if (!outcome.Converted)
+            throw new ToolException($"the document still has {outcome.Revisions} tracked change(s) and {outcome.Comments} comment(s). Accept or reject the changes and remove the comments first. "
+                + "Or, if the solicitor responsible agrees, run 'Annexsure convert' on it with --word-markup-as-final added, which shows the text as if every change were accepted");
+        var notes = new List<string> { "Converted by the Word installed on this computer, from a working copy in which every field was locked, so that a date or the like shows what was last saved. Word opened it read-only, with macros off and link updates off." };
+        notes.AddRange(findings.Notes);
+        if (File.Exists(copy)) notes.Add($"CHECK THE OUTPUT FOLDER: the working copy could not be removed. Delete '{Path.GetFileName(copy)}' by hand.");
+        if (outcome.Revisions > 0 || outcome.Comments > 0)
+            notes.Add($"CHECK THIS FILE: {outcome.Revisions} tracked change(s) and {outcome.Comments} comment(s) were present. The PDF shows the text as if every change were accepted, without the comments.");
+        return notes;
+    }
+
+    /// <summary>The files to convert: those named, and those found in any folder named. Earlier output folders are passed over.</summary>
+    static List<string> Gather(IReadOnlyList<string> targets, bool recursive)
+    {
+        var files = new List<string>();
+        void Folder(string dir)
+        {
+            files.AddRange(Directory.GetFiles(dir).Where(NeedsConverting).OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase));
+            if (!recursive) return;
+            foreach (var sub in Directory.GetDirectories(dir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                string name = Path.GetFileName(sub);
+                if (!name.StartsWith(FolderPrefix, StringComparison.OrdinalIgnoreCase) && !name.StartsWith("Output ", StringComparison.OrdinalIgnoreCase)) Folder(sub);
+            }
+        }
+        foreach (var raw in targets)
+        {
+            string target = Path.GetFullPath(raw.Trim('"'));
+            if (Directory.Exists(target)) Folder(target);
+            else if (File.Exists(target)) files.Add(target);
+            else throw new ToolException($"Not found: {target}");
+        }
+        return files;
+    }
+}

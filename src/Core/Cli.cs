@@ -9,19 +9,22 @@ public static class Cli
         Drag a 'Bundle list' spreadsheet onto the program to build its bundle.
         Drag a folder onto the program to start a new list from the PDFs and pictures in it.
         Or drag several PDFs and pictures at once to start a list of just those.
+        Drag Word documents (.docx) onto the program to turn them into PDFs, using the Word on this computer.
 
         Or from a command prompt:
           Annexsure build "path\Bundle list.xlsx"          build the bundle
           Annexsure check "path\Bundle list.xlsx"          check the list, build nothing
           Annexsure new-list "path\folder"                 make a pre-filled list from a folder
           Annexsure template "path\folder"                 make a blank list in a folder
+          Annexsure convert "path\folder or files"         turn the Word documents there into PDFs
           Annexsure setup                                  make, or find, your service's defaults spreadsheet
           Annexsure sample                                 build a sample bundle from invented documents, to see what comes out
         """;
 
     /// <param name="openFolder">Called with the output folder after a successful build (the Windows program opens it in Explorer).</param>
     /// <param name="programFolder">Where the program itself is. The service's defaults spreadsheet is kept there. Null: no defaults are used.</param>
-    public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null)
+    /// <param name="word">Converts Word documents. Null: this computer cannot (the tests, or a build without Windows).</param>
+    public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null, IWordConverter? word = null)
     {
         try
         {
@@ -37,6 +40,22 @@ public static class Cli
             if (args.Length == 1 && command == "setup") return Setup(programFolder, output, openFolder, firstRun: false);
             string? target = args.Length > 1 ? args[1].Trim('"') : null;
 
+            if (command == "convert")
+            {
+                var options = args.Skip(1).Where(a => a.StartsWith("--")).Select(a => a.ToLowerInvariant()).ToList();
+                var targets = args.Skip(1).Where(a => !a.StartsWith("--")).Select(a => a.Trim('"')).ToList();
+                if (targets.Count == 0 || options.Any(o => o is not ("--recursive" or "--word-markup-as-final"))) { output.WriteLine(Usage); return 2; }
+                return Convert(targets, new ConvertOptions(options.Contains("--recursive"), options.Contains("--word-markup-as-final")), engine, word, output, openFolder);
+            }
+
+            // Dragged Word documents, one or several: convert them.
+            if (command is not ("build" or "check" or "new-list" or "template"))
+            {
+                var documents = args.Select(a => a.Trim('"')).ToList();
+                if (documents.All(f => File.Exists(f) && Converter.NeedsConverting(f)))
+                    return Convert(documents, new ConvertOptions(), engine, word, output, openFolder);
+            }
+
             // Several dragged PDFs and pictures: start a list of just those.
             if (args.Length > 1 && command is not ("build" or "check" or "new-list" or "template"))
             {
@@ -47,7 +66,7 @@ public static class Cli
                     output.WriteLine("To start a list from several files, drag only PDFs and pictures (.pdf, .jpg, .png, .bmp). These are not:");
                     foreach (var f in odd) output.WriteLine("  " + f);
                     output.WriteLine();
-                    output.WriteLine("To build a bundle, drag just the one spreadsheet.");
+                    output.WriteLine("To build a bundle, drag just the one spreadsheet. To turn Word documents into PDFs, drag just those.");
                     return 2;
                 }
                 var fromFiles = LoadDefaults(programFolder, output);
@@ -94,6 +113,17 @@ public static class Cli
                     SayDefaults(defaults, output);
                     output.WriteLine("Open it, check the order and the descriptions, fill in the Settings sheet, save and close it,");
                     output.WriteLine("then drag it onto the program to build the bundle.");
+                    var unlisted = Directory.GetFiles(target).Where(Converter.NeedsConverting).Select(f => Path.GetFileName(f)!).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+                    if (unlisted.Count > 0)
+                    {
+                        output.WriteLine();
+                        output.WriteLine("Not on the list, because they have to be turned into PDFs first:");
+                        foreach (var f in unlisted) output.WriteLine("  " + f);
+                        output.WriteLine("Drag those files onto the program to convert them. Check each PDF against its original, then move it");
+                        output.WriteLine("into this folder and add it to the list.");
+                        if (unlisted.Any(Converter.IsOlderWordType))
+                            output.WriteLine("A .doc or .rtf file has to be opened in Word and saved as a Word Document (.docx) before it can be converted.");
+                    }
                     return 0;
                 }
                 case "template":
@@ -136,6 +166,20 @@ public static class Cli
             output.WriteLine(e.ToString());
             return 3;
         }
+    }
+
+    static int Convert(IReadOnlyList<string> targets, ConvertOptions options, IPdfEngine engine, IWordConverter? word, TextWriter output, Action<string>? openFolder)
+    {
+        var result = Converter.Run(targets, engine, word, options);
+        foreach (var line in result.Log) output.WriteLine(line);
+        if (result.OutputFolder != null)
+        {
+            output.WriteLine();
+            output.WriteLine($"Output folder: {result.OutputFolder}");
+            output.WriteLine("To use a PDF in a bundle, move it into the folder with the bundle's other documents.");
+            openFolder?.Invoke(result.OutputFolder);
+        }
+        return result.ExitCode;
     }
 
     /// <summary>Makes the service's defaults spreadsheet beside the program, or says where it already is. Never overwrites it.</summary>

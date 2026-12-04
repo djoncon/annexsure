@@ -1,0 +1,238 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
+
+namespace AnnexureTools;
+
+/// <summary>What was found in a Word document before Word was asked to open it.</summary>
+/// <param name="Refusals">Reasons the document must not be opened. Any one of them stops the conversion.</param>
+/// <param name="Notes">Things for the log that do not stop the conversion.</param>
+public sealed record WordFindings(List<string> Refusals, List<string> Notes);
+
+/// <summary>
+/// Reads a .docx or .docm file, without Word, to see whether opening it would make Word fetch something from
+/// the internet or a network share: a template, a linked picture, a linked object, or a field that brings one in.
+/// Such a document is refused, so that it is never handed to Word. The file is only read.
+/// </summary>
+public static class WordCheck
+{
+    static readonly HashSet<string> BringsIn = new(StringComparer.OrdinalIgnoreCase) { "INCLUDEPICTURE", "INCLUDETEXT", "IMPORT", "LINK", "RD" };
+    static readonly HashSet<string> RunsAProgram = new(StringComparer.OrdinalIgnoreCase) { "DDE", "DDEAUTO" };
+
+    public static WordFindings Inspect(string path)
+    {
+        var findings = new WordFindings(new List<string>(), new List<string>());
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var head = new byte[4];
+        int got = fs.Read(head, 0, 4);
+        fs.Position = 0;
+        if (got == 4 && head[0] == 0xD0 && head[1] == 0xCF && head[2] == 0x11 && head[3] == 0xE0)
+            throw new ToolException("the document is password-protected, or is an older Word file given a newer name. Open it in Word, save it as a Word Document (.docx) with no password, and convert that");
+        ZipArchive zip;
+        try { zip = new ZipArchive(fs, ZipArchiveMode.Read); }
+        catch (InvalidDataException) { throw new ToolException("this is not a Word document (or it is damaged)"); }
+        using (zip)
+        {
+            if (zip.GetEntry("[Content_Types].xml") == null || !zip.Entries.Any(e => e.FullName.StartsWith("word/", StringComparison.OrdinalIgnoreCase)))
+                throw new ToolException("this is not a Word document (or it is damaged)");
+            try
+            {
+                foreach (var entry in zip.Entries)
+                {
+                    if (entry.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) Relationships(entry, findings);
+                    else if (IsWordPart(entry)) Fields(entry, findings);
+                }
+            }
+            catch (Exception e) when (e is XmlException || e is InvalidDataException)
+            {
+                // A part that cannot be read cannot be checked, and a document that cannot be checked is not opened.
+                throw new ToolException("the document is damaged, so it could not be checked before opening");
+            }
+        }
+        return new WordFindings(findings.Refusals.Distinct().ToList(), findings.Notes.Distinct().ToList());
+    }
+
+    /// <summary>
+    /// Writes a working copy of the document in which every field is marked as locked. Word fills in a date field
+    /// afresh the moment it opens a document, before anything can be done about it, unless the file itself says
+    /// the field is locked. Converting the copy therefore shows each date as it was last saved. Page numbers in
+    /// headers and footers still count. The source is only read, and the copy must be a new file.
+    /// </summary>
+    public static void LockedCopy(string source, string copy)
+    {
+        using var input = new ZipArchive(new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read), ZipArchiveMode.Read);
+        using var output = new ZipArchive(new FileStream(copy, FileMode.CreateNew, FileAccess.Write), ZipArchiveMode.Create);
+        foreach (var entry in input.Entries)
+        {
+            if (entry.FullName.EndsWith('/')) continue;
+            using var from = entry.Open();
+            using var to = output.CreateEntry(entry.FullName).Open();
+            if (IsWordPart(entry)) LockFields(from, to); else from.CopyTo(to);
+        }
+    }
+
+    static bool IsWordPart(ZipArchiveEntry entry) =>
+        entry.FullName.StartsWith("word/", StringComparison.OrdinalIgnoreCase) && entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Copies one part exactly, adding the 'locked' mark to each field it holds.</summary>
+    static void LockFields(Stream from, Stream to)
+    {
+        using var xml = XmlReader.Create(from, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        using var w = XmlWriter.Create(to, new XmlWriterSettings { Encoding = new UTF8Encoding(false), NewLineHandling = NewLineHandling.Entitize });
+        while (xml.Read())
+            switch (xml.NodeType)
+            {
+                case XmlNodeType.Element:
+                    string prefix = xml.Prefix, space = xml.NamespaceURI;
+                    bool empty = xml.IsEmptyElement;
+                    bool field = xml.LocalName == "fldSimple" || (xml.LocalName == "fldChar" && Attribute(xml, "fldCharType") == "begin");
+                    w.WriteStartElement(prefix, xml.LocalName, space);
+                    if (xml.MoveToFirstAttribute())
+                    {
+                        do { if (!(field && xml.LocalName == "fldLock")) w.WriteAttributeString(xml.Prefix, xml.LocalName, xml.NamespaceURI, xml.Value); }
+                        while (xml.MoveToNextAttribute());
+                        xml.MoveToElement();
+                    }
+                    if (field) w.WriteAttributeString(prefix.Length > 0 ? prefix : null, "fldLock", space, "true");
+                    if (empty) w.WriteEndElement();
+                    break;
+                case XmlNodeType.EndElement: w.WriteFullEndElement(); break;
+                case XmlNodeType.Text: w.WriteString(xml.Value); break;
+                case XmlNodeType.Whitespace:
+                case XmlNodeType.SignificantWhitespace: w.WriteWhitespace(xml.Value); break;
+                case XmlNodeType.CDATA: w.WriteCData(xml.Value); break;
+                case XmlNodeType.Comment: w.WriteComment(xml.Value); break;
+                case XmlNodeType.ProcessingInstruction: w.WriteProcessingInstruction(xml.Name, xml.Value); break;
+            }
+    }
+
+    static XmlReader Open(ZipArchiveEntry entry) =>
+        XmlReader.Create(entry.Open(), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CloseInput = true });
+
+    /// <summary>A document says in its relationship parts what it uses from outside itself. A link the reader clicks is harmless; anything else is loaded.</summary>
+    static void Relationships(ZipArchiveEntry entry, WordFindings findings)
+    {
+        using var xml = Open(entry);
+        while (xml.Read())
+        {
+            if (xml.NodeType != XmlNodeType.Element || xml.LocalName != "Relationship") continue;
+            if (!string.Equals(xml.GetAttribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase)) continue;
+            string type = xml.GetAttribute("Type") ?? "", target = xml.GetAttribute("Target") ?? "";
+            string kind = type[(type.LastIndexOf('/') + 1)..];
+            if (kind.Equals("hyperlink", StringComparison.OrdinalIgnoreCase)) continue;
+            string what = kind.ToLowerInvariant() switch
+            {
+                "attachedtemplate" => "a template",
+                "image" => "a picture",
+                "oleobject" => "a linked object",
+                "subdocument" => "another document",
+                "frame" => "a web page",
+                _ => "other content",
+            };
+            if (IsRemote(target))
+                findings.Refusals.Add($"the document links to {what} kept on the internet or a network share ({Shorten(target)}). Word would fetch it on opening the document, so the document was not opened");
+            else
+                findings.Notes.Add($"The document links to {what} kept outside it, on this computer ({Shorten(target)}).");
+        }
+    }
+
+    /// <summary>A field can bring in a picture or text when the document opens. Its instruction may be split across several runs, so the pieces are joined first.</summary>
+    static void Fields(ZipArchiveEntry entry, WordFindings findings)
+    {
+        var open = new Stack<(StringBuilder Text, bool Nested)>();
+        using var xml = Open(entry);
+        while (xml.Read())
+        {
+            if (xml.NodeType != XmlNodeType.Element) continue;
+            switch (xml.LocalName)
+            {
+                case "fldSimple":
+                    Field(Attribute(xml, "instr"), false, findings);
+                    break;
+                case "fldChar":
+                    string state = Attribute(xml, "fldCharType");
+                    if (state == "begin")
+                    {
+                        if (open.Count > 0) { var outer = open.Pop(); open.Push((outer.Text, true)); }
+                        open.Push((new StringBuilder(), false));
+                    }
+                    else if (state == "end" && open.Count > 0)
+                    {
+                        var done = open.Pop();
+                        Field(done.Text.ToString(), done.Nested, findings);
+                    }
+                    break;
+                case "instrText":
+                    string piece = xml.ReadElementContentAsString();
+                    if (open.Count > 0) open.Peek().Text.Append(piece);
+                    break;
+            }
+        }
+        while (open.Count > 0) { var left = open.Pop(); Field(left.Text.ToString(), left.Nested, findings); }
+    }
+
+    static string Attribute(XmlReader xml, string localName)
+    {
+        string value = "";
+        if (xml.MoveToFirstAttribute())
+        {
+            do { if (xml.LocalName == localName) value = xml.Value; } while (xml.MoveToNextAttribute());
+            xml.MoveToElement();
+        }
+        return value;
+    }
+
+    static void Field(string instruction, bool nested, WordFindings findings)
+    {
+        var words = Regex.Matches(instruction, "\"([^\"]*)\"|(\\S+)").Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).ToList();
+        if (words.Count == 0) return;
+        string name = words[0];
+        if (RunsAProgram.Contains(name))
+        {
+            findings.Refusals.Add($"the document holds a {name.ToUpperInvariant()} field, which asks Word to start another program. The document was not opened");
+            return;
+        }
+        if (!BringsIn.Contains(name)) return;
+        if (nested)
+        {
+            findings.Refusals.Add($"the document holds an {name.ToUpperInvariant()} field whose source is worked out by another field, so where it leads could not be checked. The document was not opened");
+            return;
+        }
+        // A switch is a backslash and a letter (\d). A path has its backslashes doubled (C:\\folder, \\\\server\\share).
+        var sources = words.Skip(1).Where(w => !(w.Length >= 2 && w[0] == '\\' && w[1] != '\\')).Select(w => w.Replace("\\\\", "\\")).ToList();
+        foreach (var source in sources)
+        {
+            if (IsRemote(source))
+                findings.Refusals.Add($"the document holds a field that brings in content from the internet or a network share ({Shorten(source)}). Word would fetch it, so the document was not opened");
+            else if (source.Contains('\\') || source.Contains('/') || source.Contains('.'))
+                findings.Notes.Add($"The document holds a field that brings in a file from this computer ({Shorten(source)}). Every field was locked, so it shows what was last saved.");
+        }
+    }
+
+    /// <summary>
+    /// True unless the address is plainly a file on this computer: a drive letter, a path beside the document, or file:///.
+    /// Anything with another scheme (http, https, ftp and the rest), or naming a server (\\server\share, file://server/), counts as remote.
+    /// </summary>
+    public static bool IsRemote(string target)
+    {
+        string t = target.Trim().Trim('"').Trim();
+        try { t = Uri.UnescapeDataString(t); } catch (UriFormatException) { }
+        t = t.Replace('\\', '/');
+        if (t.StartsWith("//")) return true;
+        var scheme = Regex.Match(t, @"^([A-Za-z][A-Za-z0-9+.\-]*):");
+        if (!scheme.Success) return false;                               // a path beside the document
+        if (scheme.Groups[1].Length == 1) return false;                  // a drive letter
+        if (!scheme.Groups[1].Value.Equals("file", StringComparison.OrdinalIgnoreCase)) return true;
+        string rest = t[5..];
+        if (!rest.StartsWith("//")) return false;                        // file:/C:/... or file:C:/...
+        string afterSlashes = rest[2..];
+        if (afterSlashes.StartsWith("//")) return true;                  // file:////server/share
+        if (afterSlashes.StartsWith("/")) return false;                  // file:///C:/...
+        string host = afterSlashes.Split('/')[0];
+        if (Regex.IsMatch(host, "^[A-Za-z]:$")) return false;            // file://C:/...
+        return !host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string Shorten(string s) => s.Length <= 80 ? s : s[..77] + "...";
+}

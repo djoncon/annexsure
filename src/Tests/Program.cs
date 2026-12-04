@@ -503,6 +503,162 @@ Console.WriteLine("--- a service's defaults and its own wording ---");
        "a misspelt placeholder on a list's Wording sheet stops the build, and a misspelt part name is warned about");
 }
 
+// ------------------------------------------------------------------ Word documents: checked before Word sees them
+Console.WriteLine("--- Word documents: checked before they are opened ---");
+// An invented .docx: a zip holding the named parts. 'body' is the inside of the document's body.
+string MakeDocx(string path, string body = "<w:p><w:r><w:t>An invented letter.</w:t></w:r></w:p>", params (string Name, string Xml)[] parts)
+{
+    const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    using var zip = new System.IO.Compression.ZipArchive(new FileStream(path, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create);
+    void Put(string name, string xml) { using var s = new StreamWriter(zip.CreateEntry(name).Open()); s.Write(xml); }
+    Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>");
+    Put("word/document.xml", $"<w:document {w}><w:body>{body}</w:body></w:document>");
+    foreach (var part in parts) Put(part.Name, part.Xml);
+    return path;
+}
+string Rels(string kind, string target, bool external = true) =>
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" "
+    + $"Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{target}\"{(external ? " TargetMode=\"External\"" : "")}/></Relationships>";
+string FieldRuns(params string[] pieces) =>
+    "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" + string.Concat(pieces.Select(p => $"<w:r><w:instrText>{p}</w:instrText></w:r>"))
+    + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>shown</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+{
+    string dir = Path.Combine(root, "wordcheck");
+    Directory.CreateDirectory(dir);
+    string D(string name) => Path.Combine(dir, name);
+    WordFindings Check(string name, string? body = null, params (string, string)[] parts) =>
+        WordCheck.Inspect(body == null ? MakeDocx(D(name), parts: parts) : MakeDocx(D(name), body, parts));
+    string Refused(string path) { try { WordCheck.Inspect(path); return ""; } catch (ToolException e) { return e.Message; } }
+
+    var plain = Check("plain.docx", FieldRuns(" PAGE ") + "<w:p><w:fldSimple w:instr=\" DATE \\@ &quot;d MMMM yyyy&quot; \"><w:r><w:t>1 December 2026</w:t></w:r></w:fldSimple></w:p>",
+        ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/page")), ("word/_rels/header1.xml.rels", Rels("image", "media/image1.png", external: false)));
+    Ok(plain.Refusals.Count == 0 && plain.Notes.Count == 0, "an ordinary document passes: a link to click, a picture inside the file, and page and date fields are all fine");
+    var template = Check("template.docx", null, ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "https://example.org/letterhead.dotx")));
+    Ok(template.Refusals.Count == 1 && template.Refusals[0].Contains("a template") && template.Refusals[0].Contains("example.org"), "a template kept on the internet is refused, and the address is given");
+    Ok(Check("unc.docx", null, ("word/_rels/document.xml.rels", Rels("image", "\\\\fileserver\\share\\logo.png"))).Refusals.Count == 1
+       && Check("unc2.docx", null, ("word/_rels/document.xml.rels", Rels("oleObject", "file://fileserver/share/book.xlsx"))).Refusals.Count == 1,
+       "so is a picture or a linked object on a network share, however the address is written");
+    var local = Check("local.docx", null, ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "file:///C:\\Templates\\Letter.dotx")));
+    Ok(local.Refusals.Count == 0 && local.Notes.Count == 1 && local.Notes[0].Contains("on this computer"), "a template on the computer itself is allowed, and noted for the log");
+    Ok(Check("field.docx", FieldRuns(" INCLUDE", "PICTURE  &quot;https://exam", "ple.org/pixel.png&quot; \\d ")).Refusals.Count == 1,
+       "a field that brings in a picture from the internet is refused, even with its instruction split into pieces");
+    Ok(Check("field2.docx", "<w:p><w:fldSimple w:instr=\"INCLUDETEXT &quot;\\\\\\\\fileserver\\\\share\\\\terms.docx&quot;\"/></w:p>").Refusals.Count == 1
+       && Check("field3.docx", FieldRuns(" INCLUDEPICTURE &quot;C:\\\\Pictures\\\\seal.png&quot; ")).Refusals.Count == 0,
+       "a field naming a network share is refused; one naming a file on the computer is not");
+    Ok(Check("dde.docx", FieldRuns(" DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe &quot;/k&quot; ")).Refusals.Single().Contains("DDEAUTO")
+       && Check("nested.docx", "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> INCLUDEPICTURE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+           + "<w:r><w:instrText> QUOTE &quot;x&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>").Refusals.Count == 1,
+       "a field that starts another program is refused, and so is one whose source is hidden inside another field");
+    Ok(WordCheck.IsRemote("HTTPS://example.org/a") && WordCheck.IsRemote("ftp://example.org/a") && WordCheck.IsRemote("//server/share") && WordCheck.IsRemote("file:////server/share/a.dotx")
+       && WordCheck.IsRemote("file:%5C%5Cserver%5Cshare") && !WordCheck.IsRemote("C:\\a\\b.dotx") && !WordCheck.IsRemote("file:///C:/a/b.dotx") && !WordCheck.IsRemote("file://localhost/C:/a.dotx") && !WordCheck.IsRemote("media/image1.png"),
+       "an address counts as on this computer only when it plainly is: a drive letter, file:///, or a path beside the document");
+    File.WriteAllText(D("text.docx"), "not a real document");
+    File.WriteAllBytes(D("old.docx"), new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0 });
+    Ok(Refused(D("text.docx")).Contains("not a Word document") && Refused(D("old.docx")).Contains("password-protected")
+       && Refused(MakeDocx(D("broken.docx"), "<w:p><w:r>")).Contains("could not be checked"),
+       "a file that is not a .docx, one locked with a password, and a damaged one each get a plain message and are not opened");
+}
+
+// ------------------------------------------------------------------ converting Word documents
+Console.WriteLine("--- converting Word documents to PDF ---");
+{
+    var engine = new FakeEngine();
+    string dir = Path.Combine(root, "convert");
+    Directory.CreateDirectory(dir);
+    Directory.CreateDirectory(Path.Combine(dir, "older"));
+    MakeDocx(Path.Combine(dir, "2 Letter to the agent.docx"));
+    MakeDocx(Path.Combine(dir, "1 Statement draft.docm"));
+    MakeDocx(Path.Combine(dir, "older", "3 Notice.docx"));
+    File.WriteAllText(Path.Combine(dir, "~$Letter to the agent.docx"), "lock");
+    File.WriteAllText(Path.Combine(dir, "4 Receipt.pdf"), "pages: 595x842");
+    var before = Hashes(dir);
+    var word = new FakeWord();
+    var when = new DateTime(2026, 12, 4, 9, 30, 0);
+    var res = Converter.Run(new[] { dir }, engine, word, now: when);
+    string outDir = Path.Combine(dir, "Converted to PDF 2026-12-04 0930");
+    string log = string.Join("\n", res.Log);
+    Ok(res.ExitCode == 0 && res.OutputFolder == outDir && File.Exists(Path.Combine(outDir, "2 Letter to the agent (from docx).pdf")) && File.Exists(Path.Combine(outDir, "1 Statement draft (from docm).pdf")),
+       "the Word documents in a folder are converted into a new 'Converted to PDF' folder, each PDF named for where it came from");
+    Ok(word.Opened.SequenceEqual(new[] { "1 Statement draft.docm", "2 Letter to the agent.docx" }), "other files, Word's lock files and folders inside are left alone");
+    Ok(File.ReadAllLines(Path.Combine(outDir, "Conversion log.txt")).SequenceEqual(res.Log) && log.Contains("source fingerprint (SHA-256): " + before[Path.Combine(dir, "2 Letter to the agent.docx")])
+       && log.Contains("-> 2 Letter to the agent (from docx).pdf (2 page(s))  " + Builder.Sha256(Path.Combine(outDir, "2 Letter to the agent (from docx).pdf"))) && log.Contains("macros off and link updates off"),
+       "a conversion log records each source's fingerprint, the PDF's page count and fingerprint, and how Word was used");
+    Ok(before.SequenceEqual(Hashes(dir)) && log.Contains("Converted: 2.  Not converted: 0."), "no source file was changed");
+    var again = Converter.Run(new[] { dir }, engine, word, now: when);
+    Ok(again.OutputFolder == outDir + " (2)" && Directory.GetFiles(outDir).Length == 3, "a second run makes a new folder and overwrites nothing");
+    word.Opened.Clear();
+    Ok(Converter.Run(new[] { dir }, engine, word, new ConvertOptions(Recursive: true), when).ExitCode == 0 && word.Opened.SequenceEqual(new[] { "1 Statement draft.docm", "2 Letter to the agent.docx", "3 Notice.docx" }),
+       "folders inside are included when asked, but never an earlier 'Converted to PDF' folder");
+
+    string odd = Path.Combine(root, "convert odd");
+    Directory.CreateDirectory(odd);
+    File.WriteAllText(Path.Combine(odd, "Old letter.doc"), "x");
+    File.WriteAllText(Path.Combine(odd, "Old note.rtf"), "x");
+    res = Converter.Run(new[] { odd }, engine, word, now: when);
+    log = string.Join("\n", res.Log);
+    Ok(res.ExitCode == 1 && res.OutputFolder == null && !Directory.GetDirectories(odd).Any() && log.Contains("'.doc' files are not converted") && log.Contains("'.rtf' files are not converted") && log.Contains("save it as a Word Document (.docx)"),
+       "a .doc or .rtf file is not converted: the message says to save it as .docx first, and no empty folder is left");
+    MakeDocx(Path.Combine(odd, "Linked.docx"), parts: ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "https://example.org/letterhead.dotx")));
+    MakeDocx(Path.Combine(odd, "Plain.docx"));
+    word.Opened.Clear();
+    res = Converter.Run(new[] { odd }, engine, word, now: when);
+    log = string.Join("\n", res.Log);
+    Ok(res.ExitCode == 1 && res.OutputFolder != null && word.Opened.SequenceEqual(new[] { "Plain.docx" }) && log.Contains("NOT CONVERTED: the document links to a template kept on the internet")
+       && Directory.GetFiles(res.OutputFolder).Select(Path.GetFileName).OrderBy(f => f).SequenceEqual(new[] { "Conversion log.txt", "Plain (from docx).pdf" }),
+       "a document that would make Word fetch something is never handed to Word; the others are still converted, and the log says which was not");
+
+    // Word is never given the source itself, but a copy in which every field is locked, so that a date stays as it was saved.
+    string dated = Path.Combine(root, "convert dated");
+    Directory.CreateDirectory(dated);
+    string datedDoc = MakeDocx(Path.Combine(dated, "Dated letter.docx"), "<w:p><w:r><w:t xml:space=\"preserve\">Written  on </w:t></w:r></w:p>" + FieldRuns(" DATE \\@ &quot;d MMMM yyyy&quot; ")
+        + "<w:p><w:fldSimple w:instr=\" TIME \" w:fldLock=\"false\"><w:r><w:t>9:30 &amp; later</w:t></w:r></w:fldSimple></w:p>");
+    string datedPrint = Builder.Sha256(datedDoc);
+    var datedWord = new FakeWord();
+    res = Converter.Run(new[] { datedDoc }, engine, datedWord, now: when);
+    Ok(res.ExitCode == 0 && datedWord.Opened.SequenceEqual(new[] { "Dated letter.docx" }) && datedWord.LastBody.Contains("<w:fldChar w:fldCharType=\"begin\" w:fldLock=\"true\" />")
+       && datedWord.LastBody.Contains("<w:fldSimple w:instr=\" TIME \" w:fldLock=\"true\">"),
+       "Word is handed a working copy in which every field is locked, so a date shows what was last saved, not the day of conversion");
+    Ok(datedWord.LastBody.Contains("<w:t xml:space=\"preserve\">Written  on </w:t>") && datedWord.LastBody.Contains("9:30 &amp; later") && datedWord.LastBody.Contains(" DATE \\@ \"d MMMM yyyy\" "),
+       "the rest of the copy is the document exactly, spaces included");
+    Ok(Builder.Sha256(datedDoc) == datedPrint && Directory.GetFiles(dated).Length == 1 && Directory.GetFiles(res.OutputFolder!).Length == 2 && string.Join("\n", res.Log).Contains("every field was locked"),
+       "the source is untouched, the working copy is removed afterwards, and the log says how it was done");
+
+    string marked = Path.Combine(root, "convert marked");
+    Directory.CreateDirectory(marked);
+    MakeDocx(Path.Combine(marked, "Draft.docx"));
+    var tracked = new FakeWord { Revisions = 3, Comments = 1 };
+    res = Converter.Run(new[] { marked }, engine, tracked, now: when);
+    Ok(res.ExitCode == 1 && res.OutputFolder == null && string.Join("\n", res.Log).Contains("still has 3 tracked change(s) and 1 comment(s)"), "a document with tracked changes or comments is refused, with the numbers");
+    res = Converter.Run(new[] { marked }, engine, tracked, new ConvertOptions(WordMarkupAsFinal: true), when);
+    Ok(res.ExitCode == 0 && string.Join("\n", res.Log).Contains("CHECK THIS FILE: 3 tracked change(s) and 1 comment(s) were present"), "unless that is asked for, when the log says to check the file");
+    res = Converter.Run(new[] { marked }, engine, new FakeWord { FailPartWay = true }, now: when.AddMinutes(1));
+    Ok(res.ExitCode == 1 && res.OutputFolder == null && !Directory.Exists(Path.Combine(marked, "Converted to PDF 2026-12-04 0931")) && string.Join("\n", res.Log).Contains("NOT CONVERTED: Word reported"),
+       "a conversion that fails part-way leaves no half-made PDF behind");
+    Ok(string.Join("\n", Converter.Run(new[] { marked }, engine, null, now: when.AddMinutes(2)).Log).Contains("only by the Windows program"), "without Word to drive, the message says so plainly");
+
+    // The command line: a dragged document is converted; a dragged folder still only makes a list, and names what needs converting.
+    string drag = Path.Combine(root, "convert drag");
+    Directory.CreateDirectory(drag);
+    MakeDocx(Path.Combine(drag, "Letter.docx"));
+    File.WriteAllText(Path.Combine(drag, "Old letter.doc"), "x");
+    File.WriteAllText(Path.Combine(drag, "1 Lease.pdf"), "pages: 595x842");
+    var sw = new StringWriter();
+    string opened = "";
+    int code = Cli.Run(new[] { Path.Combine(drag, "Letter.docx") }, engine, sw, f => opened = f, null, new FakeWord());
+    Ok(code == 0 && Directory.Exists(opened) && Directory.GetFiles(opened, "Letter (from docx).pdf").Length == 1 && sw.ToString().Contains("Check each PDF against its original"),
+       "dragging a Word document converts it and hands the new folder to be opened");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { drag }, engine, sw, null, null, new FakeWord());
+    var listed = JobReader.Read(Path.Combine(drag, "Bundle list.xlsx"));
+    Ok(code == 0 && listed.Annexures.Select(a => a.File).SequenceEqual(new[] { "1 Lease.pdf" }) && Directory.GetDirectories(drag).Length == 1
+       && sw.ToString().Contains("  Letter.docx") && sw.ToString().Contains("  Old letter.doc") && sw.ToString().Contains("saved as a Word Document (.docx)"),
+       "dragging a folder converts nothing: it makes the list and names the files that need converting first");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { "convert", drag, "--word-markup-as-final" }, engine, sw, null, null, new FakeWord { Revisions = 1 });
+    Ok(code == 1 && sw.ToString().Contains("CHECK THIS FILE: 1 tracked change(s)") && sw.ToString().Contains("Converted: 1.  Not converted: 1."), "'convert' takes a folder, and the option for tracked changes");
+    Ok(Cli.Run(new[] { "convert", drag, "--no-such-option" }, engine, new StringWriter()) == 2 && Cli.Run(new[] { "convert" }, engine, new StringWriter()) == 2, "'convert' with nothing to convert, or an option it does not know, shows the instructions");
+}
+
 try { Directory.Delete(root, true); } catch { }
 Console.WriteLine();
 Console.WriteLine(failed == 0 ? $"ALL {passed} TESTS PASSED" : $"{failed} TEST(S) FAILED, {passed} passed");
