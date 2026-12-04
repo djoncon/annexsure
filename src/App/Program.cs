@@ -21,7 +21,7 @@ using (var engine = new PdfSharpEngine())
     else if (list.Count is 1 or 2 && list[0].Equals("sample", StringComparison.OrdinalIgnoreCase))
         code = Sample.Run(engine, Console.Out, list.Count == 2 ? list[1] : null, programFolder, open);
     else
-        code = Cli.Run(list.ToArray(), engine, Console.Out, open, programFolder, new WordConverter());
+        code = Cli.Run(list.ToArray(), engine, Console.Out, open, programFolder, new WordConverter(), new MailRenderer());
 }
 if (pause && !Console.IsInputRedirected)
 {

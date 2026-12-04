@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The Windows program. This is the only project that uses a third-party library (PDFsharp, MIT licence)
+  <!-- The Windows program. This is the only project that uses third-party libraries (PDFsharp and MigraDoc, MIT licence)
        and the only one that uses Windows itself (to turn pages into pictures). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -19,6 +19,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="PDFsharp" Version="6.2.4" />
+    <!-- MigraDoc lays out an email's page. It comes from the same makers under the same MIT licence, and must stay at the same version as PDFsharp. -->
+    <PackageReference Include="PDFsharp-MigraDoc" Version="6.2.4" />
     <!-- PDFsharp asks for an older copy of this Microsoft library that has known faults; this makes it use a current one.
          Do not move PDFsharp to 6.5 or later without checking its licence: 6.5.0 is AGPL, not MIT. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />

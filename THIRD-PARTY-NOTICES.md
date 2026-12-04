@@ -31,6 +31,18 @@ AGPL, which is why this project stays on 6.2.4.
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
+## MigraDoc 6.2.4
+
+Used to set out the page when an email is turned into a PDF. <https://github.com/empira/PDFsharp>
+
+MigraDoc comes from the makers of PDFsharp, in the package `PDFsharp-MigraDoc`, and is kept in the same
+source as PDFsharp under the same licence file. Version 6.2.4 is published under the MIT licence, on the
+terms set out above, with the same notice:
+
+    Copyright (c) 2001-2026 empira Software GmbH, Troisdorf (Cologne Area), Germany
+
+It is held at 6.2.4 for the same reason as PDFsharp, and the two must stay at the same version.
+
 ### BigGustave, inside PDFsharp
 
 PDFsharp 6.2.4 reads PNG pictures with a copy of BigGustave, which it carries in its own source under
@@ -66,7 +78,7 @@ names no copyright holder. Its notice reads:
 
 The program carries the .NET 10 runtime, so that nothing has to be installed to run it, together with
 `Microsoft.Extensions.Logging.Abstractions`, `Microsoft.Extensions.DependencyInjection.Abstractions`, and
-`System.Security.Cryptography.Pkcs`, which PDFsharp needs.
+`System.Security.Cryptography.Pkcs`, which PDFsharp and MigraDoc need.
 <https://github.com/dotnet/runtime>
 
 All are published under the MIT licence, on the same terms as set out above, with this notice:

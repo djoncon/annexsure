@@ -359,6 +359,8 @@ public sealed class PdfSharpEngine : IPdfEngine, IDisposable
 public sealed class WindowsFonts : IFontResolver
 {
     public const string Family = "Arial";
+    /// <summary>A typewriter face, for text an email sets that way.</summary>
+    public const string MonoFamily = "AnnexureToolsMono";
     const string Cjk = "AnnexureToolsCjk", Korean = "AnnexureToolsKorean", Thai = "AnnexureToolsThai", Indic = "AnnexureToolsIndic";
     static readonly string Dir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
 
@@ -387,6 +389,14 @@ public sealed class WindowsFonts : IFontResolver
         if (Files.TryGetValue(familyName, out var files))
             foreach (var f in files)
                 if (File.Exists(Path.Combine(Dir, f))) return new FontResolverInfo(f, isBold, false);   // bold is simulated
+        if (familyName == MonoFamily && File.Exists(Path.Combine(Dir, "cour.ttf")))
+        {
+            string mono = isBold && isItalic ? "courbi.ttf" : isBold ? "courbd.ttf" : isItalic ? "couri.ttf" : "cour.ttf";
+            return new FontResolverInfo(File.Exists(Path.Combine(Dir, mono)) ? mono : "cour.ttf");
+        }
+        // Slanted letters are asked for only by an email's page. Nothing in a bundle uses them.
+        string slanted = isBold ? "arialbi.ttf" : "ariali.ttf";
+        if (isItalic && File.Exists(Path.Combine(Dir, slanted))) return new FontResolverInfo(slanted);
         return new FontResolverInfo(isBold ? "arialbd.ttf" : "arial.ttf");
     }
 
