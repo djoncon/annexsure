@@ -42,7 +42,7 @@ public sealed class FakeWord : IWordConverter
         return new WordOutcome(true, Revisions, Comments);
     }
 
-    public void Abandon(bool programClosing)
+    public void Abandon()
     {
         Abandoned++;
         _closed.Set();

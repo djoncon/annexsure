@@ -15,8 +15,9 @@ public interface IWordConverter
     bool Installed { get; }
 
     /// <summary>
-    /// Opens the document read-only in a hidden copy of Word started for the purpose, with macros and link updates
-    /// off, writes the PDF and closes Word again, whatever happens. If the document has tracked changes or comments
+    /// Opens the document read-only in a hidden copy of Word started for the purpose, with macros off, writes the
+    /// PDF and closes Word again, whatever happens. It must not change any setting that Word keeps from one run to
+    /// the next. If the document has tracked changes or comments
     /// and markupAsFinal is false, nothing is written. Throws ToolException with a plain message if Word reports a
     /// problem. Core calls this on a thread of its own, and gives it a working copy, never the source.
     /// </summary>
@@ -24,10 +25,9 @@ public interface IWordConverter
 
     /// <summary>
     /// Called from another thread when Convert has not come back in time, or the program is being closed: stops the
-    /// copy of Word that Convert started, and makes sure the user's own Word settings are as they were.
+    /// copy of Word that Convert started.
     /// </summary>
-    /// <param name="programClosing">True when the program itself is being closed, and there is time only to stop Word.</param>
-    void Abandon(bool programClosing);
+    void Abandon();
 }
 
 /// <param name="Recursive">Look in the folders inside a folder too.</param>
@@ -143,12 +143,12 @@ public static class Converter
         if (!word.Installed)
             throw new ToolException("Microsoft Word is not installed on this computer, so Word documents cannot be converted. Open the document on a computer that has Word and save it as a PDF there");
 
-        // Word is given a copy with every field locked, never the source: see WordCheck.LockedCopy.
+        // Word is given a copy with every field and linked object locked, never the source: see WordCheck.LockedCopy.
         WordOutcome outcome;
         var work = new WorkFolder(options.WorkRoot);
         // If the program is closed while Word is at work (its window closed, Ctrl+C, the user signing out), Word is
         // stopped and the copy removed on the way out. The program then closes as it was going to.
-        void Tidy() { try { word.Abandon(programClosing: true); } catch { } work.Dispose(); }
+        void Tidy() { try { word.Abandon(); } catch { } work.Dispose(); }
         EventHandler leaving = (_, _) => Tidy();
         AppDomain.CurrentDomain.ProcessExit += leaving;
         var signals = new List<IDisposable>();
@@ -183,7 +183,7 @@ public static class Converter
                 + "Or, if the solicitor responsible agrees, run 'Annexsure convert' on it with --word-markup-as-final added, which shows the text as if every change were accepted");
         var notes = new List<string>
         {
-            "Converted by the Word installed on this computer, opened read-only, with macros off and link updates off.",
+            "Converted by the Word installed on this computer, opened read-only, with macros off. None of Word's own settings was changed.",
             "The PDF was made from a working copy of the document, not from the document itself. Every field in the copy was locked first, because Word otherwise "
                 + "fills in a date field with today's date as it opens a file. A date or the like therefore shows what was last saved. The copy was kept in this "
                 + "computer's temporary folder while Word had it open, and " + (work.Left ? "is still there." : "was deleted afterwards."),
@@ -210,7 +210,7 @@ public static class Converter
         thread.Start();
         if (!thread.Join(limit))
         {
-            word.Abandon(programClosing: false);
+            word.Abandon();
             thread.Join(TimeSpan.FromSeconds(15));
             string time = limit.TotalMinutes >= 1 ? $"{limit.TotalMinutes:0.#} minute(s)" : $"{limit.TotalSeconds:0.#} second(s)";
             throw new ToolException($"Word did not finish within {time}, so it was closed. The document may be asking a question that could not be shown: open it in Word to see");

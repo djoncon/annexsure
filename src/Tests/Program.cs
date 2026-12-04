@@ -611,7 +611,7 @@ Console.WriteLine("--- converting Word documents to PDF ---");
        "the Word documents in a folder are converted into a new 'Converted to PDF' folder, each PDF named for where it came from");
     Ok(word.Opened.SequenceEqual(new[] { "1 Statement draft.docm", "2 Letter to the agent.docx" }), "other files, Word's lock files and folders inside are left alone");
     Ok(File.ReadAllLines(Path.Combine(outDir, "Conversion log.txt")).SequenceEqual(res.Log) && log.Contains("source fingerprint (SHA-256): " + before[Path.Combine(dir, "2 Letter to the agent.docx")])
-       && log.Contains("-> 2 Letter to the agent (from docx).pdf (2 page(s))  " + Builder.Sha256(Path.Combine(outDir, "2 Letter to the agent (from docx).pdf"))) && log.Contains("macros off and link updates off"),
+       && log.Contains("-> 2 Letter to the agent (from docx).pdf (2 page(s))  " + Builder.Sha256(Path.Combine(outDir, "2 Letter to the agent (from docx).pdf"))) && log.Contains("with macros off. None of Word's own settings was changed."),
        "a conversion log records each source's fingerprint, the PDF's page count and fingerprint, and how Word was used");
     Ok(before.SequenceEqual(Hashes(dir)) && log.Contains("Converted: 2.  Not converted: 0."), "no source file was changed");
     var again = Converter.Run(new[] { dir }, engine, word, now: when);

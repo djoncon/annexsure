@@ -8,15 +8,12 @@ namespace AnnexureTools.App;
 /// Converts a Word document to PDF with the Word installed on this computer. Word is started as a hidden copy of
 /// its own for each document, never joined to one the user has open, and is closed again whatever happens.
 /// Core has already checked the document for linked content, and hands over a working copy in which every field
-/// is locked (see WordCheck), before this is called. Core also runs the time limit (see Converter.RunWord).
+/// and linked object is locked (see WordCheck), before this is called. Core also runs the time limit (see
+/// Converter.RunWord). None of the user's own Word settings is read or changed.
 /// </summary>
 public sealed class WordConverter : IWordConverter
 {
-    /// <summary>The three settings of the user's own Word that are changed for a conversion, as they stood beforehand.</summary>
-    sealed record Settings(bool LinksAtOpen, bool FieldsAtPrint, bool LinksAtPrint);
-
     volatile OwnWord? _copy;
-    volatile Settings? _before;
 
     public bool Installed => Type.GetTypeFromProgID("Word.Application") != null;
 
@@ -27,7 +24,6 @@ public sealed class WordConverter : IWordConverter
         bool ours = false;
         var copy = new OwnWord();
         _copy = copy;
-        _before = null;
         try
         {
             var running = OwnWord.Running();
@@ -40,17 +36,8 @@ public sealed class WordConverter : IWordConverter
             word.DisplayAlerts = 0;                                   // for this copy of Word only
             try { word.AutomationSecurity = 3; }                      // macros off, for this copy of Word only
             catch { throw new ToolException("Word would not turn macros off, so the document was not opened"); }
-            // These three are the user's own Word settings, kept by Word from one run to the next. They are noted
-            // first and put back before Word is closed. If Word has to be stopped instead, Abandon sees to them.
-            try
-            {
-                var before = new Settings((bool)word.Options.UpdateLinksAtOpen, (bool)word.Options.UpdateFieldsAtPrint, (bool)word.Options.UpdateLinksAtPrint);
-                _before = before;
-                word.Options.UpdateLinksAtOpen = false;
-                word.Options.UpdateFieldsAtPrint = false;
-                word.Options.UpdateLinksAtPrint = false;
-            }
-            catch { throw new ToolException("Word would not turn link updates off, so the document was not opened"); }
+            // Those two last only as long as this copy of Word. Nothing under Word's Options, which Word keeps from one
+            // run to the next, is touched: the working copy itself is what stops fields and links being brought up to date.
 
             doc = word.Documents.Open(FileName: Path.GetFullPath(document), ConfirmConversions: false, ReadOnly: true, AddToRecentFiles: false, Visible: false);
             int revisions = doc.Revisions.Count, comments = doc.Comments.Count;
@@ -75,73 +62,14 @@ public sealed class WordConverter : IWordConverter
         finally
         {
             if (doc != null) { try { doc.Close(SaveChanges: 0); } catch { } }
-            if (word != null && ours)
-            {
-                if (_before is Settings before && PutBack(word, before)) _before = null;
-                try { word!.Quit(SaveChanges: 0); } catch { }
-            }
+            if (word != null && ours) { try { word!.Quit(SaveChanges: 0); } catch { } }
             if (doc != null) { try { Marshal.FinalReleaseComObject((object)doc); } catch { } }
             if (word != null) { try { Marshal.FinalReleaseComObject((object)word); } catch { } }
             if (ours) copy.Close(TimeSpan.FromSeconds(20));
         }
     }
 
-    public void Abandon(bool programClosing)
-    {
-        _copy?.Close(TimeSpan.Zero);
-        // A Word that is stopped, not closed, does not keep the settings changed in it. That is how Word behaves,
-        // not something it promises, so a fresh hidden copy is started to look, and to put back any that differ.
-        // Not when the program itself is closing: Windows allows only a few seconds, and nothing more should be started.
-        if (_before is not Settings before || programClosing || Environment.HasShutdownStarted) return;
-        var check = new OwnWord();
-        var thread = new Thread(() =>
-        {
-            dynamic? word = null;
-            bool ours = false;
-            try
-            {
-                Type? type = Type.GetTypeFromProgID("Word.Application");
-                if (type == null) return;
-                var running = OwnWord.Running();
-                object? made = Activator.CreateInstance(type);
-                check.Find(running);
-                if (made == null) return;
-                word = made;
-                dynamic fresh = made;
-                if ((bool)fresh.Visible || (int)fresh.Documents.Count > 0) return;
-                ours = true;
-                fresh.DisplayAlerts = 0;
-                if (PutBack(fresh, before)) _before = null;
-            }
-            catch { /* reported below: the settings could not be confirmed */ }
-            finally
-            {
-                if (word != null && ours) { try { word!.Quit(SaveChanges: 0); } catch { } }
-                if (word != null) { try { Marshal.FinalReleaseComObject((object)word); } catch { } }
-                if (ours) check.Close(TimeSpan.FromSeconds(20));
-            }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.IsBackground = true;
-        thread.Start();
-        if (!thread.Join(TimeSpan.FromSeconds(60))) check.Close(TimeSpan.Zero);
-        if (_before != null)
-            throw new ToolException("Word did not finish and was closed, and its settings could not be checked afterwards. In Word, look at File, Options, Advanced, General: "
-                + $"'Update automatic links at open' should be {(before.LinksAtOpen ? "ticked" : "unticked")}");
-    }
-
-    /// <summary>Sets each of the three settings back to what it was, where it differs. True if all three are then as they were.</summary>
-    static bool PutBack(dynamic word, Settings before)
-    {
-        try
-        {
-            if ((bool)word.Options.UpdateLinksAtOpen != before.LinksAtOpen) word.Options.UpdateLinksAtOpen = before.LinksAtOpen;
-            if ((bool)word.Options.UpdateFieldsAtPrint != before.FieldsAtPrint) word.Options.UpdateFieldsAtPrint = before.FieldsAtPrint;
-            if ((bool)word.Options.UpdateLinksAtPrint != before.LinksAtPrint) word.Options.UpdateLinksAtPrint = before.LinksAtPrint;
-            return true;
-        }
-        catch { return false; }
-    }
+    public void Abandon() => _copy?.Close(TimeSpan.Zero);
 
     /// <summary>
     /// Keeps track of the one copy of Word that a conversion started, so that it can be made sure of closing.
