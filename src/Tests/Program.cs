@@ -544,6 +544,9 @@ string FieldRuns(params string[] pieces) =>
     var localField = Check("localfield.docx", FieldRuns(" INCLUDEPICTURE &quot;C:\\\\Pictures\\\\seal.png&quot; "));
     Ok(localPicture.Refusals.Count == 0 && localPicture.Notes.Single().StartsWith("CHECK THIS FILE") && localField.Refusals.Count == 0 && localField.Notes.Single().StartsWith("CHECK THIS FILE"),
        "a linked picture on the computer itself is allowed but marked 'CHECK THIS FILE', since the PDF then depends on what is at that place");
+    var linkField = Check("linkfield.docx", FieldRuns(" LINK Excel.Sheet.12 &quot;C:\\\\Books\\\\ledger.xlsx&quot; &quot;Sheet1!R1C1&quot; \\a \\t "));
+    Ok(linkField.Refusals.Count == 0 && linkField.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) >= 1 && linkField.Notes.Any(n => n.Contains("ledger.xlsx")) && !linkField.Notes.Any(n => n.Contains("(Excel.Sheet.12)")),
+       "a field linking to a spreadsheet on the computer is marked to be checked, naming the file and not the kind of object");
     Func<char, bool> mapped = letter => char.ToUpperInvariant(letter) == 'S';
     var onMapped = WordCheck.Inspect(MakeDocx(D("mapped.docx"), parts: ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "file:///S:\\Templates\\Letter.dotx"))), mapped);
     Ok(onMapped.Refusals.Count == 1 && onMapped.Refusals[0].Contains("network share") && WordCheck.IsRemote("s:\\Templates\\Letter.dotx", mapped) && WordCheck.IsRemote("file://localhost/S:/a.dotx", mapped)

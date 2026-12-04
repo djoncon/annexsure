@@ -204,7 +204,8 @@ public static class WordCheck
             return;
         }
         // A switch is a backslash and a letter (\d). A path has its backslashes doubled (C:\\folder, \\\\server\\share).
-        var sources = words.Skip(1).Where(w => !(w.Length >= 2 && w[0] == '\\' && w[1] != '\\')).Select(w => w.Replace("\\\\", "\\")).ToList();
+        // A LINK field gives the kind of object first (Excel.Sheet.12, say), and only then the file.
+        var sources = words.Skip(name.Equals("LINK", StringComparison.OrdinalIgnoreCase) ? 2 : 1).Where(w => !(w.Length >= 2 && w[0] == '\\' && w[1] != '\\')).Select(w => w.Replace("\\\\", "\\")).ToList();
         foreach (var source in sources)
         {
             if (IsRemote(source, isNetworkDrive))
