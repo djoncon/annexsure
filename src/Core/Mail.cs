@@ -13,6 +13,12 @@ public sealed record MailAttachment(string Name, byte[] Data, string ContentType
 /// <summary>One email, read from a file, in a form that does not depend on what kind of file it was.</summary>
 public sealed class Mail
 {
+    /// <summary>
+    /// Put into the body where a further text part of the email begins, so that text a mail server or mailing list
+    /// added after the message is not read as part of what the sender wrote.
+    /// </summary>
+    public const string FurtherPartMarker = "[A separate text part of the email begins here. It may not have been written by the sender.]";
+
     public string Subject = "", From = "", To = "", Cc = "", Bcc = "";
     /// <summary>When it was sent, with the time-zone offset the email itself records. Null if there is no date, or it could not be read.</summary>
     public DateTimeOffset? Sent;

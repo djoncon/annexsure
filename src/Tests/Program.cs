@@ -785,6 +785,7 @@ Console.WriteLine("--- reading emails (.eml) ---");
     Ok(unknownSet.TextBody == "plain words" && unknownSet.Notes.Single().Contains("'x-invented-set'") && unknownSet.Notes.Single().StartsWith("CHECK THIS FILE"), "a character set nobody knows is read as best it can be, and the email is marked to be checked");
 
     // Bodies made of parts.
+    var htmlAndText = Read("From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\nContent-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: multipart/alternative; boundary=a\n\n--a\nContent-Type: text/plain\n\nPlain version.\n--a\nContent-Type: text/html\n\n<p>HTML version.</p>\n--a--\n--m\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=Quote.pdf\n\n%PDF\n--m--");
     byte[] png = { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4, 5 }, pdf = System.Text.Encoding.ASCII.GetBytes("%PDF-1.4 invented");
     var parts = Read($"""
         From: Alex Sample <alex.sample@example.org>
@@ -848,9 +849,15 @@ Console.WriteLine("--- reading emails (.eml) ---");
         --=_outer--
         Anything after the last part is not shown either.
         """.Replace("        ", ""));
-    Ok(parts.TextBody == "The quote is attached.\n\nSent from the list. Footer added by the server." && parts.HtmlBody.StartsWith("<html><body><p>The <b>quote</b> is attached.</p><img src=\"cid:logo@example.org\">")
+    Ok(parts.TextBody.StartsWith("The quote is attached.\n\n") && parts.TextBody.EndsWith("\n\nSent from the list. Footer added by the server.") && parts.HtmlBody.StartsWith("<html><body><p>The <b>quote</b> is attached.</p><img src=\"cid:logo@example.org\">")
        && parts.HtmlBody.EndsWith("<pre>Sent from the list. Footer added by the server.</pre>"),
        "the plain and HTML versions of a body are both read from nested parts, and text added after them (a list's footer) is kept in both");
+    Ok(parts.TextBody == $"The quote is attached.\n\n{Mail.FurtherPartMarker}\n\nSent from the list. Footer added by the server."
+       && parts.HtmlBody.Contains($"</html><hr><p><i>{Mail.FurtherPartMarker}</i></p><pre>Sent from the list.") && parts.Notes.Single().Contains("more than one text part"),
+       "where that added text begins is marked in both versions, so it is not read as the sender's own words, and the log is told");
+    Ok(!plain.TextBody.Contains(Mail.FurtherPartMarker) && !htmlAndText.TextBody.Contains(Mail.FurtherPartMarker) && !htmlAndText.HtmlBody.Contains(Mail.FurtherPartMarker) && htmlAndText.Notes.Count == 0
+       && htmlAndText.TextBody == "Plain version." && htmlAndText.HtmlBody == "<p>HTML version.</p>" && htmlAndText.Attachments.Single().Name == "Quote.pdf",
+       "an ordinary email, with two versions of one body and an attachment, has no such mark: the two versions are one text, not two");
     Ok(parts.HtmlBody.Contains("https://example.org/track.gif"), "the HTML is handed on exactly as written, remote picture and all: making it safe is the next step's job, and nothing is fetched here");
     Ok(parts.Attachments.Select(a => a.Name).SequenceEqual(new[] { "inline-logo@example.org", "Devis r\u00E9vis\u00E9.pdf", "A very long name for the notes that the sender's mail program split in two.txt", "attached message.eml", "unnamed attachment" }),
        "every attachment is listed, with a name in another alphabet or split over several pieces put back together");

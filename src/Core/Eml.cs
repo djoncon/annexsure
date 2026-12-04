@@ -136,10 +136,14 @@ public static class EmlReader
             if (type == "multipart/alternative")
                 return new Piece(pieces.Select(p => p.Text).FirstOrDefault(t => t != null), pieces.Select(p => p.Html).FirstOrDefault(h => h != null));
             // Any other kind: the parts follow one another. Where some of the body is HTML, a part that is only plain text is carried into the HTML too, so neither version loses it.
+            // Each part after the first is marked where it begins, so that it is not read as a continuation of the one before.
             var texts = pieces.Where(p => p.Text != null).Select(p => p.Text!).ToList();
-            bool anyHtml = pieces.Any(p => p.Html != null);
-            return new Piece(texts.Count > 0 ? string.Join("\n\n", texts) : null,
-                anyHtml ? string.Concat(pieces.Select(p => p.Html ?? (p.Text != null ? "<pre>" + Escape(p.Text) + "</pre>" : ""))) : null);
+            var shown = pieces.Where(p => p.Text != null || p.Html != null).ToList();
+            bool anyHtml = shown.Any(p => p.Html != null);
+            if (shown.Count > 1)
+                mail.Notes.Add("The email holds more than one text part (a mail server or mailing list often adds one after the message). Each further part is shown after a line marking where it begins.");
+            return new Piece(texts.Count > 0 ? string.Join($"\n\n{Mail.FurtherPartMarker}\n\n", texts) : null,
+                anyHtml ? string.Join($"<hr><p><i>{Mail.FurtherPartMarker}</i></p>", shown.Select(p => p.Html ?? "<pre>" + Escape(p.Text!) + "</pre>")) : null);
         }
 
         byte[] content = Transfer(e, encoding);
