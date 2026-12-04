@@ -709,6 +709,213 @@ Console.WriteLine("--- converting Word documents to PDF ---");
        "the build log points out each PDF whose name says it was converted, so that it is checked against its original");
 }
 
+// ------------------------------------------------------------------ reading emails (.eml)
+Console.WriteLine("--- reading emails (.eml) ---");
+{
+    // Every message here is invented. A message is written as text, one character to a byte, with the line endings mail uses.
+    byte[] Eml(string text) => System.Text.Encoding.Latin1.GetBytes(text.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+    string B64(string text, string charset = "utf-8") => Convert.ToBase64String(Charsets.Find(charset)!.GetBytes(text));
+    string Raw(string text, string charset) => System.Text.Encoding.Latin1.GetString(Charsets.Find(charset)!.GetBytes(text));
+    Mail Read(string text) => EmlReader.Parse(Eml(text));
+    string Refused(byte[] data) { try { EmlReader.Parse(data); return ""; } catch (ToolException e) { return e.Message; } }
+
+    var plain = Read("""
+        Received: from mail.example.org by mx.example.net; Fri, 4 Dec 2026 09:15:02 +1100
+        From: Alex Sample <alex.sample@example.org>
+        To: Example Property Agents <office@example.net>,
+         Maria Example <maria@example.net>
+        Cc: records@example.org
+        Subject: Repair to the front door
+         at 1 Example Street
+        Date: Fri, 4 Dec 2026 09:15:00 +1100
+        Message-ID: <invented-1@example.org>
+
+        Dear agent,
+
+        The front door still does not lock.
+
+        Alex
+        """.Replace("        ", ""));
+    Ok(plain.From == "Alex Sample <alex.sample@example.org>" && plain.To == "Example Property Agents <office@example.net>, Maria Example <maria@example.net>" && plain.Cc == "records@example.org" && plain.Bcc == ""
+       && plain.Subject == "Repair to the front door at 1 Example Street",
+       "the sender, the people it went to and the subject are read, including a header carried over two lines");
+    Ok(plain.Sent == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11)) && plain.Sent!.Value.Offset == TimeSpan.FromHours(11) && plain.SentHasZone
+       && plain.SentRaw == "Fri, 4 Dec 2026 09:15:00 +1100" && plain.Notes.Count == 0,
+       "the sent time keeps the time-zone offset the email records (+11:00), and the date as written is kept beside it");
+    Ok(plain.TextBody == "Dear agent,\n\nThe front door still does not lock.\n\nAlex" && plain.HtmlBody == "" && plain.Attachments.Count == 0, "a plain-text body is read as it stands");
+
+    // Headers written in other alphabets.
+    string japanese = "\u8CC3\u8CB8\u5951\u7D04\u306B\u3064\u3044\u3066";
+    byte[] jp = System.Text.Encoding.UTF8.GetBytes(japanese);
+    var coded = Read($"""
+        From: =?iso-8859-1?Q?Ren=E9e_D=FCrer?= <renee@example.org>
+        To: "=?UTF-8?B?{B64("Zo\u00EB Example")}?=" <zoe@example.net>, plain@example.net
+        Subject: =?UTF-8?B?{Convert.ToBase64String(jp[..10])}?=
+         =?UTF-8?B?{Convert.ToBase64String(jp[10..])}?= re: =?windows-1252?Q?the_=80500_bond?= =?US-ASCII*EN?Q?_and_keys?=
+        Date: 4 Dec 26 09:15 GMT
+
+        x
+        """.Replace("        ", ""));
+    Ok(coded.From == "Ren\u00E9e D\u00FCrer <renee@example.org>" && coded.To == "\"Zo\u00EB Example\" <zoe@example.net>, plain@example.net",
+       "names written in an encoded form (=?charset?Q?...?= and =?charset?B?...?=) are decoded");
+    Ok(coded.Subject == japanese + " re: the \u20AC500 bond and keys",
+       "an encoded subject is decoded even when a letter is split between two encoded words, and the space between such words is dropped");
+    Ok(EmlReader.Words("=?utf-8?Q?broken") == "=?utf-8?Q?broken" && EmlReader.Words("=?x-no-such-set?Q?Caf=C3=A9?=") == "Caf\u00E9" && EmlReader.Words("a =?utf-8?B?!!!?= b") == "a  b",
+       "an encoded word that is cut short, names a character set nobody knows, or holds rubbish does not stop the reading");
+
+    // Bodies in different encodings and character sets.
+    string Body(string headers, string body) => Read($"From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\n{headers}\n\n{body}").TextBody;
+    Ok(Body("Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: quoted-printable", "Caf=E9 on the cor=\nner costs =A35 =  \nand 1=1, 50=% off\n\nNext paragraph=") == "Caf\u00E9 on the corner costs \u00A35 and 1=1, 50=% off\n\nNext paragraph",
+       "a quoted-printable body is decoded, lines joined by '=' are put back together, and a stray '=' is left as written");
+    Ok(Body("Content-Type: text/plain; charset=\"UTF-8\"\nContent-Transfer-Encoding: BASE64", B64("Na\u00EFve \u2018quotes\u2019 \u2013 and \u4F60\u597D")[..20] + "\n" + B64("Na\u00EFve \u2018quotes\u2019 \u2013 and \u4F60\u597D")[20..]) == "Na\u00EFve \u2018quotes\u2019 \u2013 and \u4F60\u597D",
+       "a base64 body in UTF-8 is decoded across its line breaks");
+    Ok(Body("Content-Type: text/plain; charset=windows-1252\nContent-Transfer-Encoding: 8bit", Raw("It\u2019s \u20AC20 \u2013 paid", "windows-1252")) == "It\u2019s \u20AC20 \u2013 paid"
+       && Body("Content-Type: text/plain; charset=iso-8859-1", Raw("It\u2019s paid", "windows-1252")) == "It\u2019s paid",
+       "Windows punctuation is read correctly, including in mail that calls itself Latin-1");
+    Ok(Body("Content-Type: text/plain; charset=Shift_JIS\nContent-Transfer-Encoding: base64", B64(japanese, "shift_jis")) == japanese
+       && Body("Content-Type: text/plain; charset=gb2312\nContent-Transfer-Encoding: base64", B64("\u4F60\u597D", "gb2312")) == "\u4F60\u597D"
+       && Body("Content-Type: text/plain; charset=koi8-r\nContent-Transfer-Encoding: base64", B64("\u041F\u0440\u0438\u0432\u0435\u0442", "koi8-r")) == "\u041F\u0440\u0438\u0432\u0435\u0442",
+       "bodies in Japanese, Chinese and Russian character sets are read");
+    Ok(Body("Content-Type: text/plain", Raw("na\u00EFve", "utf-8")) == "na\u00EFve" && Body("Content-Type: text/plain; charset=us-ascii", Raw("na\u00EFve", "windows-1252")) == "na\u00EFve",
+       "a body that does not say what character set it is in is read as UTF-8 if it is, and as Western European if not");
+    var unknownSet = Read("From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\nContent-Type: text/plain; charset=x-invented-set\n\nplain words");
+    Ok(unknownSet.TextBody == "plain words" && unknownSet.Notes.Single().Contains("'x-invented-set'") && unknownSet.Notes.Single().StartsWith("CHECK THIS FILE"), "a character set nobody knows is read as best it can be, and the email is marked to be checked");
+
+    // Bodies made of parts.
+    byte[] png = { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4, 5 }, pdf = System.Text.Encoding.ASCII.GetBytes("%PDF-1.4 invented");
+    var parts = Read($"""
+        From: Alex Sample <alex.sample@example.org>
+        Date: Fri, 4 Dec 2026 09:15:00 +1100
+        Subject: Photos and the quote
+        MIME-Version: 1.0
+        Content-Type: multipart/mixed; boundary="=_outer"
+
+        This line is for mail programs that cannot read parts, and is not shown.
+        --=_outer
+        Content-Type: multipart/alternative; boundary=inner
+
+        --inner
+        Content-Type: text/plain; charset=utf-8
+
+        The quote is attached.
+        --inner
+        Content-Type: multipart/related; boundary="rel"
+
+        --rel
+        Content-Type: text/html; charset=utf-8
+        Content-Transfer-Encoding: quoted-printable
+
+        <html><body><p>The <b>quote</b> is attached.</p><img src=3D"cid:logo@example.org"><img src=3D"https://example.org/track.gif"></body></html>
+        --rel
+        Content-Type: image/png
+        Content-Transfer-Encoding: base64
+        Content-ID: <logo@example.org>
+
+        {Convert.ToBase64String(png)}
+        --rel--
+        --inner--
+        --=_outer
+        Content-Type: application/pdf; name="ignored.pdf"
+        Content-Disposition: attachment; filename*=UTF-8''Devis%20r%C3%A9vis%C3%A9.pdf
+        Content-Transfer-Encoding: base64
+
+        {Convert.ToBase64String(pdf)}
+        --=_outer
+        Content-Type: text/plain; charset=utf-8
+        Content-Disposition: attachment;
+         filename*0="A very long name for the notes that the sender's mail program ";
+         filename*1="split in two.txt"
+
+        Notes kept as a file.
+        --=_outer
+        Content-Type: message/rfc822
+
+        From: someone@example.net
+        Subject: An earlier message
+
+        Earlier words.
+        --=_outer
+        Content-Type: text/calendar; charset=utf-8
+
+        BEGIN:VCALENDAR
+        --=_outer
+        Content-Type: text/plain; charset=utf-8
+
+        Sent from the list. Footer added by the server.
+        --=_outer--
+        Anything after the last part is not shown either.
+        """.Replace("        ", ""));
+    Ok(parts.TextBody == "The quote is attached.\n\nSent from the list. Footer added by the server." && parts.HtmlBody.StartsWith("<html><body><p>The <b>quote</b> is attached.</p><img src=\"cid:logo@example.org\">")
+       && parts.HtmlBody.EndsWith("<pre>Sent from the list. Footer added by the server.</pre>"),
+       "the plain and HTML versions of a body are both read from nested parts, and text added after them (a list's footer) is kept in both");
+    Ok(parts.HtmlBody.Contains("https://example.org/track.gif"), "the HTML is handed on exactly as written, remote picture and all: making it safe is the next step's job, and nothing is fetched here");
+    Ok(parts.Attachments.Select(a => a.Name).SequenceEqual(new[] { "inline-logo@example.org", "Devis r\u00E9vis\u00E9.pdf", "A very long name for the notes that the sender's mail program split in two.txt", "attached message.eml", "unnamed attachment" }),
+       "every attachment is listed, with a name in another alphabet or split over several pieces put back together");
+    Ok(parts.Attachments[0].Data.SequenceEqual(png) && parts.Attachments[0].Inline && parts.Attachments[0].ContentId == "logo@example.org" && parts.Attachments[0].ContentType == "image/png"
+       && parts.Attachments[1].Data.SequenceEqual(pdf) && !parts.Attachments[1].Inline && System.Text.Encoding.ASCII.GetString(parts.Attachments[2].Data) == "Notes kept as a file.",
+       "an attachment's bytes come out exactly, and a picture that belongs in the body is marked as such, with the name the body uses for it");
+    Ok(System.Text.Encoding.ASCII.GetString(parts.Attachments[3].Data).Contains("Subject: An earlier message") && parts.Attachments[4].ContentType == "text/calendar" && !parts.TextBody.Contains("Earlier words") && !parts.TextBody.Contains("VCALENDAR"),
+       "an email attached inside the email, and a calendar entry, are kept as attachments and not mixed into the body");
+    var htmlOnly = Read("From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + B64("<html><head><meta charset=\"windows-1252\"></head><body>\u20AC5</body></html>", "windows-1252"));
+    Ok(htmlOnly.TextBody == "" && htmlOnly.HtmlBody.Contains("<body>\u20AC5</body>"), "an email with only an HTML body is read, taking its character set from the HTML itself when the email does not say");
+
+    // Dates.
+    (DateTimeOffset? When, bool Zone) D(string raw) => EmlReader.ParseDate(raw);
+    Ok(D("Fri, 4 Dec 2026 09:15:00 +1100") == (new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11)), true) && D("4 Dec 2026 09:15 -0330").When!.Value.Offset == new TimeSpan(-3, -30, 0)
+       && D("Thu,  3 Dec 2026 22:15:00 +0000 (UTC)") == (new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero), true) && D("Fri, 04 Dec 26 09:15:00 EST").When!.Value.Offset == TimeSpan.FromHours(-5)
+       && D("Friday, 4 December 2026 09:15:00 GMT") == (new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.Zero), true),
+       "dates are read in the forms mail uses: with or without the day, seconds or a remark, with a numbered or a named zone, and a two-digit year");
+    Ok(D("Fri, 4 Dec 2026 09:15:00 -0000") == (new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.Zero), false) && D("Fri, 4 Dec 2026 09:15:00") .Zone == false && D("Fri, 4 Dec 2026 09:15:00 AEDT").Zone == false
+       && D("yesterday afternoon").When == null && D("Fri, 31 Feb 2026 09:15:00 +1100").When == null && D("Fri, 4 Dec 2026 29:15:00 +1100").When == null && D("").When == null,
+       "a date with no zone, or a zone this program cannot be sure of, is kept as written and not given one; a date that is not a date is not guessed at");
+    var noZone = Read("From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00\n\nx");
+    var badDate = Read("From: a@example.org\nDate: some time last week\n\nx");
+    var noDate = Read("From: a@example.org\nSubject: Undated\n\nx");
+    Ok(noZone.Sent != null && !noZone.SentHasZone && noZone.Notes.Single() == "The Date header has no time zone; it is shown as written."
+       && badDate.Sent == null && badDate.SentRaw == "some time last week" && badDate.Notes.Single() == "The Date header could not be read; it is shown as written."
+       && noDate.Sent == null && noDate.SentRaw == "" && noDate.Notes.Single() == "The email has no Date header.",
+       "an email whose date has no zone, cannot be read, or is missing says so in a note for the log");
+
+    // Mail that is not quite as it should be.
+    var unclosed = Read("From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\nContent-Type: multipart/mixed; boundary=xyz\n\n--xyz\nContent-Type: text/plain\n\nFirst part.\n--xyz\nContent-Type: application/octet-stream\nContent-Disposition: attachment; filename=data.bin\nContent-Transfer-Encoding: base64\n\nAAEC!!\nAw");
+    Ok(unclosed.TextBody == "First part." && unclosed.Attachments.Single().Name == "data.bin" && unclosed.Attachments.Single().Data.SequenceEqual(new byte[] { 0, 1, 2, 3 }) && unclosed.Notes.Count == 0,
+       "an email cut off before its closing line still gives up its last part, and base64 with stray characters and no padding is still decoded");
+    var lost = Read("From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\nContent-Type: multipart/alternative; boundary=\"never-used\"\n\nThe words are here all the same.");
+    var none = Read("From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\nContent-Type: multipart/mixed\n\nNo dividing line was named.");
+    Ok(lost.TextBody == "The words are here all the same." && lost.Notes.Single().StartsWith("CHECK THIS FILE: the email says it is made of several parts") && none.TextBody == "No dividing line was named." && none.Notes.Count == 1,
+       "an email that says it has parts but has none shows what it holds as plain text, and is marked to be checked");
+    var bare = EmlReader.Parse(System.Text.Encoding.Latin1.GetBytes("From: a@example.org\nSubject: Unix line endings\nDate: Fri, 4 Dec 2026 09:15:00 +1100\n\nline one\nline two\n"));
+    var headersOnly = Read("From: a@example.org\nSubject: Nothing more\nDate: Fri, 4 Dec 2026 09:15:00 +1100");
+    var mailbox = Read("From alex@example.org Fri Dec  4 09:15:00 2026\nFrom: a@example.org\nSubject: Out of a mailbox file\nDate: Fri, 4 Dec 2026 09:15:00 +1100\n\nbody");
+    var noGap = Read("From: a@example.org\nSubject: No blank line\nDate: Fri, 4 Dec 2026 09:15:00 +1100\nthis is already the body\nsecond line");
+    Ok(bare.Subject == "Unix line endings" && bare.TextBody == "line one\nline two\n" && headersOnly.Subject == "Nothing more" && headersOnly.TextBody == ""
+       && mailbox.Subject == "Out of a mailbox file" && mailbox.From == "a@example.org" && mailbox.TextBody == "body" && noGap.Subject == "No blank line" && noGap.TextBody == "this is already the body\nsecond line",
+       "Unix line endings, an email with no body, one saved out of a mailbox file, and one with no blank line before its body are all read");
+    string nested = "From: a@example.org\nDate: Fri, 4 Dec 2026 09:15:00 +1100\n";
+    for (int i = 0; i < 40; i++) nested += $"Content-Type: multipart/mixed; boundary=b{i}\n\n--b{i}\n";
+    nested += "Content-Type: text/plain\n\ndeep words\n";
+    var deep = Read(nested);
+    Ok(deep.TextBody.Contains("deep words") && deep.Notes.Single().Contains("nested too deeply"), "parts nested absurdly deep do not exhaust the program: the innermost are shown as plain text and the email is marked to be checked");
+    var twice = Read("From: first@example.org\nFrom: second@example.org\nTo: one@example.org\nTo: two@example.org\nSubject: First\nSubject: Second\nX-Odd\nDate: Fri, 4 Dec 2026 09:15:00 +1100\n\nx");
+    Ok(twice.From == "first@example.org" && twice.Subject == "First" && twice.To == "one@example.org, two@example.org" && twice.TextBody.StartsWith("X-Odd"),
+       "a repeated header takes the first (or, for people it went to, all of them), and a line that is not a header ends the headers");
+    Ok(Refused(Array.Empty<byte>()).Contains("empty") && Refused(Eml("\n\n  \n")).Contains("empty") && Refused(new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0, 1, 2, 3, 10, 0, 0 }).Contains("does not look like an email")
+       && Refused(Eml("Just some words\nthat someone saved with the wrong name.")).Contains("does not look like an email"),
+       "an empty file, and a file that is not an email at all, are refused with a plain message");
+    var details = EmlReader.Details("Attachment; filename=\"a;b \\\"c\\\".txt\"; size=12; x*=iso-8859-1'en'caf%E9; odd; empty=");
+    Ok(details.Value == "Attachment" && details.Details["filename"] == "a;b \"c\".txt" && details.Details["size"] == "12" && details.Details["x"] == "caf\u00E9" && details.Details["empty"] == "" && !details.Details.ContainsKey("odd"),
+       "the details on a header are read: quoted, with a semicolon or a quote mark inside, and in another character set");
+
+    // From a file: the file is only read.
+    string emlDir = Path.Combine(root, "eml");
+    Directory.CreateDirectory(emlDir);
+    string emlPath = Path.Combine(emlDir, "Repair to the front door.eml");
+    File.WriteAllBytes(emlPath, Eml("From: Alex Sample <alex.sample@example.org>\nSubject: Repair\nDate: Fri, 4 Dec 2026 09:15:00 +1100\n\nThe front door still does not lock."));
+    string emlPrint = Builder.Sha256(emlPath);
+    var fromFile = EmlReader.Read(emlPath);
+    Ok(fromFile.Subject == "Repair" && fromFile.TextBody == "The front door still does not lock." && Builder.Sha256(emlPath) == emlPrint && Directory.GetFiles(emlDir).Length == 1,
+       "an email is read from its file, which is left exactly as it was");
+}
 try { Directory.Delete(root, true); } catch { }
 Console.WriteLine();
 Console.WriteLine(failed == 0 ? $"ALL {passed} TESTS PASSED" : $"{failed} TEST(S) FAILED, {passed} passed");

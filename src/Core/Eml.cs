@@ -1,0 +1,416 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace AnnexureTools;
+
+/// <summary>
+/// Reads an .eml file: an email as it travels, with its headers, its body in plain text and HTML, and its
+/// attachments. Written for this program, using nothing outside .NET. It only reads: nothing named in the email
+/// is fetched, and the file is never changed. Mail in the wild is often not quite as the standards describe it,
+/// so wherever something is missing or wrong the reader carries on with what is there and leaves a note.
+/// </summary>
+public static class EmlReader
+{
+    /// <summary>How deep parts may sit inside parts. Real mail goes four or five deep; this only stops a file built to exhaust the program.</summary>
+    const int MaxDepth = 30;
+
+    public static Mail Read(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var data = new byte[fs.Length];
+        fs.ReadExactly(data);
+        return Parse(data);
+    }
+
+    public static Mail Parse(byte[] data)
+    {
+        if (data.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')) throw new ToolException("this is not an email (the file is empty)");
+        var top = Entity.Parse(data, 0, data.Length, topLevel: true);
+        if (top.Headers.Count == 0) throw new ToolException("this does not look like an email file (it does not start with the lines an email starts with)");
+        var mail = new Mail
+        {
+            Subject = Words(top.Header("Subject") ?? ""),
+            From = Words(top.Header("From") ?? ""),
+            To = Words(string.Join(", ", top.All("To"))),
+            Cc = Words(string.Join(", ", top.All("Cc"))),
+            Bcc = Words(string.Join(", ", top.All("Bcc"))),
+            SentRaw = (top.Header("Date") ?? "").Trim(),
+        };
+        if (mail.SentRaw.Length == 0) mail.Notes.Add("The email has no Date header.");
+        else
+        {
+            var (when, hasZone) = ParseDate(mail.SentRaw);
+            mail.Sent = when;
+            mail.SentHasZone = when != null && hasZone;
+            if (when == null) mail.Notes.Add("The Date header could not be read; it is shown as written.");
+            else if (!hasZone) mail.Notes.Add("The Date header has no time zone; it is shown as written.");
+        }
+        var body = Walk(top, 0, mail);
+        mail.TextBody = body.Text ?? "";
+        mail.HtmlBody = body.Html ?? "";
+        mail.Notes = mail.Notes.Distinct().ToList();
+        return mail;
+    }
+
+    // ------------------------------------------------------------------ the parts of a message
+
+    /// <summary>A message, or one part of one: some header lines, then a body, which may itself be made of parts.</summary>
+    sealed class Entity
+    {
+        public readonly List<(string Name, string Value)> Headers = new();
+        public byte[] Data = Array.Empty<byte>();
+        public int BodyStart, BodyEnd;
+
+        public string? Header(string name) => Headers.Where(h => h.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(h => h.Value).FirstOrDefault();
+        public IEnumerable<string> All(string name) => Headers.Where(h => h.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(h => h.Value);
+
+        public static Entity Parse(byte[] data, int start, int end, bool topLevel = false)
+        {
+            var e = new Entity { Data = data, BodyStart = end, BodyEnd = end };
+            int pos = start;
+            string? name = null;
+            var value = new List<byte>();
+            void Close() { if (name != null) e.Headers.Add((name, Charsets.DecodeLoose(value.ToArray()).Trim())); name = null; value.Clear(); }
+            bool first = true;
+            while (pos < end)
+            {
+                int lineEnd = Array.IndexOf(data, (byte)'\n', pos, end - pos);
+                int next = lineEnd < 0 ? end : lineEnd + 1;
+                int stop = lineEnd < 0 ? end : lineEnd;
+                if (stop > pos && data[stop - 1] == '\r') stop--;
+                if (stop == pos) { e.BodyStart = next; break; }                              // the blank line that ends the headers
+                if ((data[pos] == ' ' || data[pos] == '\t') && name != null)                 // a long header carried on to the next line
+                {
+                    value.AddRange(new ArraySegment<byte>(data, pos, stop - pos));
+                }
+                else
+                {
+                    int colon = Array.IndexOf(data, (byte)':', pos, stop - pos);
+                    bool isHeader = colon > pos;
+                    for (int i = pos; isHeader && i < colon; i++) isHeader = data[i] > 32 && data[i] < 127;
+                    if (!isHeader)
+                    {
+                        // A mailbox file starts each message with a "From " line. Anything else that is not a header is where the body starts.
+                        if (topLevel && first && stop - pos > 5 && Encoding.ASCII.GetString(data, pos, 5) == "From ") { pos = next; first = false; continue; }
+                        e.BodyStart = pos;
+                        break;
+                    }
+                    Close();
+                    name = Encoding.ASCII.GetString(data, pos, colon - pos);
+                    value.AddRange(new ArraySegment<byte>(data, colon + 1, stop - colon - 1));
+                }
+                first = false;
+                pos = next;
+            }
+            Close();
+            return e;
+        }
+    }
+
+    /// <summary>What a part adds to the body: plain text, HTML, both (two versions of the same thing) or neither (an attachment).</summary>
+    sealed record Piece(string? Text, string? Html);
+
+    static Piece Walk(Entity e, int depth, Mail mail)
+    {
+        var (type, typeDetails) = Details(e.Header("Content-Type") ?? "text/plain");
+        type = type.ToLowerInvariant();
+        if (!type.Contains('/')) type = "text/plain";
+        var (placing, placingDetails) = Details(e.Header("Content-Disposition") ?? "");
+        placing = placing.ToLowerInvariant();
+        string? fileName = placingDetails.GetValueOrDefault("filename") ?? typeDetails.GetValueOrDefault("name");
+        string contentId = (e.Header("Content-ID") ?? "").Trim().Trim('<', '>', ' ');
+        string encoding = (e.Header("Content-Transfer-Encoding") ?? "").Trim().ToLowerInvariant();
+
+        if (type.StartsWith("multipart/"))
+        {
+            List<Entity>? parts = depth >= MaxDepth ? null : Split(e, typeDetails.GetValueOrDefault("boundary"));
+            if (parts == null)
+            {
+                mail.Notes.Add(depth >= MaxDepth
+                    ? "CHECK THIS FILE: the email has parts nested too deeply to read. The innermost are shown as plain text."
+                    : "CHECK THIS FILE: the email says it is made of several parts, but they could not be told apart. What it holds is shown as plain text.");
+                return new Piece(Newlines(Charsets.DecodeLoose(Transfer(e, encoding))), null);
+            }
+            var pieces = parts.Select(p => Walk(p, depth + 1, mail)).ToList();
+            if (type == "multipart/alternative")
+                return new Piece(pieces.Select(p => p.Text).FirstOrDefault(t => t != null), pieces.Select(p => p.Html).FirstOrDefault(h => h != null));
+            // Any other kind: the parts follow one another. Where some of the body is HTML, a part that is only plain text is carried into the HTML too, so neither version loses it.
+            var texts = pieces.Where(p => p.Text != null).Select(p => p.Text!).ToList();
+            bool anyHtml = pieces.Any(p => p.Html != null);
+            return new Piece(texts.Count > 0 ? string.Join("\n\n", texts) : null,
+                anyHtml ? string.Concat(pieces.Select(p => p.Html ?? (p.Text != null ? "<pre>" + Escape(p.Text) + "</pre>" : ""))) : null);
+        }
+
+        byte[] content = Transfer(e, encoding);
+        bool isBody = type is "text/plain" or "text/html" && placing != "attachment" && fileName == null;
+        if (isBody)
+        {
+            string? charset = typeDetails.GetValueOrDefault("charset");
+            if (charset == null && type == "text/html")
+            {
+                // An HTML body often names its own character set near the top.
+                var declared = Regex.Match(Encoding.Latin1.GetString(content, 0, Math.Min(content.Length, 2000)), "charset\\s*=\\s*[\"']?([\\w-]+)", RegexOptions.IgnoreCase);
+                if (declared.Success) charset = declared.Groups[1].Value;
+            }
+            string text = Charsets.Decode(content, charset, out bool unknown);
+            if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ('{charset}'). It was read as Western European, so some letters may be wrong.");
+            return type == "text/plain" ? new Piece(Newlines(text), null) : new Piece(null, text);
+        }
+
+        // Everything else travels with the email as a file: nothing is left out without being listed.
+        string name = !string.IsNullOrWhiteSpace(fileName) ? fileName!.Trim()
+            : type == "message/rfc822" ? "attached message.eml"
+            : contentId.Length > 0 ? $"inline-{contentId}"
+            : "unnamed attachment";
+        bool inline = placing == "inline" || (placing.Length == 0 && contentId.Length > 0);
+        mail.Attachments.Add(new MailAttachment(name, content, type, contentId, inline));
+        return new Piece(null, null);
+    }
+
+    /// <summary>The parts of a multipart body, or null if the dividing line it names appears nowhere.</summary>
+    static List<Entity>? Split(Entity e, string? boundary)
+    {
+        if (string.IsNullOrEmpty(boundary)) return null;
+        byte[] mark = Encoding.Latin1.GetBytes("--" + boundary);
+        var data = e.Data;
+        var parts = new List<Entity>();
+        int partStart = -1, pos = e.BodyStart;
+        bool found = false;
+        while (pos < e.BodyEnd)
+        {
+            int lineEnd = Array.IndexOf(data, (byte)'\n', pos, e.BodyEnd - pos);
+            int next = lineEnd < 0 ? e.BodyEnd : lineEnd + 1;
+            int stop = lineEnd < 0 ? e.BodyEnd : lineEnd;
+            if (stop - pos >= mark.Length && data.AsSpan(pos, mark.Length).SequenceEqual(mark))
+            {
+                var rest = Encoding.Latin1.GetString(data, pos + mark.Length, stop - pos - mark.Length).TrimEnd();
+                if (rest is "" or "--")
+                {
+                    found = true;
+                    if (partStart >= 0) parts.Add(Entity.Parse(data, partStart, EndBefore(data, partStart, pos)));
+                    partStart = rest == "--" ? -1 : next;
+                    if (rest == "--") break;
+                }
+            }
+            pos = next;
+        }
+        // The closing line is sometimes missing: what follows the last dividing line is still a part.
+        if (partStart >= 0 && partStart <= e.BodyEnd) parts.Add(Entity.Parse(data, partStart, e.BodyEnd));
+        return found ? parts : null;
+    }
+
+    /// <summary>The line break just before a dividing line belongs to the dividing line, not to the part above it.</summary>
+    static int EndBefore(byte[] data, int start, int pos)
+    {
+        if (pos > start && data[pos - 1] == '\n') pos--;
+        if (pos > start && data[pos - 1] == '\r') pos--;
+        return pos;
+    }
+
+    // ------------------------------------------------------------------ undoing the encodings
+
+    static byte[] Transfer(Entity e, string encoding)
+    {
+        var raw = new ArraySegment<byte>(e.Data, e.BodyStart, Math.Max(0, e.BodyEnd - e.BodyStart));
+        return encoding switch
+        {
+            "base64" => Base64(raw),
+            "quoted-printable" => QuotedPrintable(raw, underscoreIsSpace: false),
+            _ => raw.ToArray(),
+        };
+    }
+
+    /// <summary>Base64 as mail carries it: broken into lines, and sometimes with stray characters or its padding missing. Whatever can be read is read.</summary>
+    static byte[] Base64(IEnumerable<byte> raw)
+    {
+        var sb = new StringBuilder();
+        foreach (byte b in raw)
+        {
+            char c = (char)b;
+            if (c == '=') break;
+            if (c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '+' or '/') sb.Append(c);
+        }
+        if (sb.Length % 4 == 1) sb.Length--;
+        while (sb.Length % 4 != 0) sb.Append('=');
+        return Convert.FromBase64String(sb.ToString());
+    }
+
+    static byte[] QuotedPrintable(IList<byte> raw, bool underscoreIsSpace)
+    {
+        var bytes = new List<byte>(raw.Count);
+        for (int i = 0; i < raw.Count; i++)
+        {
+            byte b = raw[i];
+            if (b == '_' && underscoreIsSpace) { bytes.Add((byte)' '); continue; }
+            if (b != '=') { bytes.Add(b); continue; }
+            if (i + 2 < raw.Count && Uri.IsHexDigit((char)raw[i + 1]) && Uri.IsHexDigit((char)raw[i + 2]))
+            {
+                bytes.Add((byte)((Uri.FromHex((char)raw[i + 1]) << 4) | Uri.FromHex((char)raw[i + 2])));
+                i += 2;
+                continue;
+            }
+            // "=" at the end of a line joins it to the next.
+            int j = i + 1;
+            while (j < raw.Count && (raw[j] == ' ' || raw[j] == '\t')) j++;
+            if (j < raw.Count && raw[j] == '\r') j++;
+            if (j < raw.Count && raw[j] == '\n') { i = j; continue; }
+            if (j >= raw.Count) { i = j; continue; }
+            bytes.Add(b);                                                                    // not an encoding at all: leave it as written
+        }
+        return bytes.ToArray();
+    }
+
+    /// <summary>Decodes words written as =?charset?B?...?= or =?charset?Q?...?=, which is how a header carries anything but plain ASCII.</summary>
+    public static string Words(string value)
+    {
+        value = Regex.Replace(value, @"\r?\n", "");
+        var word = new Regex(@"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=");
+        var result = new StringBuilder();
+        int at = 0;
+        var m = word.Match(value);
+        while (m.Success)
+        {
+            result.Append(value, at, m.Index - at);
+            // Words that follow one another in the same character set are joined before they are read, because a letter is sometimes split between two.
+            string charset = m.Groups[1].Value.Split('*')[0];
+            var bytes = new List<byte>();
+            Match last = m;
+            for (var run = m; run.Success; run = run.NextMatch())
+            {
+                bool adjoining = run == m || (string.IsNullOrWhiteSpace(value[(last.Index + last.Length)..run.Index]) && run.Groups[1].Value.Split('*')[0].Equals(charset, StringComparison.OrdinalIgnoreCase));
+                if (!adjoining) break;
+                byte[] text = Encoding.Latin1.GetBytes(run.Groups[3].Value);
+                bytes.AddRange(run.Groups[2].Value is "b" or "B" ? Base64(text) : QuotedPrintable(text, underscoreIsSpace: true));
+                last = run;
+            }
+            result.Append(Charsets.Decode(bytes.ToArray(), charset, out _));
+            at = last.Index + last.Length;
+            m = last.NextMatch();
+            // The space between two encoded words is not part of the text.
+            if (m.Success && string.IsNullOrWhiteSpace(value[at..m.Index])) at = m.Index;
+        }
+        result.Append(value, at, value.Length - at);
+        return result.ToString().Trim();
+    }
+
+    /// <summary>
+    /// Splits a header such as  text/plain; charset="utf-8"; name*=UTF-8''r%C3%A9sum%C3%A9.txt  into its value and its
+    /// named details. A detail may be quoted, written in another character set, or continued over several pieces.
+    /// </summary>
+    public static (string Value, Dictionary<string, string> Details) Details(string header)
+    {
+        var raw = new List<(string Name, string Value, bool Quoted)>();
+        int i = 0, n = header.Length;
+        while (i < n && header[i] != ';') i++;
+        string value = header[..i].Trim();
+        while (i < n)
+        {
+            i++;                                                                             // past the semicolon
+            int nameStart = i;
+            while (i < n && header[i] != '=' && header[i] != ';') i++;
+            string name = header[nameStart..i].Trim().ToLowerInvariant();
+            if (i >= n || header[i] == ';') continue;
+            i++;                                                                             // past the equals sign
+            while (i < n && char.IsWhiteSpace(header[i])) i++;
+            var text = new StringBuilder();
+            bool quoted = i < n && header[i] == '"';
+            if (quoted)
+            {
+                for (i++; i < n && header[i] != '"'; i++)
+                {
+                    if (header[i] == '\\' && i + 1 < n) i++;
+                    text.Append(header[i]);
+                }
+                while (i < n && header[i] != ';') i++;
+            }
+            else
+            {
+                while (i < n && header[i] != ';') text.Append(header[i++]);
+            }
+            if (name.Length > 0) raw.Add((name, quoted ? text.ToString() : text.ToString().Trim(), quoted));
+        }
+
+        var details = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in raw.GroupBy(r => r.Name.Split('*')[0]))
+        {
+            // Pieces numbered *0, *1 ... are put back in order. A name ending in * is in a named character set, with %XX for its bytes.
+            var pieces = group.Where(r => r.Name.Contains('*'))
+                .Select(r => (Parts: r.Name.Split('*'), r.Value))
+                .Select(r => (Index: r.Parts.Length > 1 && int.TryParse(r.Parts[1], out int k) ? k : 0, Extended: r.Parts[^1].Length == 0, r.Value))
+                .OrderBy(r => r.Index).ToList();
+            if (pieces.Count == 0)
+            {
+                details[group.Key] = Words(group.First().Value);
+                continue;
+            }
+            string? charset = null;
+            var bytes = new List<byte>();
+            for (int k = 0; k < pieces.Count; k++)
+            {
+                string piece = pieces[k].Value;
+                if (!pieces[k].Extended) { bytes.AddRange(Encoding.UTF8.GetBytes(piece)); continue; }
+                if (k == 0)
+                {
+                    var marks = piece.Split('\'');
+                    if (marks.Length >= 3) { charset = marks[0]; piece = string.Join("'", marks.Skip(2)); }
+                }
+                for (int c = 0; c < piece.Length; c++)
+                {
+                    if (piece[c] == '%' && c + 2 < piece.Length && Uri.IsHexDigit(piece[c + 1]) && Uri.IsHexDigit(piece[c + 2]))
+                    {
+                        bytes.Add((byte)((Uri.FromHex(piece[c + 1]) << 4) | Uri.FromHex(piece[c + 2])));
+                        c += 2;
+                    }
+                    else bytes.AddRange(Encoding.UTF8.GetBytes(piece[c].ToString()));
+                }
+            }
+            details[group.Key] = Charsets.Decode(bytes.ToArray(), charset ?? "utf-8", out _);
+        }
+        return (value, details);
+    }
+
+    // ------------------------------------------------------------------ the date
+
+    static readonly string[] Months = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" };
+    static readonly Dictionary<string, int> ZoneNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["UT"] = 0, ["UTC"] = 0, ["GMT"] = 0, ["Z"] = 0,
+        ["EST"] = -5, ["EDT"] = -4, ["CST"] = -6, ["CDT"] = -5, ["MST"] = -7, ["MDT"] = -6, ["PST"] = -8, ["PDT"] = -7,
+    };
+
+    /// <summary>
+    /// Reads a Date header, such as  Fri, 4 Dec 2026 09:15:00 +1100 . The time comes back with the offset the email
+    /// gives. HasZone is false if it gives none (or the '-0000' that means 'not known'): the time is then exactly as written.
+    /// </summary>
+    public static (DateTimeOffset? When, bool HasZone) ParseDate(string raw)
+    {
+        string s = raw;
+        for (string before = ""; before != s;) { before = s; s = Regex.Replace(s, @"\([^()]*\)", " "); }       // remarks in brackets
+        var m = Regex.Match(s, @"^\s*(?:[A-Za-z]{3,9}\.?\s*,?\s*)?(\d{1,2})[\s-]+([A-Za-z]{3,9})\.?[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([+-]\d{4}|[A-Za-z]+)?");
+        if (!m.Success || m.Groups[2].Value.Length < 3) return (null, false);
+        int month = Array.IndexOf(Months, m.Groups[2].Value[..3].ToLowerInvariant()) + 1;
+        if (month == 0) return (null, false);
+        int day = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), year = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+        if (m.Groups[3].Length == 2) year += year < 50 ? 2000 : 1900;
+        else if (m.Groups[3].Length == 3) year += 1900;
+        int hour = int.Parse(m.Groups[4].Value, CultureInfo.InvariantCulture), minute = int.Parse(m.Groups[5].Value, CultureInfo.InvariantCulture);
+        int second = m.Groups[6].Success ? Math.Min(59, int.Parse(m.Groups[6].Value, CultureInfo.InvariantCulture)) : 0;
+        string zone = m.Groups[7].Value;
+        bool hasZone = false;
+        var offset = TimeSpan.Zero;
+        if (zone.Length == 5 && zone != "-0000")
+        {
+            offset = new TimeSpan(int.Parse(zone[1..3], CultureInfo.InvariantCulture), int.Parse(zone[3..5], CultureInfo.InvariantCulture), 0);
+            if (zone[0] == '-') offset = -offset;
+            hasZone = true;
+        }
+        else if (ZoneNames.TryGetValue(zone, out int hours)) { offset = TimeSpan.FromHours(hours); hasZone = true; }
+        try { return (new DateTimeOffset(year, month, day, hour, minute, second, offset), hasZone); }
+        catch (ArgumentException) { return (null, false); }
+    }
+
+    static string Newlines(string s) => s.Replace("\r\n", "\n").Replace('\r', '\n');
+
+    static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+}
