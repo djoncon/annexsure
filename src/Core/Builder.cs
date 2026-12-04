@@ -16,6 +16,10 @@ public static class Builder
         var log = new List<string> { $"Annexsure {Version} - engine: {engine.Name}", $"Run: {started:d MMMM yyyy HH:mm}", $"List: {xlsxPath}", "" };
         var job = JobReader.Read(xlsxPath);
         var (errors, warnings, sources) = Planner.Check(job, engine);
+        // A PDF whose name says it was converted is worth a look against its original, so the log says which they are.
+        foreach (var file in job.Front.Select(f => f.File).Concat(job.Annexures.Select(a => a.File)).Distinct(StringComparer.OrdinalIgnoreCase))
+            if (Converter.MadeFrom(file) is string kind)
+                warnings.Add($"{Path.GetFileName(file.Trim().Trim('"'))} was converted from {kind} (its name says so). Check it against the original, which remains the record.");
         var s = job.Settings;
         BundlePlan? planned = null;
         var assembleLog = new List<string>();

@@ -657,6 +657,15 @@ Console.WriteLine("--- converting Word documents to PDF ---");
     code = Cli.Run(new[] { "convert", drag, "--word-markup-as-final" }, engine, sw, null, null, new FakeWord { Revisions = 1 });
     Ok(code == 1 && sw.ToString().Contains("CHECK THIS FILE: 1 tracked change(s)") && sw.ToString().Contains("Converted: 1.  Not converted: 1."), "'convert' takes a folder, and the option for tracked changes");
     Ok(Cli.Run(new[] { "convert", drag, "--no-such-option" }, engine, new StringWriter()) == 2 && Cli.Run(new[] { "convert" }, engine, new StringWriter()) == 2, "'convert' with nothing to convert, or an option it does not know, shows the instructions");
+
+    // A converted PDF that goes into a bundle is pointed out in the build log.
+    string used = MakeJob("converted", annexures: new[] { new object?[] { "A", "Letter", "Letter (from docx).pdf", "", "" }, new object?[] { "B", "Email", "Email to the agent (from eml) (2).pdf", "", "" }, new object?[] { "C", "Quote", "b.pdf", "", "" } });
+    foreach (var f in new[] { "Letter (from docx).pdf", "Email to the agent (from eml) (2).pdf" }) File.WriteAllText(Path.Combine(Path.GetDirectoryName(used)!, f), "pages: 595x842");
+    var built = Builder.Run(used, engine);
+    string builtLog = string.Join("\n", built.Log);
+    Ok(built.ExitCode == 0 && builtLog.Contains("Letter (from docx).pdf was converted from a Word document") && builtLog.Contains("Email to the agent (from eml) (2).pdf was converted from an email")
+       && !builtLog.Contains("b.pdf was converted") && File.ReadAllText(Path.Combine(built.OutputFolder!, "Build log.txt")).Contains("Check it against the original"),
+       "the build log points out each PDF whose name says it was converted, so that it is checked against its original");
 }
 
 try { Directory.Delete(root, true); } catch { }

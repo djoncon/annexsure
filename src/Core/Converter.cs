@@ -45,6 +45,22 @@ public static class Converter
 
     public static bool IsOlderWordType(string path) => OlderWordTypes.Contains(Path.GetExtension(path));
 
+    /// <summary>
+    /// What a PDF was converted from, going by its name ('Letter (from docx).pdf'): "a Word document" or "an email".
+    /// Null if the name does not say. PDFs made by the earlier converter are named the same way.
+    /// </summary>
+    public static string? MadeFrom(string file)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(Path.GetFileName(file.Trim().Trim('"')), @"\(from (\w+)\)( \(\d+\))?\.pdf$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+        return m.Groups[1].Value.ToLowerInvariant() switch
+        {
+            "docx" or "docm" or "doc" or "rtf" => "a Word document",
+            "eml" or "msg" => "an email",
+            _ => null,
+        };
+    }
+
     public static ConvertResult Run(IReadOnlyList<string> targets, IPdfEngine engine, IWordConverter? word, ConvertOptions? options = null, DateTime? now = null)
     {
         options ??= new ConvertOptions();
