@@ -623,14 +623,46 @@ Console.WriteLine("--- converting Word documents to PDF ---");
         + "<w:p><w:fldSimple w:instr=\" TIME \" w:fldLock=\"false\"><w:r><w:t>9:30 &amp; later</w:t></w:r></w:fldSimple></w:p>");
     string datedPrint = Builder.Sha256(datedDoc);
     var datedWord = new FakeWord();
-    res = Converter.Run(new[] { datedDoc }, engine, datedWord, now: when);
+    string workRoot = Path.Combine(root, "working copies");
+    res = Converter.Run(new[] { datedDoc }, engine, datedWord, new ConvertOptions(WorkRoot: workRoot), when);
     Ok(res.ExitCode == 0 && datedWord.Opened.SequenceEqual(new[] { "Dated letter.docx" }) && datedWord.LastBody.Contains("<w:fldChar w:fldCharType=\"begin\" w:fldLock=\"true\" />")
        && datedWord.LastBody.Contains("<w:fldSimple w:instr=\" TIME \" w:fldLock=\"true\">"),
        "Word is handed a working copy in which every field is locked, so a date shows what was last saved, not the day of conversion");
     Ok(datedWord.LastBody.Contains("<w:t xml:space=\"preserve\">Written  on </w:t>") && datedWord.LastBody.Contains("9:30 &amp; later") && datedWord.LastBody.Contains(" DATE \\@ \"d MMMM yyyy\" "),
        "the rest of the copy is the document exactly, spaces included");
-    Ok(Builder.Sha256(datedDoc) == datedPrint && Directory.GetFiles(dated).Length == 1 && Directory.GetFiles(res.OutputFolder!).Length == 2 && string.Join("\n", res.Log).Contains("every field was locked"),
-       "the source is untouched, the working copy is removed afterwards, and the log says how it was done");
+    Ok(Builder.Sha256(datedDoc) == datedPrint && Directory.GetFiles(dated).Length == 1 && Directory.GetFiles(res.OutputFolder!).Length == 2
+       && datedWord.LastPath.StartsWith(workRoot) && !Directory.Exists(workRoot),
+       "the source is untouched; the working copy is kept apart from the documents and is gone, folder and all, once Word has finished");
+    string datedLog = string.Join("\n", res.Log);
+    Ok(datedLog.Contains("made from a working copy of the document, not from the document itself") && datedLog.Contains("Every field in the copy was locked first, because Word otherwise fills in a date field with today's date")
+       && datedLog.Contains("was deleted afterwards") && !datedLog.Contains("CHECK"),
+       "the conversion log says the PDF was made from a copy with its fields locked, why, and that the copy was deleted");
+
+    // A computer without Word, and a Word that never finishes.
+    var noWord = new FakeWord { Installed = false };
+    res = Converter.Run(new[] { datedDoc }, engine, noWord, new ConvertOptions(WorkRoot: workRoot), when);
+    Ok(res.ExitCode == 1 && res.OutputFolder == null && noWord.Opened.Count == 0 && !Directory.Exists(workRoot) && Directory.GetDirectories(dated).Length == 1
+       && string.Join("\n", res.Log).Contains("NOT CONVERTED: Microsoft Word is not installed on this computer, so Word documents cannot be converted"),
+       "on a computer without Word the message says so plainly, and nothing is made, not even a working copy");
+    var stuck = new FakeWord { Hang = true };
+    res = Converter.Run(new[] { datedDoc }, engine, stuck, new ConvertOptions(WordTimeLimit: TimeSpan.FromMilliseconds(300), WorkRoot: workRoot), when);
+    Ok(res.ExitCode == 1 && stuck.Abandoned == 1 && string.Join("\n", res.Log).Contains("NOT CONVERTED: Word did not finish within 0.3 second(s), so it was closed"),
+       "a Word that does not finish within the time limit is closed, and the message says so");
+    Ok(res.OutputFolder == null && Directory.GetDirectories(dated).Length == 1 && !Directory.Exists(workRoot) && Builder.Sha256(datedDoc) == datedPrint,
+       "and it leaves nothing behind: no half-made PDF, no working copy, and the source as it was");
+
+    // A run that was stopped before it could tidy up: the next run removes what it left, but never touches a run still going.
+    string leftBehind = Path.Combine(workRoot, "stopped run"), stillGoing = Path.Combine(workRoot, "live run");
+    Directory.CreateDirectory(leftBehind); Directory.CreateDirectory(stillGoing);
+    File.WriteAllText(Path.Combine(leftBehind, "in use"), ""); File.WriteAllText(Path.Combine(leftBehind, "Client letter.docx"), "left behind");
+    File.WriteAllText(Path.Combine(stillGoing, "Other letter.docx"), "in use");
+    using (new FileStream(Path.Combine(stillGoing, "in use"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+    {
+        Converter.Run(new[] { datedDoc }, engine, new FakeWord(), new ConvertOptions(WorkRoot: workRoot), when);
+        Ok(!Directory.Exists(leftBehind) && File.Exists(Path.Combine(stillGoing, "Other letter.docx")), "a working copy left by a run that was stopped part-way is removed by the next run; one belonging to a run still going is left alone");
+    }
+    WorkFolder.Sweep(workRoot);
+    Ok(!Directory.Exists(workRoot), "once nothing is in use, the folder for working copies is gone altogether");
 
     string marked = Path.Combine(root, "convert marked");
     Directory.CreateDirectory(marked);

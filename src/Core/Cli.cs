@@ -28,6 +28,7 @@ public static class Cli
     {
         try
         {
+            WorkFolder.Sweep();     // removes a working copy left by a conversion that was stopped part-way
             if (args.Length == 0)
             {
                 // Started with nothing dragged on, where no defaults have been made yet: make them, so a new service has somewhere to begin.
