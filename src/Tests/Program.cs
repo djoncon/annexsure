@@ -1013,11 +1013,11 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     string Flat(CfbEntry e, string path = "") => e.IsStorage
         ? $"[{path}/{e.Name}]" + string.Concat(e.Children.OrderBy(c => c.Name, StringComparer.Ordinal).Select(c => Flat(c, path + "/" + e.Name)))
         : $"{path}/{e.Name}={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(e.Data))[..12]}:{e.Data.Length};";
-    byte[] container = CompoundFile.Write(tree);
+    byte[] container = CompoundFileWriter.Write(tree);
     Ok(Flat(CompoundFile.Read(container)) == Flat(tree) && container.Length % 512 == 0 && CompoundFile.LooksLikeOne(container) && !CompoundFile.LooksLikeOne(new byte[] { 1, 2, 3 }),
        "a file of the kind Outlook keeps a message in is read back whole: small and large streams, an empty one, folders within folders, a name in another alphabet");
     var bigTree = CfbEntry.Storage("Root Entry", CfbEntry.Stream("big", Fill(8_000_000, 10)), CfbEntry.Stream("little", Fill(10, 11)));
-    byte[] bigContainer = CompoundFile.Write(bigTree);
+    byte[] bigContainer = CompoundFileWriter.Write(bigTree);
     Ok(BitConverter.ToUInt32(bigContainer, 72) >= 1 && BitConverter.ToUInt32(bigContainer, 44) > 109 && Flat(CompoundFile.Read(bigContainer)) == Flat(bigTree),
        "a file over about 7 MB, which needs the extra layer of the storage format, is read back whole");
     bool Harmless(byte[] bytes) { try { CompoundFile.Read(bytes); return true; } catch (ToolException) { return true; } catch { return false; } }

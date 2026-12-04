@@ -76,7 +76,7 @@ public sealed class MsgMaker
 
     public MsgMaker Add(CfbEntry child) { _children.Add(child); return this; }
 
-    public byte[] Build() => CompoundFile.Write(Storage("Root Entry", 32));
+    public byte[] Build() => CompoundFileWriter.Write(Storage("Root Entry", 32));
 
     CfbEntry Storage(string name, int headerLength)
     {
