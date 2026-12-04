@@ -1481,6 +1481,41 @@ Console.WriteLine("--- converting emails ---");
     Ok(code == 0 && File.Exists(Path.Combine(mixed, "Bundle list.xlsx")) && sw.ToString().Contains("  Reply.msg") && Directory.GetFiles(mixed).Length == 3 && Directory.GetDirectories(mixed).Length <= 1,
        "dragging a folder converts no email: it makes the list and names the email as needing to be converted first");
 }
+Console.WriteLine("--- an email whose HTML is cut short ---");
+{
+    string dir = Path.Combine(root, "emails cut short");
+    Directory.CreateDirectory(dir);
+    byte[] logo = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+    string cutHtml = "<html><body><p>First paragraph.</p><img src=\"cid:logo@invented.example\"><script>var x = 1; <p>Second paragraph.</p><p>Third paragraph.</p></body></html>";
+    string plain = "First paragraph.\r\n\r\nSecond paragraph.\r\n\r\nThird paragraph.";
+    string Eml(string name, bool withPlain)
+    {
+        string path = Path.Combine(dir, name);
+        File.WriteAllText(path, string.Join("\r\n",
+            "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: Three paragraphs", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+            "Content-Type: multipart/related; boundary=\"rel\"", "", "--rel", "Content-Type: multipart/alternative; boundary=\"alt\"", "")
+            + (withPlain ? "\r\n--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + plain + "\r\n" : "\r\n")
+            + "--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + cutHtml + "\r\n--alt--\r\n"
+            + "--rel\r\nContent-Type: image/png\r\nContent-ID: <logo@invented.example>\r\nContent-Disposition: inline; filename=logo.png\r\nContent-Transfer-Encoding: base64\r\n\r\n" + Convert.ToBase64String(logo) + "\r\n--rel--\r\n");
+        return path;
+    }
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 4, 11, 0, 0);
+    var both = new FakeMail();
+    var bothRes = Converter.Run(new[] { Eml("Both versions.eml", true) }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, both);
+    string bothLog = string.Join("\n", bothRes.Log);
+    Ok(both.Lines(0).TakeLast(3).SequenceEqual(new[] { "First paragraph.", "Second paragraph.", "Third paragraph." }) && !MailLayout.Text(both.Pages[0]).Contains("var x") && !both.Pages[0].OfType<MailPicture>().Any(),
+       "an email whose HTML is cut short by a script that never ends, and which has a plain-text version, is drawn from the plain text in full");
+    Ok(bothLog.Contains("The page was drawn from the email's plain-text body.") && bothLog.Contains("CHECK THIS FILE: the email's HTML opens a 'script' element and never closes it")
+       && bothLog.Contains("The page was drawn from the email's plain-text version instead, in full.") && !bothLog.Contains("was left out of the page") && bothLog.Contains("Text check: all")
+       && File.ReadAllBytes(Path.Combine(bothRes.OutputFolder!, "Both versions (from eml) - attachments", "logo.png")).SequenceEqual(logo),
+       "the log says the plain-text version was used and why, and the picture the HTML would have shown is saved with the attachments");
+    var only = new FakeMail();
+    string onlyLog = string.Join("\n", Converter.Run(new[] { Eml("HTML only.eml", false) }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), only).Log);
+    Ok(only.Lines(0)[^1] == "First paragraph." && only.Pages[0].OfType<MailPicture>().Count() == 1 && onlyLog.Contains("The page was drawn from the email's HTML body.")
+       && onlyLog.Contains("CHECK THIS FILE: the email's HTML opens a 'script' element and never closes it. Whatever follows it in the email could not be told apart from it, and was left out of the page."),
+       "with no plain-text version there is nothing to fall back to: the page shows what came before the script, and the log says the rest was left out");
+}
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

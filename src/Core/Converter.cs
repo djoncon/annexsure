@@ -158,7 +158,15 @@ public static class Converter
 
         bool fromHtml = mail.HtmlBody.Trim().Length > 0;
         var body = fromHtml ? MailHtml.FromHtml(mail.HtmlBody, mail.Attachments, renderer.CanDraw) : MailHtml.FromText(mail.TextBody);
-        if (fromHtml && body.Blocks.Count == 0 && mail.TextBody.Trim().Length > 0) { body = MailHtml.FromText(mail.TextBody); fromHtml = false; }
+        // An HTML body that came to nothing, or that was cut short by an element it never closes, is not relied on where
+        // the email also carries its words as plain text: the page is drawn from the plain text, in full.
+        string cutShortBy = "";
+        if (fromHtml && (body.Blocks.Count == 0 || body.CutShortBy.Length > 0) && mail.TextBody.Trim().Length > 0)
+        {
+            cutShortBy = body.CutShortBy;
+            body = MailHtml.FromText(mail.TextBody);
+            fromHtml = false;
+        }
         // A picture drawn in the body is part of the page. Everything else that came with the email is an attachment.
         var attachments = mail.Attachments.Where(a => !(a.ContentId.Length > 0 && body.Drawn.Contains(a.ContentId))).ToList();
         var toSave = attachments.Where(a => a.Data.Length > 0).ToList();
@@ -203,6 +211,9 @@ public static class Converter
                 + string.Join(", ", body.PicturesNotShown.GroupBy(k => k).OrderBy(g => g.Key).Select(g => $"{g.Count()} {MailHtml.Describe(g.Key)}"))
                 + "). Nothing was fetched or opened. A line on the page marks where each belongs.");
         if (body.PicturesNotDrawn > 0) notes.Add($"CHECK THIS FILE: {body.PicturesNotDrawn} picture(s) inside the email are of a kind this program cannot draw. A line on the page marks where each belongs, and each is saved with the attachments.");
+        if (cutShortBy.Length > 0)
+            notes.Add($"CHECK THIS FILE: the email's HTML opens a '{cutShortBy}' element and never closes it, so what follows it could not be told apart from it. The page was drawn from the email's plain-text version instead, in full. "
+                + "It has the email's words without their formatting, and any pictures in the HTML are not shown: those inside the email are saved with the attachments. Compare the PDF with the original email.");
         if (body.CutShortBy.Length > 0)
             notes.Add($"CHECK THIS FILE: the email's HTML opens a '{body.CutShortBy}' element and never closes it. Whatever follows it in the email could not be told apart from it, and was left out of the page. Compare the PDF with the original email.");
         if (body.HiddenPassages > 0) notes.Add($"{body.HiddenPassages} passage(s) that the email marks as not to be displayed were left out, as a mail program leaves them out.");
