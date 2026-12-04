@@ -200,7 +200,7 @@ public static class MsgReader
                 if (name.Length == 0) name = "attached message";
                 if (!name.EndsWith(".msg", StringComparison.OrdinalIgnoreCase)) name += ".msg";
                 type = "application/vnd.ms-outlook";
-                note = "An email attached to this email. It is kept inside the file, so it was written out as a .msg file of its own.";
+                note = "CHECK THIS FILE: an email attached to this email. It is kept inside the file, not as a file of its own, so it was written out as a .msg file of its own. Open that file and check it against the attached email as Outlook shows it.";
             }
             else note = "CHECK THIS FILE: this attachment is an object placed in the email by another program, not a file. It could not be saved.";
         }

@@ -1128,11 +1128,11 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     var outer = MsgReader.Parse(outerBytes);
     var carried = outer.Attachments[2];
     var reread = MsgReader.Parse(carried.Data);
-    Ok(outer.Attachments.Count == 5 && carried.Name == "Earlier: the bond.msg" && carried.ContentType == "application/vnd.ms-outlook" && carried.Note.Contains("written out as a .msg file of its own") && !carried.Inline
+    Ok(outer.Attachments.Count == 5 && carried.Name == "Earlier: the bond.msg" && carried.ContentType == "application/vnd.ms-outlook" && carried.Note.StartsWith("CHECK THIS FILE: an email attached to this email") && carried.Note.Contains("written out as a .msg file of its own") && !carried.Inline
        && reread.Subject == "Earlier: the bond" && reread.From == "Maria Example <maria@example.net>" && reread.To == "Alex Sample <alex.sample@example.org>" && reread.TextBody == "Earlier words."
        && reread.Sent == new DateTimeOffset(2026, 11, 30, 1, 0, 0, TimeSpan.Zero) && reread.Attachments.Single().Name == "Receipt.pdf" && reread.Attachments.Single().Data.SequenceEqual(pdf)
        && CompoundFile.Read(carried.Data).Child("__nameid_version1.0") != null,
-       "an email attached to an email is kept as an attachment, written out as a message of its own that reads back with its sender, recipients, body, sent time and its own attachment");
+       "an email attached to an email is kept as an attachment, marked to be checked, and written out as a message of its own that reads back with its sender, recipients, body, sent time and its own attachment");
     Ok(outerBytes.Length > 8_000_000 && BitConverter.ToUInt32(outerBytes, 72) >= 1 && outer.Attachments[3].Name == "Scan of the lease.bin" && outer.Attachments[3].Data.SequenceEqual(bigFile) && outer.Subject == whole.Subject && outer.HtmlBody == htmlBody,
        "an 8 MB attachment, in a message large enough to need the extra layer of the storage format, comes out byte for byte");
     Ok(outer.Attachments[4].Name == "On the shared drive.docx" && outer.Attachments[4].Data.Length == 0 && outer.Attachments[4].Note.StartsWith("CHECK THIS FILE: the email holds only a link to this attachment (S:\\Shared\\On the shared drive.docx)"),
