@@ -916,6 +916,37 @@ Console.WriteLine("--- reading emails (.eml) ---");
     Ok(details.Value == "Attachment" && details.Details["filename"] == "a;b \"c\".txt" && details.Details["size"] == "12" && details.Details["x"] == "caf\u00E9" && details.Details["empty"] == "" && !details.Details.ContainsKey("odd"),
        "the details on a header are read: quoted, with a semicolon or a quote mark inside, and in another character set");
 
+    // Saving attachments: a name from an email is whatever the sender wrote, and must never decide where a file goes.
+    Ok(AttachmentFiles.SafeName("..\\..\\..\\Windows\\System32\\evil.dll") == "Windows-System32-evil.dll" && AttachmentFiles.SafeName("../../etc/passwd") == "etc-passwd" && AttachmentFiles.SafeName("C:\\Users\\Public\\x.pdf") == "C--Users-Public-x.pdf"
+       && AttachmentFiles.SafeName("\\\\server\\share\\x.pdf") == "server-share-x.pdf" && AttachmentFiles.SafeName("..") == "unnamed attachment" && AttachmentFiles.SafeName("./.\\..") == "unnamed attachment" && AttachmentFiles.SafeName("a/../b.txt") == "a-b.txt",
+       "folder separators and '..' in an attachment's name cannot survive: what is left is a plain file name");
+    Ok(AttachmentFiles.SafeName("CON") == "_CON" && AttachmentFiles.SafeName("nul.txt") == "_nul.txt" && AttachmentFiles.SafeName("Com1.tar.gz") == "_Com1.tar.gz" && AttachmentFiles.SafeName("LPT9 .pdf") == "_LPT9 .pdf"
+       && AttachmentFiles.SafeName("aux") == "_aux" && AttachmentFiles.SafeName("console.txt") == "console.txt" && AttachmentFiles.SafeName("Contract.pdf") == "Contract.pdf",
+       "a name Windows keeps for a device (CON, NUL, COM1 ...) is changed, whatever its ending; names that merely begin the same way are left alone");
+    Ok(AttachmentFiles.SafeName("Quote\r\n\t\0\u0007.pdf") == "Quote.pdf" && AttachmentFiles.SafeName("invoice\u202Efdp.exe") == "invoicefdp.exe" && AttachmentFiles.SafeName("a\u200Bb\uFEFF.txt") == "ab.txt"
+       && AttachmentFiles.SafeName("what? \"this\" <is> a|b*c:d.txt") == "what- -this- -is- a-b-c-d.txt" && AttachmentFiles.SafeName("  report.pdf. . ") == "report.pdf" && AttachmentFiles.SafeName("...") == "unnamed attachment"
+       && AttachmentFiles.SafeName("") == "unnamed attachment" && AttachmentFiles.SafeName(null) == "unnamed attachment" && AttachmentFiles.SafeName("\u8CC3\u8CB8\u5951\u7D04.pdf") == "\u8CC3\u8CB8\u5951\u7D04.pdf",
+       "control characters and invisible characters (including the one that makes a name read backwards) are removed, characters Windows forbids are replaced, and names in other alphabets are kept");
+    string longName = AttachmentFiles.SafeName(new string('x', 400) + ".pdf"), longNoEnd = AttachmentFiles.SafeName(new string('y', 400)), longEmoji = AttachmentFiles.SafeName(string.Concat(Enumerable.Repeat("\U0001F600", 100)) + ".png");
+    Ok(longName.Length == 120 && longName.EndsWith("x.pdf") && longNoEnd.Length == 120 && longEmoji.Length <= 120 && longEmoji.EndsWith(".png") && !char.IsHighSurrogate(longEmoji[^5]),
+       "an over-long name is cut to 120 characters, keeping its ending and never splitting a character in two");
+    string saveDir = Path.Combine(root, "attachments", "Email - attachments");
+    Directory.CreateDirectory(Path.Combine(root, "attachments"));
+    byte[] Bytes(string s) => System.Text.Encoding.ASCII.GetBytes(s);
+    var savedAs = AttachmentFiles.Save(new[]
+    {
+        new MailAttachment("Quote.pdf", Bytes("first")), new MailAttachment("quote.PDF", Bytes("second")), new MailAttachment("Quote.pdf", Bytes("third")),
+        new MailAttachment("..\\..\\escaped.txt", Bytes("up")), new MailAttachment("/absolute/path.txt", Bytes("root")), new MailAttachment("NUL", Bytes("device")), new MailAttachment("", Bytes("nameless")), new MailAttachment("", Bytes("nameless too")),
+    }, saveDir);
+    Ok(savedAs.SequenceEqual(new[] { "Quote.pdf", "quote (2).PDF", "Quote (3).pdf", "escaped.txt", "absolute-path.txt", "_NUL", "unnamed attachment", "unnamed attachment (2)" })
+       && File.ReadAllText(Path.Combine(saveDir, "Quote.pdf")) == "first" && File.ReadAllText(Path.Combine(saveDir, "quote (2).PDF")) == "second" && File.ReadAllText(Path.Combine(saveDir, "Quote (3).pdf")) == "third",
+       "attachments with the same name are each saved, the later ones numbered, and none replaces another");
+    Ok(Directory.GetFiles(saveDir).Length == 8 && Directory.GetFileSystemEntries(Path.Combine(root, "attachments")).Length == 1 && !File.Exists(Path.Combine(root, "escaped.txt")) && !File.Exists(Path.Combine(root, "attachments", "escaped.txt"))
+       && Directory.GetFiles(root, "*", SearchOption.AllDirectories).Count(f => Path.GetFileName(f) is "escaped.txt" or "absolute-path.txt" or "path.txt") == 2,
+       "every file lands inside the attachments folder and nowhere else, whatever its name asked for");
+    string noneDir = Path.Combine(root, "attachments", "nothing to save");
+    Ok(AttachmentFiles.Save(Array.Empty<MailAttachment>(), noneDir).Count == 0 && !Directory.Exists(noneDir), "an email with no attachments leaves no empty folder");
+
     // From a file: the file is only read.
     string emlDir = Path.Combine(root, "eml");
     Directory.CreateDirectory(emlDir);
