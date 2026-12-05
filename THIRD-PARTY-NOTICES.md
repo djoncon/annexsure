@@ -65,7 +65,8 @@ names no copyright holder. Its notice reads:
 ## .NET runtime and libraries
 
 The program carries the .NET 10 runtime, so that nothing has to be installed to run it, together with
-`Microsoft.Extensions.Logging.Abstractions` and `System.Security.Cryptography.Pkcs`, which PDFsharp needs.
+`Microsoft.Extensions.Logging.Abstractions`, `Microsoft.Extensions.DependencyInjection.Abstractions`, and
+`System.Security.Cryptography.Pkcs`, which PDFsharp needs.
 <https://github.com/dotnet/runtime>
 
 All are published under the MIT licence, on the same terms as set out above, with this notice:
