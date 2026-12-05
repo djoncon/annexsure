@@ -506,6 +506,13 @@ Console.WriteLine("--- a service's defaults and its own wording ---");
 // ------------------------------------------------------------------ Word documents: checked before Word sees them
 Console.WriteLine("--- Word documents: checked before they are opened ---");
 // An invented .docx: a zip holding the named parts. 'body' is the inside of the document's body.
+// A run that converts nothing leaves one thing: its log, as a single file beside the sources. These say that it is there and is the whole log,
+// and count what else lies in the folder.
+bool LoneLog(ConvertResult r, string folder) => r.OutputFolder == null && r.LogFile != null && Path.GetDirectoryName(r.LogFile) == folder
+    && Path.GetFileName(r.LogFile).StartsWith("Conversion log 2026-12-04 ") && Path.GetFileName(r.LogFile).Contains(" (nothing converted)") && r.LogFile.EndsWith(".txt")
+    && File.ReadAllLines(r.LogFile).SequenceEqual(r.Log);
+int Besides(string folder) => Directory.GetFiles(folder).Count(f => !f.Contains(" (nothing converted)"));
+
 string MakeDocx(string path, string body = "<w:p><w:r><w:t>An invented letter.</w:t></w:r></w:p>", params (string Name, string Xml)[] parts)
 {
     const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
@@ -626,8 +633,8 @@ Console.WriteLine("--- converting Word documents to PDF ---");
     File.WriteAllText(Path.Combine(odd, "Old note.rtf"), "x");
     res = Converter.Run(new[] { odd }, engine, word, now: when);
     log = string.Join("\n", res.Log);
-    Ok(res.ExitCode == 1 && res.OutputFolder == null && !Directory.GetDirectories(odd).Any() && log.Contains("'.doc' files are not converted") && log.Contains("'.rtf' files are not converted") && log.Contains("save it as a Word Document (.docx)"),
-       "a .doc or .rtf file is not converted: the message says to save it as .docx first, and no empty folder is left");
+    Ok(res.ExitCode == 1 && LoneLog(res, odd) && Besides(odd) == 2 && !Directory.GetDirectories(odd).Any() && log.Contains("'.doc' files are not converted") && log.Contains("'.rtf' files are not converted") && log.Contains("save it as a Word Document (.docx)"),
+       "a .doc or .rtf file is not converted: the message says to save it as .docx first, and nothing is left but the log, as one file beside the sources");
     MakeDocx(Path.Combine(odd, "Linked.docx"), parts: ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "https://example.org/letterhead.dotx")));
     MakeDocx(Path.Combine(odd, "Plain.docx"));
     word.Opened.Clear();
@@ -684,15 +691,15 @@ Console.WriteLine("--- converting Word documents to PDF ---");
     // A computer without Word, and a Word that never finishes.
     var noWord = new FakeWord { Installed = false };
     res = Converter.Run(new[] { datedDoc }, engine, noWord, new ConvertOptions(WorkRoot: workRoot), when);
-    Ok(res.ExitCode == 1 && res.OutputFolder == null && noWord.Opened.Count == 0 && !Directory.Exists(workRoot) && Directory.GetDirectories(dated).Length == 1
+    Ok(res.ExitCode == 1 && LoneLog(res, dated) && Besides(dated) == 1 && noWord.Opened.Count == 0 && !Directory.Exists(workRoot) && Directory.GetDirectories(dated).Length == 1
        && string.Join("\n", res.Log).Contains("NOT CONVERTED: Microsoft Word is not installed on this computer, so Word documents cannot be converted"),
-       "on a computer without Word the message says so plainly, and nothing is made, not even a working copy");
+       "on a computer without Word the message says so plainly, and nothing is made but the log, not even a working copy");
     var stuck = new FakeWord { Hang = true };
     res = Converter.Run(new[] { datedDoc }, engine, stuck, new ConvertOptions(WordTimeLimit: TimeSpan.FromMilliseconds(300), WorkRoot: workRoot), when);
     Ok(res.ExitCode == 1 && stuck.Abandoned == 1 && string.Join("\n", res.Log).Contains("NOT CONVERTED: Word did not finish within 0.3 second(s), so it was closed"),
        "a Word that does not finish within the time limit is closed, and the message says so");
-    Ok(res.OutputFolder == null && Directory.GetDirectories(dated).Length == 1 && !Directory.Exists(workRoot) && Builder.Sha256(datedDoc) == datedPrint,
-       "and it leaves nothing behind: no half-made PDF, no working copy, and the source as it was");
+    Ok(LoneLog(res, dated) && Besides(dated) == 1 && Directory.GetDirectories(dated).Length == 1 && !Directory.Exists(workRoot) && Builder.Sha256(datedDoc) == datedPrint,
+       "and it leaves nothing behind but the log: no half-made PDF, no working copy, and the source as it was");
 
     // A run that was stopped before it could tidy up: the next run removes what it left, but never touches a run still going.
     string leftBehind = Path.Combine(workRoot, "stopped run"), stillGoing = Path.Combine(workRoot, "live run");
@@ -712,12 +719,12 @@ Console.WriteLine("--- converting Word documents to PDF ---");
     MakeDocx(Path.Combine(marked, "Draft.docx"));
     var tracked = new FakeWord { Revisions = 3, Comments = 1 };
     res = Converter.Run(new[] { marked }, engine, tracked, now: when);
-    Ok(res.ExitCode == 1 && res.OutputFolder == null && string.Join("\n", res.Log).Contains("still has 3 tracked change(s) and 1 comment(s)"), "a document with tracked changes or comments is refused, with the numbers");
+    Ok(res.ExitCode == 1 && LoneLog(res, marked) && Besides(marked) == 1 && !Directory.GetDirectories(marked).Any() && string.Join("\n", res.Log).Contains("still has 3 tracked change(s) and 1 comment(s)"), "a document with tracked changes or comments is refused, with the numbers");
     res = Converter.Run(new[] { marked }, engine, tracked, new ConvertOptions(WordMarkupAsFinal: true), when);
     Ok(res.ExitCode == 0 && string.Join("\n", res.Log).Contains("CHECK THIS FILE: 3 tracked change(s) and 1 comment(s) were present"), "unless that is asked for, when the log says to check the file");
     res = Converter.Run(new[] { marked }, engine, new FakeWord { FailPartWay = true }, now: when.AddMinutes(1));
-    Ok(res.ExitCode == 1 && res.OutputFolder == null && !Directory.Exists(Path.Combine(marked, "Converted to PDF 2026-12-04 0931")) && string.Join("\n", res.Log).Contains("NOT CONVERTED: Word reported"),
-       "a conversion that fails part-way leaves no half-made PDF behind");
+    Ok(res.ExitCode == 1 && LoneLog(res, marked) && Besides(marked) == 1 && !Directory.Exists(Path.Combine(marked, "Converted to PDF 2026-12-04 0931")) && string.Join("\n", res.Log).Contains("NOT CONVERTED: Word reported"),
+       "a conversion that fails part-way leaves no half-made PDF and no folder behind: only the log, as one file beside the source");
     Ok(string.Join("\n", Converter.Run(new[] { marked }, engine, null, now: when.AddMinutes(2)).Log).Contains("only by the Windows program"), "without Word to drive, the message says so plainly");
 
     // The command line: a dragged document is converted; a dragged folder still only makes a list, and names what needs converting.
@@ -1430,10 +1437,11 @@ Console.WriteLine("--- converting emails ---");
     string noneLog = string.Join("\n", none.Log);
     Ok(noneLog.Contains("CHECK THIS FILE: 1 picture(s) inside the email are of a kind this program cannot draw") && Directory.GetFiles(Path.Combine(none.OutputFolder!, "1 Door repair (from eml) - attachments")).Length == 4,
        "a picture inside the email that cannot be drawn is saved with the attachments, and the log says to check");
+    int mailFolders = Directory.GetDirectories(dir).Length, mailFiles = Directory.GetFiles(dir).Length;
     var partWay = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(WorkRoot: Path.Combine(root, "mail work")), when.AddMinutes(3), new FakeMail { FailPartWay = true });
     Ok(partWay.ExitCode == 1 && string.Join("\n", partWay.Log).Contains("NOT CONVERTED: the email's page could not be drawn (test).") && !Directory.Exists(Path.Combine(root, "mail work"))
-       && (partWay.OutputFolder == null || !Directory.Exists(partWay.OutputFolder) || Directory.GetFiles(partWay.OutputFolder, "*.pdf").Length + Directory.GetDirectories(partWay.OutputFolder).Length == 0),
-       "an email that fails part-way leaves no half-made PDF, no attachments, and no working files behind");
+       && LoneLog(partWay, dir) && Directory.GetDirectories(dir).Length == mailFolders && Besides(dir) == mailFiles,
+       "an email that fails part-way leaves no half-made PDF, no attachments, no folder, and no working files behind: only the log, as one file beside the sources");
     Ok(string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, now: when.AddMinutes(4)).Log).Contains("emails can be turned into PDFs only by the Windows program")
        && string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "2 Reply from the agent.msg") }, engine, null, now: when.AddMinutes(5), mail: new FakeMail()).Log).Contains("(this computer's time zone)"),
        "without the Windows program to draw the page the message says so plainly; with no zone chosen, the log says the computer's own was used");
@@ -1608,6 +1616,8 @@ Console.WriteLine("--- the log of a run in which a file fails part-way ---");
         "Content-Type: text/plain; name=quote.txt", "Content-Disposition: attachment; filename=quote.txt", "", "An invented quote.", "--mix--", ""));
     MakeDocx(Path.Combine(dir, "3 Letter.docx"));
     File.WriteAllBytes(Path.Combine(dir, "4 Damaged.msg"), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+    Directory.CreateDirectory(Path.Combine(root, "nothing to convert"));
+    File.WriteAllText(Path.Combine(root, "nothing to convert", "Notes.txt"), "An invented note.");
     var engine = new FakeEngine();
     var when = new DateTime(2026, 12, 4, 14, 0, 0);
     string workRoot = Path.Combine(root, "failure work");
@@ -1640,12 +1650,23 @@ Console.WriteLine("--- the log of a run in which a file fails part-way ---");
            $"and nothing of the file that failed is left beside the log ({c.What})");
     }
 
-    // Where no file at all is converted there is no output folder, and so no file for the log: it is returned to be shown on the screen.
+    // Where no file at all is converted there is no output folder: the log is one file beside the sources, and the only thing the run leaves.
     int before = Directory.GetDirectories(dir).Length;
     var alone = Converter.Run(new[] { Path.Combine(dir, "2 Faulty.eml") }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(30), Faulty(unreadable: true));
-    Ok(alone.ExitCode == 1 && alone.OutputFolder == null && Entry(alone.Log, "2 Faulty.eml").EndsWith("  NOT CONVERTED: the PDF is password-protected.") && alone.Log.Contains("Converted: 0.  Not converted: 1.")
+    Ok(alone.ExitCode == 1 && LoneLog(alone, dir) && Besides(dir) == 4 && Path.GetFileName(alone.LogFile) == "Conversion log 2026-12-04 1430 (nothing converted).txt" && Entry(File.ReadAllLines(alone.LogFile!), "2 Faulty.eml").EndsWith("  NOT CONVERTED: the PDF is password-protected.") && alone.Log.Contains("Converted: 0.  Not converted: 1.")
        && Directory.GetDirectories(dir).Length == before && !Directory.Exists(workRoot),
-       "where the only file fails, even once its PDF is in place, the log given back for the screen names the file and the failure, and no empty folder is left");
+       "where the only file fails, even once its PDF is in place, the log is still written, as one file beside the sources that names the file and the failure, and no folder is left");
+    string firstLog = File.ReadAllText(alone.LogFile!);
+    var second = Converter.Run(new[] { Path.Combine(dir, "4 Damaged.msg") }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(30), new FakeMail());
+    Ok(LoneLog(second, dir) && Path.GetFileName(second.LogFile) == "Conversion log 2026-12-04 1430 (nothing converted) (2).txt" && File.ReadAllText(alone.LogFile!) == firstLog && Entry(second.Log, "4 Damaged.msg").Contains("  NOT CONVERTED"),
+       "a second such run in the same minute writes its own log under a new name, and the first is not replaced");
+    var screen = new StringWriter();
+    int shown = Cli.Run(new[] { "convert", Path.Combine(dir, "4 Damaged.msg") }, engine, screen, null, null, null, new FakeMail());
+    Ok(shown == 1 && screen.ToString().Contains("NOT CONVERTED") && screen.ToString().Contains("Nothing was converted, so no output folder was made. This log is saved as: " + Path.Combine(dir, "Conversion log "))
+       && !screen.ToString().Contains("Output folder:"),
+       "the screen shows the same log, and says where it was saved");
+    var held = Converter.Run(new[] { Path.Combine(root, "nothing to convert") }, engine, null, now: when);
+    Ok(held.ExitCode == 1 && held.LogFile == null && Directory.GetFileSystemEntries(Path.Combine(root, "nothing to convert")).Length == 1, "a folder with nothing in it to convert gets no log file: there is no file to report on");
 }
 
 try { Directory.Delete(root, true); } catch { }

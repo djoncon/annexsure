@@ -39,7 +39,8 @@ public interface IWordConverter
 public sealed record ConvertOptions(bool Recursive = false, bool WordMarkupAsFinal = false, TimeSpan? WordTimeLimit = null, string? WorkRoot = null,
     string? TimeZone = null, string TimeZoneChosenBy = "given with --timezone");
 
-public sealed record ConvertResult(int ExitCode, string? OutputFolder, List<string> Log);
+/// <param name="LogFile">The log as a file. Null where it could not be written, or where no file was found to convert.</param>
+public sealed record ConvertResult(int ExitCode, string? OutputFolder, List<string> Log, string? LogFile = null);
 
 /// <summary>
 /// Runs a whole conversion: finds the files, converts each into a new folder beside the sources, and writes a log.
@@ -49,6 +50,8 @@ public static class Converter
 {
     public const string FolderPrefix = "Converted to PDF";
     public const string LogName = "Conversion log.txt";
+    /// <summary>The start of the name of the log of a run that converted nothing, which lies beside the sources.</summary>
+    public const string NothingLogPrefix = "Conversion log";
 
     static readonly HashSet<string> WordTypes = new(StringComparer.OrdinalIgnoreCase) { ".docx", ".docm" };
     /// <summary>Known, but not converted: there is no way to check one of these for linked content before Word opens it.</summary>
@@ -142,18 +145,36 @@ public static class Converter
             log.Add("");
         }
         log.Add($"Converted: {done}.  Not converted: {failed}.");
+        if (done > 0)
+        {
+            log.Add("");
+            log.Add("Check each PDF against its original before using it. The original file remains the record.");
+        }
+        // Half an emoji left by itself (in a damaged email, say) cannot be written to a file: it is replaced by the mark for 'not a character'.
+        for (int i = 0; i < log.Count; i++) log[i] = MailSymbols.Whole(log[i]);
         if (done == 0)
         {
             // A file can fail after the folder was made for its PDF. The folder is this run's own, and is removed only if empty.
             try { if (Directory.Exists(outDir)) Directory.Delete(outDir); } catch { }
-            return new ConvertResult(1, null, log);
+            // With no output folder to hold it, the log goes beside the sources as one file, so that what failed and why is on record.
+            // It is the only thing such a run leaves, and it never takes the place of a file already there.
+            string alone = Builder.Unique(Path.Combine(baseFolder, $"{NothingLogPrefix} {started:yyyy-MM-dd HHmm} (nothing converted).txt"));
+            try
+            {
+                using (var file = new StreamWriter(new FileStream(alone, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
+                    foreach (var line in log) file.WriteLine(line);
+                return new ConvertResult(1, null, log, alone);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                log.Add("");
+                log.Add($"This log could not be saved as a file beside the sources ({e.Message}). It is shown here only.");
+                return new ConvertResult(1, null, log);
+            }
         }
-        log.Add("");
-        log.Add("Check each PDF against its original before using it. The original file remains the record.");
-        // Half an emoji left by itself (in a damaged email, say) cannot be written to a file: it is replaced by the mark for 'not a character'.
-        for (int i = 0; i < log.Count; i++) log[i] = MailSymbols.Whole(log[i]);
-        File.WriteAllLines(Path.Combine(outDir, LogName), log);
-        return new ConvertResult(failed == 0 ? 0 : 1, outDir, log);
+        string logFile = Path.Combine(outDir, LogName);
+        File.WriteAllLines(logFile, log);
+        return new ConvertResult(failed == 0 ? 0 : 1, outDir, log, logFile);
     }
 
     /// <summary>

@@ -203,6 +203,11 @@ public static class Cli
             output.WriteLine("To use a PDF in a bundle, move it into the folder with the bundle's other documents.");
             openFolder?.Invoke(result.OutputFolder);
         }
+        else if (result.LogFile != null)
+        {
+            output.WriteLine();
+            output.WriteLine($"Nothing was converted, so no output folder was made. This log is saved as: {result.LogFile}");
+        }
         return result.ExitCode;
     }
 
