@@ -30,6 +30,15 @@ jobs:
         run: dotnet run --project src/Tests/Tests.csproj
       - name: Build the program
         run: dotnet publish src/App/App.csproj -c Release -o program -p:ContinuousIntegrationBuild=true -p:DebugType=none
+      - name: The three unused libraries from PDFsharp's package must stay out of the program file
+        shell: pwsh
+        run: |
+          $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes('program/Annexsure.exe'))
+          $found = 'PdfSharp.WPFonts.dll', 'PdfSharp.Snippets.dll', 'PdfSharp.Quality.dll' | Where-Object { $text.Contains($_) }
+          if ($found) {
+            Write-Error "The program file holds $($found -join ', '). App.csproj leaves these out: the program does not use them, and two hold font files."
+            exit 1
+          }
       - name: Fingerprint
         shell: pwsh
         run: |
