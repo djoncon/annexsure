@@ -79,4 +79,23 @@ repository linked above.
 ## Windows
 
 The program uses parts of Windows that are already on the computer (to turn a page into a picture, and for
-fonts). None of Windows is included in the program file.
+fonts). To reach them, the program file contains two libraries from Microsoft. The .NET build adds them to any
+program that uses Windows features, and Annexsure uses Windows to turn pages into pictures.
+
+### WinRT.Runtime.dll
+
+From Microsoft's C#/WinRT project, version 2.2.0. <https://github.com/microsoft/CsWinRT>
+
+It is published under the MIT licence, on the same terms as set out above, with this notice:
+
+    Copyright (c) Microsoft Corporation.
+
+### Microsoft.Windows.SDK.NET.dll
+
+From the package `Microsoft.Windows.SDK.NET.Ref` 10.0.19041.57.
+<https://www.nuget.org/packages/Microsoft.Windows.SDK.NET.Ref/10.0.19041.57>
+
+It is Microsoft's, and is provided under the Microsoft Software License Terms for the Windows SDK:
+<https://aka.ms/WinSDKLicenseURL>. The package gives this notice:
+
+    © Microsoft Corporation. All rights reserved.
