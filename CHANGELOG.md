@@ -1,5 +1,13 @@
 # Changes
 
+## 2.2.1 - December 2026
+
+- Three libraries that PDFsharp's package brings with it, and which the program does not use, are no longer
+  included in the program file: `PdfSharp.WPFonts`, `PdfSharp.Snippets`, and `PdfSharp.Quality`. The font files
+  inside them are no longer included either. Nothing the program does has changed.
+- The third-party notices now set out the notice for BigGustave, the PNG reader inside PDFsharp, and name every
+  .NET library that PDFsharp needs.
+
 ## 2.2 - December 2026
 
 The first public release, and the first under the name Annexsure (earlier versions were called Annexure Tools).

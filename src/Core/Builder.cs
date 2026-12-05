@@ -7,7 +7,7 @@ public sealed record BuildResult(int ExitCode, string? OutputFolder, List<string
 /// <summary>Runs a whole build: check, plan, write the PDFs and the log. Never overwrites and never touches a source file.</summary>
 public static class Builder
 {
-    public const string Version = "2.2, December 2026";
+    public const string Version = "2.2.1, December 2026";
     static readonly (int Dpi, int Quality)[] ShrinkSteps = { (150, 72), (130, 62), (110, 52), (96, 46), (80, 40), (72, 35) };
 
     public static BuildResult Run(string xlsxPath, IPdfEngine engine, bool checkOnly = false, DateTime? now = null)
