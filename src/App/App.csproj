@@ -26,4 +26,13 @@
   <ItemGroup>
     <ProjectReference Include="..\Core\Core.csproj" />
   </ItemGroup>
+  <!-- PDFsharp's package brings three libraries the program never uses (its makers' test and sample code), and two of them
+       hold font files. They are left out of the program file. Nothing the program runs refers to them. -->
+  <Target Name="LeaveOutUnusedLibraries" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <UnusedLibrary Include="@(RuntimeCopyLocalItems)" Condition="'%(Filename)' == 'PdfSharp.WPFonts' or '%(Filename)' == 'PdfSharp.Snippets' or '%(Filename)' == 'PdfSharp.Quality'" />
+      <RuntimeCopyLocalItems Remove="@(UnusedLibrary)" />
+      <ResolvedCompileFileDefinitions Remove="@(ResolvedCompileFileDefinitions)" Condition="'%(Filename)' == 'PdfSharp.WPFonts' or '%(Filename)' == 'PdfSharp.Snippets' or '%(Filename)' == 'PdfSharp.Quality'" />
+    </ItemGroup>
+  </Target>
 </Project>

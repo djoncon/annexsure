@@ -91,6 +91,10 @@ public static class SelfTest
                 var refused = Builder.Run(lockedList, engine);
                 Ok(refused.ExitCode == 1 && string.Join("\n", refused.Log).Contains("password-protected"), "a password-protected PDF is refused with a plain message");
 
+                // PDFsharp's package brings three libraries the program never uses, two of them holding font files. The build leaves them out.
+                var present = new[] { "PdfSharp.WPFonts", "PdfSharp.Snippets", "PdfSharp.Quality" }.Where(CanLoad).ToList();
+                Ok(present.Count == 0, "the three unused libraries from PDFsharp's package are not in the program" + (present.Count == 0 ? "" : " - found " + string.Join(", ", present)));
+
                 output.WriteLine();
                 output.WriteLine("Now open the bundle and look at it: " + bundle);
                 output.WriteLine("  - Page 1 is the index. Its title should show Chinese and Korean characters, and clicking an entry should jump to it.");
@@ -111,6 +115,13 @@ public static class SelfTest
         output.WriteLine(failed == 0 ? "SELF-TEST PASSED (now check the pages by eye)" : $"{failed} SELF-TEST CHECK(S) FAILED");
         output.WriteLine($"Test folder (safe to delete): {dir}");
         return failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>True if the program holds a library of this name.</summary>
+    static bool CanLoad(string library)
+    {
+        try { System.Reflection.Assembly.Load(new System.Reflection.AssemblyName(library)); return true; }
+        catch (Exception e) when (e is FileNotFoundException || e is FileLoadException || e is BadImageFormatException) { return false; }
     }
 
     const string CameraNote = "SELFTESTCAMERANOTE";
