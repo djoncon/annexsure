@@ -36,6 +36,9 @@ public sealed class MailRenderer : IMailRenderer
     /// <param name="Moving">Whether it holds more than one frame.</param>
     sealed record Known(byte[]? Made, bool Moving);
 
+    /// <summary>How many pictures are remembered at this moment, for the self-test.</summary>
+    internal int Remembered => _known.Count();
+
     public bool CanDraw(byte[] picture) => Drawable(picture) != null;
 
     public bool OnlyFirstFrame(byte[] picture) => Drawable(picture) != null && _known.TryGetValue(picture, out var known) && known.Moving;

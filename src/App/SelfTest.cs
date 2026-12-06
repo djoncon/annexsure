@@ -203,6 +203,13 @@ public static class SelfTest
                     bool refusedToReplace = false;
                     try { renderer.Render(blocks, "An invented email", drawn); } catch (IOException) { refusedToReplace = true; }
                     Ok(refusedToReplace && File.ReadAllBytes(drawn).SequenceEqual(asDrawn), "the page drawer never writes over a file that is already there");
+                    // What the drawer remembers of a picture is kept only while the email's own copy of the picture is.
+                    var forgetful = new MailRenderer();
+                    AskAbout(forgetful, pictureBytes, 20);
+                    int remembered = forgetful.Remembered;
+                    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                    Ok(remembered == 20 && forgetful.Remembered == 0 && forgetful.CanDraw(pictureBytes) && forgetful.Remembered == 1,
+                       $"the page drawer remembers a picture only as long as the email holds it: 20 remembered while 20 emails' pictures were in hand, {forgetful.Remembered - 1} once they were let go");
                     var many = Enumerable.Range(1, 400).Select(i => (MailBlock)new MailParagraph(One($"Paragraph {i} of an invented email that runs to several pages."))).ToList();
                     string longPdf = Path.Combine(dir, "email of several pages.pdf");
                     var manyCheck = MailLayout.Check(many, renderer.Render(many, "A long invented email", longPdf));
@@ -328,6 +335,13 @@ public static class SelfTest
         }
         catch (Exception e) when (e is System.Security.SecurityException || e is UnauthorizedAccessException || e is IOException) { }
         return found;
+    }
+
+    /// <summary>Asks the page drawer about so many separate copies of a picture, as so many emails would, and lets every copy go. Kept apart so that none is still held on return.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void AskAbout(MailRenderer renderer, byte[] picture, int copies)
+    {
+        for (int i = 0; i < copies; i++) renderer.CanDraw((byte[])picture.Clone());
     }
 
     /// <summary>True if the program holds a library of this name.</summary>

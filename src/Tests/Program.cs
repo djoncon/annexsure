@@ -2800,6 +2800,68 @@ Console.WriteLine("--- the second review: a saved attachment that is gone before
        "a file that is gone when its fingerprint is to be taken gives none, and no error; one that is there gives its fingerprint");
 }
 
+Console.WriteLine("--- the second review: fixes that had no test of their own ---");
+{
+    string dir = Path.Combine(root, "fixes without tests");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    string Email(string name, params string[] attached)
+    {
+        string path = Path.Combine(dir, name);
+        var lines = new List<string> { "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: " + Path.GetFileNameWithoutExtension(name), "Date: Fri, 4 Dec 2026 09:15:00 +1100",
+            "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "Files are attached." };
+        foreach (string file in attached) lines.AddRange(new[] { "--mix", "Content-Type: text/plain", $"Content-Disposition: attachment; filename=\"{file}\"", "", "Invented words in " + file });
+        lines.AddRange(new[] { "--mix--", "" });
+        File.WriteAllText(path, string.Join("\r\n", lines));
+        return path;
+    }
+    string MarkOf(string file) { try { return File.ReadAllText(file + ":Zone.Identifier"); } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return ""; } }
+
+    // An attachment that reaches its place without the mark, as one moved to another drive can, is marked again there.
+    // And one that cannot be marked at all, as on a drive that keeps no marks, is named in the log. Here the first has its mark taken off
+    // while it waits to be moved, and the second is also made read-only, which keeps Windows from putting a mark on it.
+    string work = Path.Combine(dir, "work");
+    var mail = new FakeMail();
+    mail.BeforeDrawing = _ =>
+    {
+        foreach (string file in Directory.GetFiles(work, "*.txt", SearchOption.AllDirectories))
+        {
+            if (Path.GetFileName(file) == "kept as it was.txt") continue;
+            File.Delete(file + ":Zone.Identifier");
+            if (Path.GetFileName(file) == "cannot be marked.txt") File.SetAttributes(file, FileAttributes.ReadOnly);
+        }
+    };
+    var res = Converter.Run(new[] { Email("Marks.eml", "kept as it was.txt", "mark lost on the way.txt", "cannot be marked.txt") }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: work), new DateTime(2026, 12, 5, 11, 0, 0), mail);
+    string log = string.Join("\n", res.Log), kept = Path.Combine(res.OutputFolder ?? dir, "Marks (from eml) - attachments");
+    string K(string name) => Path.Combine(kept, name);
+    bool allThere = Directory.Exists(kept) && Directory.GetFiles(kept).Length == 3;
+    Ok(allThere && MarkOf(K("kept as it was.txt")).Contains("ZoneId=3") && MarkOf(K("mark lost on the way.txt")).Contains("ZoneId=3") && MarkOf(K("cannot be marked.txt")) == "",
+       "an attachment that reaches its place without the mark is marked again there; one that Windows will not let be marked is left without");
+    Ok(res.ExitCode == 0 && log.Split('\n').Any(l => l.Contains("CHECK THIS FILE: 1 saved attachment(s) could not be marked as having come from the internet") && l.Contains("'cannot be marked.txt'") && !l.Contains("mark lost on the way"))
+       && log.Contains("2 of the 3 saved attachments are marked as having come from the internet"),
+       "the log marks the file, names the one attachment that could not be marked, and says how many of the others are");
+    if (File.Exists(K("cannot be marked.txt"))) File.SetAttributes(K("cannot be marked.txt"), FileAttributes.Normal);
+
+    // The log cannot be written to part-way through a run: another program has hold of it from the second file on.
+    string logDir = Path.Combine(dir, "log held");
+    Directory.CreateDirectory(logDir);
+    foreach (string name in new[] { "1 First.eml", "2 Second.eml" })
+        File.WriteAllText(Path.Combine(logDir, name), string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "Subject: " + name, "Date: Fri, 4 Dec 2026 09:15:00 +1100", "Content-Type: text/plain", "", "Invented words.", ""));
+    string heldLog = Path.Combine(logDir, "Converted to PDF 2026-12-05 1200", "Conversion log.txt");
+    FileStream? hold = null;
+    var holder = new FakeMail();
+    holder.BeforeDrawing = title => { if (title.Contains("2 Second")) hold ??= new FileStream(heldLog, FileMode.Open, FileAccess.Read, FileShare.None); };
+    var heldRes = Converter.Run(new[] { logDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 0, 0), holder);
+    hold?.Dispose();
+    string onDisk = File.Exists(heldLog) ? File.ReadAllText(heldLog) : "";
+    Ok(hold != null && heldRes.ExitCode == 0 && heldRes.Log.Any(l => l.StartsWith("The last part of this log could not be saved to '") && l.Contains("It is shown here in full."))
+       && heldRes.Log.Contains("Converted: 2.  Not converted: 0.") && onDisk.Contains("-> 1 First (from eml).pdf") && !onDisk.Contains("Converted: 2.")
+       && File.Exists(Path.Combine(logDir, "Converted to PDF 2026-12-05 1200", "2 Second (from eml).pdf")),
+       "where the log cannot be written to part-way through a run, the run goes on, both files are converted, and the log shown says its last part could not be saved and is given in full");
+    var soundRes = Converter.Run(new[] { logDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 5, 0), new FakeMail());
+    Ok(!soundRes.Log.Any(l => l.Contains("could not be saved")), "a run whose log is saved to the end says nothing of the kind");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
