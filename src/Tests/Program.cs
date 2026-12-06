@@ -2690,6 +2690,57 @@ Console.WriteLine("--- the folder handed to Windows to be shown ---");
     Ok(code != 0 && declined == 1 && handed.Count == 0, "a run that makes no output folder hands nothing over: not for a file that is not there, a Word document, or a new list" + (handed.Count == 0 ? "" : " - " + string.Join(" | ", handed)));
 }
 
+// ------------------------------------------------------------------ the third review
+// Converts an email whose body is the HTML given, with a plain-text version beside it where one is given, and gives back the words on its page and its log.
+string thirdDir = Path.Combine(root, "third review");
+Directory.CreateDirectory(thirdDir);
+int thirdRun = 0;
+(string Page, string Log, ConvertResult Result) Third(string html, string? plain = null, FakeMail? with = null)
+{
+    string path = Path.Combine(thirdDir, $"Email {++thirdRun}.eml");
+    var lines = new List<string> { "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0" };
+    if (plain == null) lines.AddRange(new[] { "Content-Type: text/html; charset=utf-8", "", html, "" });
+    else lines.AddRange(new[] { "Content-Type: multipart/alternative; boundary=\"alt\"", "", "--alt", "Content-Type: text/plain; charset=utf-8", "", plain, "--alt", "Content-Type: text/html; charset=utf-8", "", html, "--alt--", "" });
+    File.WriteAllText(path, string.Join("\r\n", lines));
+    var mail = with ?? new FakeMail();
+    var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 9, 0, 0).AddMinutes(thirdRun), mail);
+    return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), res);
+}
+// The lines of a log that mark the file.
+List<string> Marks(string log) => log.Split('\n').Where(l => l.Contains("CHECK THIS FILE")).ToList();
+
+Console.WriteLine("--- the third review: struck-through text ---");
+{
+    var struck = Third("<p>I agree to pay <s>$500</s> $5,000.</p>");
+    Ok(struck.Page.Contains("I agree to pay [struck through: $500] $5,000.") && !struck.Page.Contains("pay $500 $5,000"),
+       "words the email strikes through ('I agree to pay <s>$500</s> $5,000.') are not drawn as ordinary words: the PDF library cannot draw the line, so they are shown as '[struck through: $500]'");
+    Ok(Marks(struck.Log).Any(l => l.Contains("1 passage(s)") && l.Contains("struck through") && l.Contains("'$500'") && l.Contains("[struck through: ")),
+       "and the log marks the file, says how struck-through words are shown, and gives them");
+    var ways = new (string Name, string Html)[]
+    {
+        ("del", "<p>I agree to pay <del>$500</del> $5,000.</p>"), ("strike", "<p>I agree to pay <strike>$500</strike> $5,000.</p>"), ("capitals", "<P>I agree to pay <S>$500</S> $5,000.</P>"),
+        ("a style", "<p>I agree to pay <span style=\"text-decoration:line-through\">$500</span> $5,000.</p>"),
+        ("a style of two lines", "<p>I agree to pay <span style=\"TEXT-DECORATION: underline line-through red\">$500</span> $5,000.</p>"),
+        ("the longer property", "<p>I agree to pay <span style=\"text-decoration-line: line-through\">$500</span> $5,000.</p>"),
+        ("with bold inside", "<p>I agree to pay <s><b>$</b>500</s> $5,000.</p>"), ("a space inside the end", "<p>I agree to pay <s>$500 </s>$5,000.</p>"),
+        ("an inner element that asks for no line", "<p>I agree to pay <s><span style=\"text-decoration:none\">$500</span></s> $5,000.</p>"),
+    };
+    var notSo = ways.Where(w => Third(w.Html) is var d && !(d.Page.Contains("I agree to pay [struck through: $500] $5,000.") && Marks(d.Log).Any(l => l.Contains("struck through") && l.Contains("'$500'")))).Select(w => w.Name).ToList();
+    Ok(notSo.Count == 0, "the same holds however the line is asked for: del, strike, capitals, a style, a style with other settings beside it, the longer name of the property, and where an inner element asks for no line (it cannot take the outer one away)"
+        + (notSo.Count == 0 ? "" : " - not so for: " + string.Join(", ", notSo)));
+    var across = Third("<del><p>I agree to pay $500.</p><p>By Friday.</p></del><p>I agree to pay $5,000.</p>");
+    Ok(across.Page.Contains("[struck through: I agree to pay $500.]") && across.Page.Contains("[struck through: By Friday.]") && across.Page.Contains("\nI agree to pay $5,000.") && Marks(across.Log).Any(l => l.Contains("2 passage(s)") && l.Contains("7 word(s)")),
+       "a line struck through several paragraphs marks each of them, and the paragraph after them is left as it is");
+    var inTable = Third("<table><tr><td>Rent</td><td><s>$400</s> $450</td></tr><tr><td>Bond</td><td>$1,600</td></tr></table>");
+    Ok(inTable.Page.Contains("[struck through: $400] $450") && Marks(inTable.Log).Any(l => l.Contains("'$400'")), "so does a struck-through figure in a table");
+    var many = Third("<p><s>" + string.Join(" ", Enumerable.Range(1, 15).Select(i => $"word{i}")) + "</s> and the rest.</p>");
+    Ok(Marks(many.Log).Any(l => l.Contains("15 word(s)") && l.Contains("'word12' (the first 12)") && !l.Contains("word13")), "the log gives the first 12 struck-through words and counts them all");
+    var none = Third("<p>I agree to pay <u>$500</u> <ins>now</ins>, [struck through: nothing] $5,000.</p>");
+    Ok(!none.Log.Contains("passage(s) of the email are struck through") && none.Page.Contains("pay $500 now"), "an email with nothing struck through gets no such note, though it may use the same words itself");
+    var hiddenStruck = Third("<p>I agree.</p><div style=\"display:none\"><s>$500</s></div>");
+    Ok(!hiddenStruck.Page.Contains("struck") && !hiddenStruck.Log.Contains("are struck through"), "struck-through words in a hidden passage are hidden words, noted as those are");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

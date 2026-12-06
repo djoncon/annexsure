@@ -30,6 +30,13 @@ public sealed class MailBody
     public List<string> FirstHiddenWords = new();
     public const int HiddenWordsKept = 12;
     /// <summary>
+    /// Passages the email strikes through. The page cannot show the line, so each is written between '[struck through: ' and ']'.
+    /// How many words they hold in all, and the first few as written, for the log.
+    /// </summary>
+    public int StruckPassages, StruckWordCount;
+    public List<string> FirstStruckWords = new();
+    public const string StruckOpens = "[struck through: ", StruckCloses = "]";
+    /// <summary>
     /// Empty, or why the reading of the HTML stopped before its end, in words that follow 'the email's HTML': it opens
     /// an element (a script, say) or a comment and never closes it, or it holds more elements than are read. The rest
     /// of the body was left out.
@@ -130,6 +137,8 @@ public static class MailHtml
     {
         public string Tag = "";
         public bool Bold, Italic, Underline, Mono, Pre;
+        /// <summary>Struck through. An element inside cannot take the line away again.</summary>
+        public bool Struck;
         /// <summary>Not displayed at all: nothing inside it can be shown, whatever its own style says.</summary>
         public bool Gone;
         /// <summary>Not visible. Unlike 'Gone', an element inside it can make itself visible again.</summary>
@@ -180,11 +189,49 @@ public static class MailHtml
                 // Text set as typed keeps the spaces it begins with.
                 runs[0] = runs[0] with { Text = now.Pre ? runs[0].Text.TrimStart('\n') : runs[0].Text.TrimStart(' ', '\n') };
                 runs[^1] = runs[^1] with { Text = runs[^1].Text.TrimEnd(' ', '\n') };
+                MarkStruck();
                 if (pendingBullet.Length > 0) runs.Insert(0, new MailRun(pendingBullet));
                 output.Add(new MailParagraph(runs.ToList(), now.Heading, now.Indent));
                 pendingBullet = "";
             }
             runs.Clear();
+        }
+
+        // Words struck through are set between two marks, since the line itself cannot be drawn. A space at either end of them stays outside the marks.
+        void MarkStruck()
+        {
+            if (!runs.Any(r => r.Struck)) return;
+            var marked = new List<MailRun>();
+            for (int r = 0; r < runs.Count; r++)
+            {
+                if (!runs[r].Struck || runs[r].Text.Trim(' ', '\n', '\u00A0').Length == 0) { marked.Add(runs[r] with { Struck = false }); continue; }
+                int last = r;
+                for (int next = r + 1; next < runs.Count && runs[next].Struck && !runs[next].Text.Contains('\n'); next++) if (runs[next].Text.Trim(' ', '\u00A0').Length > 0) last = next;
+                string first = runs[r].Text, final = runs[last].Text;
+                string lead = first[..(first.Length - first.TrimStart(' ').Length)], trail = final[final.TrimEnd(' ').Length..];
+                if (lead.Length > 0) marked.Add(new MailRun(lead));
+                marked.Add(new MailRun(MailBody.StruckOpens));
+                var whole = new StringBuilder();
+                for (int k = r; k <= last; k++)
+                {
+                    string text = runs[k].Text;
+                    if (k == r) text = text.TrimStart(' ');
+                    if (k == last) text = text.TrimEnd(' ');
+                    marked.Add(runs[k] with { Text = text });
+                    whole.Append(text);
+                }
+                foreach (var word in whole.ToString().Split(new[] { ' ', '\u00A0' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    body.StruckWordCount++;
+                    if (body.FirstStruckWords.Count < MailBody.HiddenWordsKept) body.FirstStruckWords.Add(word);
+                }
+                marked.Add(new MailRun(MailBody.StruckCloses));
+                if (trail.Length > 0) marked.Add(new MailRun(trail));
+                body.StruckPassages++;
+                r = last;
+            }
+            runs.Clear();
+            runs.AddRange(marked);
         }
 
         // Text added to the last run is gathered here and joined to it only when the run is next looked at: an email can
@@ -218,9 +265,9 @@ public static class MailHtml
                 if (afterSpace) text = text.TrimStart(' ');
             }
             if (text.Length == 0) return;
-            if (runs.Count > 0 && runs[^1] is var last && last.Bold == now.Bold && last.Italic == now.Italic && last.Underline == now.Underline && last.Mono == now.Mono)
+            if (runs.Count > 0 && runs[^1] is var last && last.Bold == now.Bold && last.Italic == now.Italic && last.Underline == now.Underline && last.Mono == now.Mono && last.Struck == now.Struck)
                 (tail ??= new StringBuilder(last.Text)).Append(text);
-            else { Settle(); runs.Add(new MailRun(text, now.Bold, now.Italic, now.Underline, now.Mono)); }
+            else { Settle(); runs.Add(new MailRun(text, now.Bold, now.Italic, now.Underline, now.Mono, now.Struck)); }
         }
 
 
@@ -343,7 +390,7 @@ public static class MailHtml
             string style = attributes.GetValueOrDefault("style", "").ToLowerInvariant().Replace(" ", "");
             now = new Element
             {
-                Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Gone = now.Gone, Invisible = now.Invisible, Passage = now.Passage,
+                Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Struck = now.Struck, Gone = now.Gone, Invisible = now.Invisible, Passage = now.Passage,
                 Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkRun = now.LinkRun, LinkOffset = now.LinkOffset, LinkParagraph = now.LinkParagraph,
             };
             var says = Declarations(attributes.GetValueOrDefault("style", ""));
@@ -368,11 +415,13 @@ public static class MailHtml
             // Read from the settings already told apart: looking through the whole style again from each mention of the property took minutes on a long one.
             if (says.GetValueOrDefault("text-decoration") is string decoration) now.Underline = decoration.Contains("underline");
             if (says.GetValueOrDefault("text-decoration-line") is string line) now.Underline = line.Contains("underline");
+            if ((says.GetValueOrDefault("text-decoration") ?? "").Contains("line-through") || (says.GetValueOrDefault("text-decoration-line") ?? "").Contains("line-through")) now.Struck = true;
             switch (tag)
             {
                 case "b": case "strong": now.Bold = true; break;
                 case "i": case "em": case "cite": case "var": now.Italic = true; break;
                 case "u": case "ins": now.Underline = true; break;
+                case "s": case "strike": case "del": now.Struck = true; break;
                 case "code": case "tt": case "kbd": case "samp": now.Mono = true; break;
                 case "pre": now.Mono = true; now.Pre = true; break;
                 case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": now.Heading = tag[1] - '0'; break;

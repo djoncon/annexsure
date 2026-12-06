@@ -7,7 +7,8 @@ namespace AnnexureTools;
 // What an email's PDF is made of. Core decides all of it; the Windows program only draws it.
 
 /// <summary>A stretch of text in one style. A line break inside a paragraph is written as '\n'.</summary>
-public sealed record MailRun(string Text, bool Bold = false, bool Italic = false, bool Underline = false, bool Mono = false);
+/// <param name="Struck">The email strikes these words through. The line is not drawn: the words stand between '[struck through: ' and ']', which are runs of their own.</param>
+public sealed record MailRun(string Text, bool Bold = false, bool Italic = false, bool Underline = false, bool Mono = false, bool Struck = false);
 
 public abstract record MailBlock;
 /// <param name="Heading">0 for ordinary text; 1 to 6 for a heading, 1 the largest.</param>

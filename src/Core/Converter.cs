@@ -385,6 +385,11 @@ public static class Converter
             notes.Add($"{body.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
                 + $"They hold {body.HiddenWordCount:N0} word(s): " + string.Join(", ", body.FirstHiddenWords.Select(w => $"'{w}'"))
                 + (body.HiddenWordCount > body.FirstHiddenWords.Count ? $" (the first {body.FirstHiddenWords.Count})" : "") + ".");
+        // Words struck through are on the page between marks, not with a line through them. A reader must know that, and which they are.
+        if (body.StruckPassages > 0)
+            notes.Add($"CHECK THIS FILE: {body.StruckPassages} passage(s) of the email are struck through. This program cannot draw a line through words, so each is shown on the page as "
+                + $"'{MailBody.StruckOpens}...{MailBody.StruckCloses}'. They hold {body.StruckWordCount:N0} word(s): " + string.Join(", ", body.FirstStruckWords.Select(w => $"'{w}'"))
+                + (body.StruckWordCount > body.FirstStruckWords.Count ? $" (the first {body.FirstStruckWords.Count})" : "") + ". Compare the PDF with the original email.");
         if (body.HiddenPassages > body.HiddenWithWords)
             notes.Add($"{body.HiddenPassages - body.HiddenWithWords} passage(s) that the email marks as not to be displayed, and that hold no words, were left out, as a mail program leaves them out.");
         if (prints.Count > 0)
