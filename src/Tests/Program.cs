@@ -2087,6 +2087,122 @@ Console.WriteLine("--- saved attachments are marked, and Windows is kept from ac
     Ok(!string.Join("\n", plain.Log).Contains("'.attachment'") && string.Join("\n", plain.Log).Contains("marked as having come from the internet"), "an email with only ordinary attachments gets no such warning, and the mark all the same");
 }
 
+Console.WriteLine("--- small inputs that must not take long, or much memory ---");
+{
+    string dir = Path.Combine(root, "emails limits");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    double Took(Action work) { var watch = System.Diagnostics.Stopwatch.StartNew(); try { work(); } catch (ToolException) { } return watch.Elapsed.TotalSeconds; }
+    string Head(string date, string rest) => string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The gate", "Date: " + date, "MIME-Version: 1.0", rest);
+
+    // A time zone given as a name of five letters, which is as long as an offset such as +1100.
+    string fiveLetters = "";
+    (DateTimeOffset? When, bool HasZone) five = (null, false);
+    try { five = EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00 AEDST"); } catch (Exception e) { fiveLetters = e.GetType().Name; }
+    Ok(fiveLetters == "" && five.When == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.Zero) && !five.HasZone,
+       "a date whose time zone is a name of five letters ('AEDST') is read: the time is taken as written, with no zone known" + (fiveLetters == "" ? "" : " - it threw " + fiveLetters));
+    Ok(EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00 +1100") is { HasZone: true } plus && plus.When!.Value.Offset == TimeSpan.FromHours(11)
+       && EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00 -0330").When!.Value.Offset == new TimeSpan(-3, -30, 0) && EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00 GMT").HasZone
+       && !EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00 -0000").HasZone && !EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00 ABCDEFG").HasZone && !EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00").HasZone,
+       "offsets and the zone names this program knows are read as before, and any other name leaves the zone unknown");
+    string aedst = Path.Combine(dir, "Five letters.eml");
+    File.WriteAllText(aedst, Head("Fri, 4 Dec 2026 09:15:00 AEDST", "Content-Type: text/plain; charset=utf-8\r\n\r\nThe gate now closes.\r\n"));
+    var aedstMail = new FakeMail();
+    string aedstLog = string.Join("\n", Converter.Run(new[] { aedst }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 20, 0, 0), aedstMail).Log);
+    Ok(aedstLog.Contains("-> Five letters (from eml).pdf") && !aedstLog.Contains("unexpected error") && aedstMail.Lines(0).Any(l => l.Contains("09:15:00 AEDST")),
+       "an email dated that way is converted, and the page shows the date as the email records it");
+
+    // Dates written to take a long time to read.
+    double nested = Took(() => EmlReader.ParseDate(new string('(', 16_000) + new string(')', 16_000) + " Fri, 4 Dec 2026 09:15:00 +1100"));
+    double spaces = Took(() => EmlReader.ParseDate("Fri" + new string(' ', 80_000)));
+    Ok(nested < 3 && spaces < 3, $"a date with 16,000 remarks one inside another, or a day followed by 80,000 spaces, is read at once (they took {nested:0.0} s and {spaces:0.0} s)");
+    Ok(EmlReader.ParseDate("Fri, 4 Dec 2026 (in the (late) morning) 09:15:00 +1100 (Sydney)").When == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11))
+       && EmlReader.ParseDate("Fri,   4   Dec   2026   09:15:00   +1100").HasZone && EmlReader.ParseDate(new string(' ', 5000) + "Fri, 4 Dec 2026 09:15:00 +1100").When == null,
+       "remarks in brackets and extra spaces in a date are still passed over; a date header far longer than any real one is not read as a date");
+
+    // HTML written to take a long time to read.
+    MailBody? styles = null, comments = null;
+    double manyStyles = Took(() => styles = MailHtml.FromHtml("<p>Dear Sam,</p>" + string.Concat(Enumerable.Repeat("<style></style>", 80_000)) + "<p>Regards, Alex</p>", Array.Empty<MailAttachment>()));
+    double manyComments = Took(() => comments = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("x<!---->", 200_000)), Array.Empty<MailAttachment>()));
+    Ok(manyStyles < 5 && manyComments < 5, $"80,000 empty style sheets, or 200,000 letters each followed by a comment, are read at once (they took {manyStyles:0.0} s and {manyComments:0.0} s)");
+    Ok(styles != null && MailLayout.Text(styles.Blocks).Contains("Regards, Alex") && comments != null && MailLayout.Text(comments.Blocks).Replace("\n", "") == new string('x', 200_000),
+       "and nothing is lost in either: the words after the style sheets are there, and so is every one of the letters");
+
+    // Many attachments of one name.
+    MailAttachment[] Many(Func<int, string> name) => Enumerable.Range(0, 500).Select(i => new MailAttachment(name(i), new byte[] { 1 })).ToArray();
+    List<string> sameNames = new();
+    double distinct = Took(() => AttachmentFiles.Save(Many(i => $"note {i}.txt"), Path.Combine(dir, "distinct")));
+    double same = Took(() => sameNames = AttachmentFiles.Save(Many(_ => "note.txt"), Path.Combine(dir, "same")));
+    Ok(same < distinct * 3 + 1, $"500 attachments that share one name are saved about as quickly as 500 with names of their own ({same:0.0} s against {distinct:0.0} s)");
+    Ok(sameNames.Count == 500 && sameNames[0] == "note.txt" && sameNames[1] == "note (2).txt" && sameNames[499] == "note (500).txt" && sameNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 500
+       && Directory.GetFiles(Path.Combine(dir, "same")).Length == 500,
+       "each is still saved under a name of its own, numbered in order, and none replaces another");
+    string takenDir = Path.Combine(dir, "taken");
+    Directory.CreateDirectory(takenDir);
+    File.WriteAllText(Path.Combine(takenDir, "note.txt"), "already here");
+    File.WriteAllText(Path.Combine(takenDir, "note (2).txt"), "already here too");
+    var beside = AttachmentFiles.Save(new[] { new MailAttachment("note.txt", new byte[] { 1 }), new MailAttachment("NOTE.TXT", new byte[] { 2 }) }, takenDir);
+    Ok(beside.SequenceEqual(new[] { "note (3).txt", "NOTE (4).TXT" }) && File.ReadAllText(Path.Combine(takenDir, "note.txt")) == "already here" && File.ReadAllText(Path.Combine(takenDir, "note (2).txt")) == "already here too",
+       "a file already in the folder is never replaced, and names that differ only in capitals count as one name");
+
+    // More attachments than any real email holds.
+    string crowd = Path.Combine(dir, "Crowd.eml");
+    var parts = new System.Text.StringBuilder();
+    for (int i = 0; i <= Converter.MostAttachments; i++) parts.Append("--mix\r\nContent-Disposition: attachment; filename=a.txt\r\n\r\nx\r\n");
+    File.WriteAllText(crowd, Head("Fri, 4 Dec 2026 09:15:00 +0800", "Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n--mix\r\nContent-Type: text/plain\r\n\r\nMany files are attached.\r\n" + parts + "--mix--\r\n"));
+    var crowdMail = new FakeMail();
+    var crowdRes = Converter.Run(new[] { crowd }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 20, 1, 0), crowdMail);
+    string crowdLog = string.Join("\n", crowdRes.Log);
+    Ok(crowdLog.Contains("NOT CONVERTED: the email holds") && crowdLog.Contains($"{Converter.MostAttachments + 1:N0} attachments") && crowdMail.Pages.Count == 0 && crowdRes.OutputFolder == null
+       && !Directory.EnumerateDirectories(dir, "*attachments*").Any(),
+       "an email with more attachments than this program saves is refused with a plain message that gives the number, and none of them is saved");
+
+    // An Outlook message in which a hundred parts all claim the same megabyte of the file.
+    byte[] big = new byte[1 << 20];
+    var claims = CfbEntry.Storage("Root Entry", new[] { CfbEntry.Stream("Big", big) }.Concat(Enumerable.Range(1, 99).Select(i => CfbEntry.Stream($"S{i:D3}", new byte[5000]))).ToArray());
+    byte[] crafted = CompoundFileWriter.Write(claims);
+    int directoryAt = (int)(BitConverter.ToUInt32(crafted, 48) + 1) * 512;
+    int bigEntry = Enumerable.Range(0, 101).First(i => crafted[directoryAt + i * 128 + 66] == 2 && BitConverter.ToUInt32(crafted, directoryAt + i * 128 + 120) == big.Length);
+    for (int i = 0; i <= 100; i++)
+    {
+        int e = directoryAt + i * 128;
+        if (crafted[e + 66] != 2) continue;
+        Array.Copy(crafted, directoryAt + bigEntry * 128 + 116, crafted, e + 116, 4);
+        Array.Copy(crafted, directoryAt + bigEntry * 128 + 120, crafted, e + 120, 8);
+    }
+    string claimed = "";
+    long held = 0;
+    try { held = CompoundFile.Read(crafted).Children.Sum(c => (long)c.Data.Length); } catch (ToolException e) { claimed = e.Message; }
+    Ok(claimed.Contains("damaged") && claimed.Contains("more than the file holds"),
+       $"an Outlook message whose parts together claim far more than the file holds is refused as damaged, before the memory is taken (a file of {crafted.Length / 1024:N0} KB was read as {held / (1024 * 1024):N0} MB)");
+    Ok(CompoundFile.Read(CompoundFileWriter.Write(claims)).Children.Count == 100, "the same message without the false claims is read in full");
+
+    // A picture that says it is ten dots square and unpacks to fifty megabytes.
+    byte[] Png(int width, int height, byte[] unpacked)
+    {
+        using var packed = new MemoryStream();
+        using (var z = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true)) z.Write(unpacked);
+        var png = new MemoryStream();
+        void Chunk(string kind, byte[] data)
+        {
+            png.Write(new[] { (byte)(data.Length >> 24), (byte)(data.Length >> 16), (byte)(data.Length >> 8), (byte)data.Length });
+            png.Write(System.Text.Encoding.ASCII.GetBytes(kind)); png.Write(data); png.Write(new byte[4]);
+        }
+        png.Write(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10 });
+        Chunk("IHDR", new byte[] { (byte)(width >> 24), (byte)(width >> 16), (byte)(width >> 8), (byte)width, (byte)(height >> 24), (byte)(height >> 16), (byte)(height >> 8), (byte)height, 8, 2, 0, 0, 0 });
+        byte[] all = packed.ToArray();
+        Chunk("IDAT", all[..(all.Length / 2)]); Chunk("IDAT", all[(all.Length / 2)..]);
+        Chunk("IEND", Array.Empty<byte>());
+        return png.ToArray();
+    }
+    byte[] honest = Png(10, 10, new byte[10 * (1 + 10 * 3)]), bomb = Png(10, 10, new byte[50_000_000]);
+    Ok(PictureLimits.WithinItsSize(honest) && !PictureLimits.WithinItsSize(bomb) && bomb.Length < 100_000,
+       $"a PNG that says it is ten dots square and unpacks to fifty megabytes (from a file of {bomb.Length / 1024} KB) is told apart from an honest one, without unpacking the whole of it");
+    Ok(PictureLimits.WithinItsSize(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }) && PictureLimits.WithinItsSize(Array.Empty<byte>()) && !PictureLimits.WithinItsSize(honest[..40])
+       && PictureLimits.WithinItsSize(Png(200, 100, new byte[100 * (1 + 200 * 3)])),
+       "a picture of another kind is not this check's business; a PNG cut short is not passed; a larger honest PNG is");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

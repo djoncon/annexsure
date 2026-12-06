@@ -138,6 +138,7 @@ public static class MailHtml
         var body = new MailBody();
         var output = body.Blocks;
         var runs = new List<MailRun>();
+        StringBuilder? tail = null;
         var open = new List<Element>();
         var lists = new List<(bool Numbered, int Count)>();
         var tables = new List<TableInProgress>();
@@ -147,6 +148,7 @@ public static class MailHtml
         void Flush()
         {
             // Spaces at either end of a paragraph, and paragraphs with nothing to read in them, are dropped.
+            Settle();
             while (runs.Count > 0 && runs[0].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(0);
             while (runs.Count > 0 && runs[^1].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(runs.Count - 1);
             if (runs.Count > 0)
@@ -161,6 +163,14 @@ public static class MailHtml
             runs.Clear();
         }
 
+        // Text added to the last run is gathered here and joined to it only when the run is next looked at: an email can
+        // put a hundred thousand scraps of text into one run, and joining each to all that came before takes far too long.
+        void Settle()
+        {
+            if (tail != null && runs.Count > 0) runs[^1] = runs[^1] with { Text = tail.ToString() };
+            tail = null;
+        }
+
         void Say(string text)
         {
             if (now.Hidden || text.Length == 0) return;
@@ -168,14 +178,16 @@ public static class MailHtml
             if (!now.Pre)
             {
                 text = Regex.Replace(text, @"[ \n\r\f\v]+", " ");
-                bool afterSpace = runs.Count == 0 || runs[^1].Text.EndsWith(' ') || runs[^1].Text.EndsWith('\n');
+                char before = runs.Count == 0 ? ' ' : tail != null ? (tail.Length == 0 ? '\0' : tail[^1]) : runs[^1].Text.Length == 0 ? '\0' : runs[^1].Text[^1];
+                bool afterSpace = before is ' ' or '\n';
                 if (afterSpace) text = text.TrimStart(' ');
             }
             if (text.Length == 0) return;
             if (runs.Count > 0 && runs[^1] is var last && last.Bold == now.Bold && last.Italic == now.Italic && last.Underline == now.Underline && last.Mono == now.Mono)
-                runs[^1] = last with { Text = last.Text + text };
-            else runs.Add(new MailRun(text, now.Bold, now.Italic, now.Underline, now.Mono));
+                (tail ??= new StringBuilder(last.Text)).Append(text);
+            else { Settle(); runs.Add(new MailRun(text, now.Bold, now.Italic, now.Underline, now.Mono)); }
         }
+
 
         void Aside(string text)
         {
@@ -332,6 +344,7 @@ public static class MailHtml
                     break;
                 case "a":
                     now.Link = attributes.GetValueOrDefault("href", "").Trim();
+                    Settle();
                     now.LinkStart = runs.Sum(r => r.Text.Length);
                     break;
                 case "th": now.Bold = true; break;
@@ -353,6 +366,7 @@ public static class MailHtml
                 if (closing.Tag == "a" && !closing.Hidden && closing.Link is { Length: > 0 } link)
                 {
                     // Where a link leads is part of what the email says, so it is written out after the words that carry it.
+                    Settle();
                     string words = string.Concat(runs.Select(r => r.Text));
                     string shown = closing.LinkStart <= words.Length ? words[closing.LinkStart..].Trim() : "";
                     string target = link.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ? link[7..].Split('?')[0] : link;
@@ -453,16 +467,17 @@ public static class MailHtml
             {
                 if (Void.Contains(tag)) continue;
                 // Everything up to the matching end is passed over. With no end, nothing after it is trusted as text.
-                var end = Regex.Match(html[i..], tag == "head" ? @"</head\s*>|<body\b" : $@"</{Regex.Escape(tag)}\s*>", RegexOptions.IgnoreCase);
-                if (!end.Success && html[i..].Trim().Length > 0) body.CutShortBy = $"opens a '{tag}' element and never closes it, so what follows it could not be told apart from it";
-                else if (!NeverWords.Contains(tag) && !now.Hidden && HasWords(end.Success ? html[i..(i + end.Index)] : ""))
+                // The search starts where the element's contents begin, in the email as it stands: no copy of the rest of it is made.
+                var end = EndOf(tag).Match(html, i);
+                if (!end.Success && html.AsSpan(i).Trim().Length > 0) body.CutShortBy = $"opens a '{tag}' element and never closes it, so what follows it could not be told apart from it";
+                else if (!NeverWords.Contains(tag) && !now.Hidden && end.Success && end.Index > i && HasWords(html[i..end.Index]))
                     body.LeftOutElements[tag] = body.LeftOutElements.GetValueOrDefault(tag) + 1;
-                i = !end.Success ? n : i + end.Index + (end.Value.StartsWith("</") ? end.Length : 0);
+                i = !end.Success ? n : end.Index + (end.Value.StartsWith("</") ? end.Length : 0);
                 continue;
             }
             switch (tag)
             {
-                case "br": if (!now.Hidden) { if (runs.Count > 0) runs.Add(new MailRun("\n", now.Bold, now.Italic, now.Underline, now.Mono)); } continue;
+                case "br": if (!now.Hidden) { Settle(); if (runs.Count > 0) runs.Add(new MailRun("\n", now.Bold, now.Italic, now.Underline, now.Mono)); } continue;
                 case "hr": Flush(); if (!now.Hidden) output.Add(new MailRule()); continue;
                 case "img": Picture(attributes); continue;
             }
@@ -484,6 +499,11 @@ public static class MailHtml
     }
 
     const int MostElements = 5_000_000;
+
+    /// <summary>What ends an element that is passed over whole. Each is worked out once.</summary>
+    static readonly Dictionary<string, Regex> Ends = Skipped.ToDictionary(t => t,
+        t => new Regex(t.Equals("head", StringComparison.OrdinalIgnoreCase) ? @"</head\s*>|<body\b" : $@"</{Regex.Escape(t)}\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), StringComparer.OrdinalIgnoreCase);
+    static Regex EndOf(string tag) => Ends[tag];
 
     /// <summary>Whether a piece of HTML holds any words a reader would see, once its elements and anything that is only instructions are taken away.</summary>
     static bool HasWords(string html)

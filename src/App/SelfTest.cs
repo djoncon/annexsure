@@ -108,6 +108,32 @@ public static class SelfTest
                         + (tallCheck.Passed ? $" - the check passed, with all {tallCheck.Words:N0} words counted" : ""));
                     Ok(smallCheck.Passed, "the text of an ordinary table, all of it on the page, is read back in full");
 
+                    // A picture that says it is ten dots square and unpacks to five hundred megabytes: it is turned away before any picture reader is given it.
+                    {
+                        using var packed = new MemoryStream();
+                        using (var z = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+                        {
+                            var zeros = new byte[1 << 20];
+                            for (int i = 0; i < 500; i++) z.Write(zeros);
+                        }
+                        var png = new MemoryStream();
+                        void Chunk(string kind, byte[] data)
+                        {
+                            png.Write(new[] { (byte)(data.Length >> 24), (byte)(data.Length >> 16), (byte)(data.Length >> 8), (byte)data.Length });
+                            png.Write(System.Text.Encoding.ASCII.GetBytes(kind)); png.Write(data); png.Write(new byte[4]);
+                        }
+                        png.Write(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10 });
+                        Chunk("IHDR", new byte[] { 0, 0, 0, 10, 0, 0, 0, 10, 8, 2, 0, 0, 0 });
+                        Chunk("IDAT", packed.ToArray());
+                        Chunk("IEND", Array.Empty<byte>());
+                        long before = GC.GetTotalAllocatedBytes(true);
+                        var watch = System.Diagnostics.Stopwatch.StartNew();
+                        bool drawn = new MailRenderer().CanDraw(png.ToArray());
+                        long taken = (GC.GetTotalAllocatedBytes(true) - before) / (1024 * 1024);
+                        Ok(!drawn && taken < 50 && watch.Elapsed.TotalSeconds < 5,
+                           $"a picture of {png.Length / 1024} KB that unpacks to 500 MB is not drawn, and is turned away without the memory being taken ({taken} MB, {watch.Elapsed.TotalSeconds:0.0} s)");
+                    }
+
                     string mailDir = Path.Combine(dir, "email");
                     Directory.CreateDirectory(mailDir);
                     File.WriteAllText(Path.Combine(mailDir, "Schedule.eml"), string.Join("\r\n",

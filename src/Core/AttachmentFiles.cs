@@ -130,10 +130,20 @@ public static class AttachmentFiles
     {
         string inside = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var saved = new List<string>();
+        // Where the numbering of each name has got to, so that a thousand attachments of one name are not each tried against every number from 2.
+        var next = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var attachment in attachments)
         {
             Directory.CreateDirectory(folder);
-            string path = Path.GetFullPath(Builder.Unique(Path.Combine(folder, SafeName(attachment.Name))));
+            string safe = SafeName(attachment.Name), stem = Path.GetFileNameWithoutExtension(safe), ext = Path.GetExtension(safe);
+            string path;
+            for (int number = next.GetValueOrDefault(safe, 1); ; number++)
+            {
+                path = Path.GetFullPath(Path.Combine(folder, number == 1 ? safe : $"{stem} ({number}){ext}"));
+                if (File.Exists(path) || Directory.Exists(path)) continue;
+                next[safe] = number + 1;
+                break;
+            }
             // SafeName cannot produce a name that leaves the folder. This is checked all the same, at the last moment before writing.
             if (!string.Equals(Path.GetDirectoryName(path) + Path.DirectorySeparatorChar, inside, StringComparison.OrdinalIgnoreCase))
                 throw new ToolException($"an attachment's name would have been written outside its folder, so it was not saved ({SafeName(attachment.Name)})");

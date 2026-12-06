@@ -105,12 +105,17 @@ public static class CompoundFile
         byte[] miniFatBytes = U32(file, 60) >= DifatSector ? Array.Empty<byte>() : Chain(U32(file, 60), -1);
         uint cutoff = U32(file, 56);
 
+        long claimed = 0;
         byte[] StreamData(int id)
         {
             long length = StreamSize(id);
             uint start = U32(directory, id * EntrySize + 116);
             if (length == 0) return Array.Empty<byte>();
             if (length > file.Length) throw Damaged("a part of it claims to be larger than the file");
+            // No two parts share a piece of the file, so together they cannot hold more than the file does. A file can be written
+            // in which hundreds of parts all claim the same piece: read as it asks, a file of a megabyte would take hundreds.
+            claimed += length;
+            if (claimed > file.Length) throw Damaged("its parts together claim more than the file holds");
             if (length >= cutoff) return Chain(start, length);
             var data = new byte[length];
             uint s = start;

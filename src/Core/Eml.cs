@@ -398,10 +398,22 @@ public static class EmlReader
     /// Reads a Date header, such as  Fri, 4 Dec 2026 09:15:00 +1100 . The time comes back with the offset the email
     /// gives. HasZone is false if it gives none (or the '-0000' that means 'not known'): the time is then exactly as written.
     /// </summary>
+    public const int MostDateLength = 1000;
+
     public static (DateTimeOffset? When, bool HasZone) ParseDate(string raw)
     {
-        string s = raw;
-        for (string before = ""; before != s;) { before = s; s = Regex.Replace(s, @"\([^()]*\)", " "); }       // remarks in brackets
+        // No real date is anywhere near this long. One that is was written to waste time, and is not read as a date.
+        if (raw.Length > MostDateLength) return (null, false);
+        // Remarks in brackets are passed over, however many lie one inside another, in one pass. Runs of spaces become one space.
+        var plain = new StringBuilder(raw.Length);
+        int inside = 0;
+        foreach (char c in raw)
+        {
+            if (c == '(') inside++;
+            else if (c == ')' && inside > 0) { if (--inside == 0) plain.Append(' '); }
+            else if (inside == 0) plain.Append(char.IsWhiteSpace(c) ? ' ' : c);
+        }
+        string s = Regex.Replace(plain.ToString(), " {2,}", " ");
         var m = Regex.Match(s, @"^\s*(?:[A-Za-z]{3,9}\.?\s*,?\s*)?(\d{1,2})[\s-]+([A-Za-z]{3,9})\.?[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([+-]\d{4}|[A-Za-z]+)?");
         if (!m.Success || m.Groups[2].Value.Length < 3) return (null, false);
         int month = Array.IndexOf(Months, m.Groups[2].Value[..3].ToLowerInvariant()) + 1;
@@ -414,7 +426,8 @@ public static class EmlReader
         string zone = m.Groups[7].Value;
         bool hasZone = false;
         var offset = TimeSpan.Zero;
-        if (zone.Length == 5 && zone != "-0000")
+        // An offset is a sign and four figures. A name can be five letters long too ('AEDST'), and is not an offset.
+        if (zone.Length == 5 && zone[0] is '+' or '-' && zone != "-0000")
         {
             offset = new TimeSpan(int.Parse(zone[1..3], CultureInfo.InvariantCulture), int.Parse(zone[3..5], CultureInfo.InvariantCulture), 0);
             if (zone[0] == '-') offset = -offset;

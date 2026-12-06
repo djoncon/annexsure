@@ -57,6 +57,8 @@ public static class Converter
     /// <summary>Known, but not converted: there is no way to check one of these for linked content before Word opens it.</summary>
     static readonly HashSet<string> OlderWordTypes = new(StringComparer.OrdinalIgnoreCase) { ".doc", ".rtf" };
 
+    /// <summary>The most attachments saved from one email. No real email comes near it; a file of a megabyte can be written to hold forty thousand.</summary>
+    public const int MostAttachments = 1000;
     static readonly HashSet<string> MailTypes = new(StringComparer.OrdinalIgnoreCase) { ".eml", ".msg" };
 
     /// <summary>True for a file this command deals with, including the kinds it can only explain how to prepare.</summary>
@@ -247,6 +249,8 @@ public static class Converter
     {
         var mail = Path.GetExtension(source).Equals(".msg", StringComparison.OrdinalIgnoreCase) ? MsgReader.Read(source) : EmlReader.Read(source);
         if (renderer == null) throw new ToolException("emails can be turned into PDFs only by the Windows program");
+        if (mail.Attachments.Count > MostAttachments)
+            throw new ToolException($"the email holds {mail.Attachments.Count:N0} attachments, which is more than this program saves from one email ({MostAttachments:N0}), so it was not converted and none was saved");
 
         bool fromHtml = mail.HtmlBody.Trim().Length > 0;
         var body = fromHtml ? MailHtml.FromHtml(mail.HtmlBody, mail.Attachments, renderer.CanDraw, renderer.OnlyFirstFrame) : MailHtml.FromText(mail.TextBody);

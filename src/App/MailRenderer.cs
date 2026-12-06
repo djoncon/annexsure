@@ -25,15 +25,20 @@ public sealed class MailRenderer : IMailRenderer
     const double PageWidthCm = 17.0, PageHeightCm = 24.0;
     const string Mono = WindowsFonts.MonoFamily;
 
-    /// <summary>What each picture asked about became, so that it is worked out once.</summary>
-    readonly Dictionary<byte[], byte[]?> _drawable = new(ReferenceEqualityComparer.Instance);
+    /// <summary>
+    /// What each picture asked about became, so that it is worked out once. It is kept only for as long as the email's own
+    /// copy of the picture is: once an email has been dealt with and its pictures are let go, what was made from them goes
+    /// too, so a long run does not hold every picture it has seen.
+    /// </summary>
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], Known> _known = new();
 
-    /// <summary>The pictures asked about that hold more than one frame.</summary>
-    readonly HashSet<byte[]> _moving = new(ReferenceEqualityComparer.Instance);
+    /// <param name="Made">The picture in a form that can be put on the page, or null.</param>
+    /// <param name="Moving">Whether it holds more than one frame.</param>
+    sealed record Known(byte[]? Made, bool Moving);
 
     public bool CanDraw(byte[] picture) => Drawable(picture) != null;
 
-    public bool OnlyFirstFrame(byte[] picture) => Drawable(picture) != null && _moving.Contains(picture);
+    public bool OnlyFirstFrame(byte[] picture) => Drawable(picture) != null && _known.TryGetValue(picture, out var known) && known.Moving;
 
     public bool CanWrite(int character) => WindowsFonts.CanWrite(character);
 
@@ -43,28 +48,31 @@ public sealed class MailRenderer : IMailRenderer
     /// </summary>
     byte[]? Drawable(byte[] picture)
     {
-        if (_drawable.TryGetValue(picture, out var known)) return known;
+        if (_known.TryGetValue(picture, out var known)) return known.Made;
         byte[]? made = null;
+        bool moving = false;
         try
         {
-            if (SensibleSize(picture))
+            // Asked before any picture reader sees the bytes: a picture that claims to be enormous, or one that unpacks to far more than it claims.
+            if (SensibleSize(picture) && PictureLimits.WithinItsSize(picture))
             {
                 byte[] prepared = Prepared(picture);
                 if (Opens(prepared))
                 {
                     made = prepared;
-                    if (MovingPng(picture)) _moving.Add(picture);
+                    moving = MovingPng(picture);
                 }
                 else
                 {
                     var (png, frames) = ThroughWindows(picture).GetAwaiter().GetResult();
                     if (png != null && Opens(png)) made = png;
-                    if (made != null && frames > 1) _moving.Add(picture);
+                    moving = made != null && frames > 1;
                 }
             }
         }
-        catch { made = null; }
-        return _drawable[picture] = made;
+        catch { made = null; moving = false; }
+        _known.AddOrUpdate(picture, new Known(made, moving));
+        return made;
     }
 
     static bool Opens(byte[] bytes)
