@@ -162,10 +162,11 @@ public static class MsgReader
     /// can say another thing. Spacing and formatting are not compared. What the one drawn has and another lacks is no loss.
     /// </summary>
     /// <returns>The words of 'other', in order, for which no place could be found in 'drawn' after the place of the word before.</returns>
-    static List<string> NotInOrder(string drawn, string other)
+    internal static List<string> NotInOrder(string drawn, string other)
     {
+        // A word here is letters and figures, with a currency mark or a minus sign that stands before a figure: '$500' is not '500', nor is '-500'.
         static List<string> Each(string text) =>
-            System.Text.RegularExpressions.Regex.Matches(text, @"[\p{L}\p{N}]+(?:[.,'\u2019][\p{L}\p{N}]+)*").Select(m => m.Value.ToLowerInvariant()).ToList();
+            System.Text.RegularExpressions.Regex.Matches(text, @"(?:(?<![\p{L}\p{N}])[-\u2212](?=\p{Sc}?\p{N}))?\p{Sc}?[\p{L}\p{N}]+(?:[.,'\u2019][\p{L}\p{N}]+)*").Select(m => m.Value.ToLowerInvariant()).ToList();
         // Where each word is to be found in what was drawn, so that the next place for a word is looked up and not searched for.
         var places = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var shown = Each(drawn);
@@ -191,19 +192,29 @@ public static class MsgReader
         return missing;
     }
 
-    static string HtmlWords(string html) => MailLayout.Text(MailHtml.FromHtml(html, Array.Empty<MailAttachment>()).Blocks);
+    /// <summary>The words of an HTML body alone, without anything this program writes on a page of its own accord (a line for a picture not shown, a link's address, a list's numbers).</summary>
+    internal static string HtmlWords(string html) => MailLayout.Text(MailHtml.FromHtml(html, Array.Empty<MailAttachment>(), wordsOnly: true).Blocks);
 
-    /// <summary>Plain text as Outlook writes it from HTML marks a picture's place as '[cid:...]' and an address as 'mailto:...'. Neither is a word of the email.</summary>
-    static string PlainWords(string plain) =>
-        System.Text.RegularExpressions.Regex.Replace(plain, @"\[cid:[^\]\s]*\]|mailto:", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    /// <summary>
+    /// Plain text as a mail program writes it from HTML marks a picture's place as '[cid:...]' and writes where a link leads after its
+    /// words, as '&lt;https://...&gt;' or '&lt;mailto:...&gt;'. None of these is a word of the email, and the HTML is read without them too.
+    /// </summary>
+    internal static string PlainWords(string plain) =>
+        System.Text.RegularExpressions.Regex.Replace(plain, @"\[cid:[^\]\s]*\]|<(https?|ftp|mailto):[^>\s]*>|mailto:", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <param name="mark">True: the file is marked for checking. False: a plain note.</param>
-    static void NoteDifference(Mail mail, List<string> missing, string other, string drawn, string advice, bool mark = true)
+    /// <param name="drawnWords">The words of the body the page is drawn from.</param>
+    /// <param name="otherWords">The words of the other body. Each is looked for in the other, both ways: a word taken out of one is as much a difference as a word put in.</param>
+    internal static void NoteDifference(Mail mail, string drawnWords, string otherWords, string other, string drawn, string advice, bool mark = true)
     {
-        if (missing.Count == 0) return;
+        var missing = NotInOrder(drawnWords, otherWords);
+        var extra = NotInOrder(otherWords, drawnWords);
+        if (missing.Count == 0 && extra.Count == 0) return;
         const int shown = 12;
-        mail.Notes.Add($"{(mark ? "CHECK THIS FILE: the" : "The")} message holds its body as {other} as well as {drawn}, and the page was drawn from the {drawn}. {missing.Count:N0} word(s) of the {other} are not in the {drawn}, or not in the same order: "
-            + string.Join(", ", missing.Take(shown).Select(w => $"'{w}'")) + (missing.Count > shown ? $" (the first {shown})" : "") + ". " + advice);
+        string Part(List<string> words, string of, string notIn) => words.Count == 0 ? ""
+            : $"{words.Count:N0} word(s) of the {of} are not in the {notIn}, or not in the same order: " + string.Join(", ", words.Take(shown).Select(w => $"'{w}'")) + (words.Count > shown ? $" (the first {shown})" : "") + ". ";
+        mail.Notes.Add($"{(mark ? "CHECK THIS FILE: the" : "The")} message holds its body as {other} as well as {drawn}, and the two do not say the same. "
+            + Part(missing, other, drawn) + Part(extra, drawn, other) + $"The page is drawn from the {drawn}, unless a note here says that it could not be. " + advice);
     }
 
     const string SeeInOutlook = "Open the original in Outlook to see what it shows there.";
@@ -218,14 +229,14 @@ public static class MsgReader
             other = Rtf.ToHtml(rtf) is string wrapped && wrapped.Trim().Length > 0 ? HtmlWords(wrapped) : Rtf.ToText(rtf);
         }
         catch (ToolException) { return; }                               // the rich text cannot be read, so there is nothing to compare; the HTML is whole
-        NoteDifference(mail, NotInOrder(HtmlWords(mail.HtmlBody), other), "rich text", "HTML", SeeInOutlook);
+        NoteDifference(mail, HtmlWords(mail.HtmlBody), other, "rich text", "HTML", SeeInOutlook);
     }
 
     /// <summary>The plain-text body is compared with the HTML that is drawn. A mail program set to show plain text shows the plain text.</summary>
     static void ComparePlain(Mail mail)
     {
         if (mail.HtmlBody.Trim().Length == 0 || mail.TextBody.Trim().Length == 0) return;
-        NoteDifference(mail, NotInOrder(HtmlWords(mail.HtmlBody), PlainWords(mail.TextBody)), "plain text", "HTML", "A mail program set to show plain text shows the plain text. " + SeeInOutlook, mark: false);
+        NoteDifference(mail, HtmlWords(mail.HtmlBody), PlainWords(mail.TextBody), "plain text", "HTML", "A mail program set to show plain text shows the plain text. " + SeeInOutlook, mark: false);
     }
 
     static void Body(Mail mail, Properties p)
@@ -269,7 +280,7 @@ public static class MsgReader
         }
         if (mail.TextBody.Trim().Length == 0) mail.TextBody = words;
         // The page is drawn from the plain text. Rich text that tells it differently is said to.
-        else NoteDifference(mail, NotInOrder(PlainWords(mail.TextBody), words), "rich text", "plain text", SeeInOutlook);
+        else NoteDifference(mail, PlainWords(mail.TextBody), words, "rich text", "plain text", SeeInOutlook);
         if (words.Length > 0)
             mail.Notes.Add("CHECK THIS FILE: the email's formatted body is rich text, which this program does not draw. Its words are shown as plain text, without their formatting, and any pictures or tables in it are not shown.");
     }

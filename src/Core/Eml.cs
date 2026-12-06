@@ -49,6 +49,9 @@ public static class EmlReader
         var body = Walk(top, 0, mail);
         mail.TextBody = body.Text ?? "";
         mail.HtmlBody = body.Html ?? "";
+        // The two versions of the body are compared, as the bodies of an Outlook message are. A mail program set to show plain text shows the plain text.
+        if (mail.TextBody.Trim().Length > 0 && mail.HtmlBody.Trim().Length > 0)
+            MsgReader.NoteDifference(mail, MsgReader.HtmlWords(mail.HtmlBody), MsgReader.PlainWords(mail.TextBody), "plain text", "HTML", "A mail program set to show plain text shows the plain text.", mark: false);
         mail.Notes = mail.Notes.Distinct().ToList();
         return mail;
     }
@@ -147,7 +150,14 @@ public static class EmlReader
             }
             var pieces = parts.Select(p => Walk(p, depth + 1, mail)).ToList();
             if (type == "multipart/alternative")
-                return new Piece(pieces.Select(p => p.Text).FirstOrDefault(t => t != null), pieces.Select(p => p.Html).FirstOrDefault(h => h != null));
+            {
+                // Versions of one body, the fullest last. A mail program shows the last it can, so the last of each kind is the one read here.
+                var plain = pieces.Where(p => p.Text != null).Select(p => p.Text!).ToList();
+                var html = pieces.Where(p => p.Html != null).Select(p => p.Html!).ToList();
+                NotePassedOver(mail, plain, "plain-text", t => t);
+                NotePassedOver(mail, html, "HTML", MsgReader.HtmlWords);
+                return new Piece(plain.LastOrDefault(), html.LastOrDefault());
+            }
             // Any other kind: the parts follow one another. Where some of the body is HTML, a part that is only plain text is carried into the HTML too, so neither version loses it.
             // Each part after the first is marked where it begins, so that it is not read as a continuation of the one before.
             var texts = pieces.Where(p => p.Text != null).Select(p => p.Text!).ToList();
@@ -184,6 +194,30 @@ public static class EmlReader
         bool inline = placing == "inline" || (placing.Length == 0 && contentId.Length > 0);
         mail.Attachments.Add(new MailAttachment(name, content, type, contentId, inline));
         return new Piece(null, null);
+    }
+
+    /// <summary>
+    /// Where an email offers more than one version of a kind, says so: the last is read, and the others are not on the page.
+    /// The file is marked where an earlier one does not say the same as the last, and the words in which it differs are given.
+    /// </summary>
+    static void NotePassedOver(Mail mail, List<string> versions, string kind, Func<string, string> words)
+    {
+        if (versions.Count < 2) return;
+        string last = words(versions[^1]);
+        var theirs = new List<string>();
+        bool lastHasMore = false;
+        foreach (var earlier in versions.Take(versions.Count - 1))
+        {
+            string its = words(earlier);
+            theirs.AddRange(MsgReader.NotInOrder(last, its));
+            lastHasMore |= MsgReader.NotInOrder(its, last).Count > 0;
+        }
+        string opening = $"the email offers {versions.Count} {kind} versions of its body as alternatives to one another. The last is the one read here, as a mail program shows the last, and the {(versions.Count == 2 ? "other was" : "others were")} passed over. ";
+        const int shown = 12;
+        if (theirs.Count == 0 && !lastHasMore) { mail.Notes.Add("T" + opening[1..] + "All hold the same words in the same order."); return; }
+        mail.Notes.Add("CHECK THIS FILE: " + opening + "They do not say the same. "
+            + (theirs.Count > 0 ? $"{theirs.Count:N0} word(s) of a version passed over are not in the last, or not in the same order: " + string.Join(", ", theirs.Take(shown).Select(w => $"'{w}'")) + (theirs.Count > shown ? $" (the first {shown})" : "") + ". " : "")
+            + (lastHasMore ? "The last holds words that a version passed over does not. " : "") + "Compare the PDF with the original email.");
     }
 
     /// <summary>The parts of a multipart body, or null if the dividing line it names appears nowhere.</summary>

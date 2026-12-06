@@ -163,7 +163,8 @@ public static class MailHtml
 
     /// <param name="canDraw">Says whether a picture's bytes can be drawn. Null: every picture can.</param>
     /// <param name="onlyFirstFrame">Says whether a picture holds more than one frame, of which only the first is drawn. Null: none does.</param>
-    public static MailBody FromHtml(string html, IReadOnlyList<MailAttachment> attachments, Func<byte[], bool>? canDraw = null, Func<byte[], bool>? onlyFirstFrame = null)
+    /// <param name="wordsOnly">True: only the email's own words are given, for comparing one body with another. Nothing is added that this program writes of its own accord.</param>
+    public static MailBody FromHtml(string html, IReadOnlyList<MailAttachment> attachments, Func<byte[], bool>? canDraw = null, Func<byte[], bool>? onlyFirstFrame = null, bool wordsOnly = false)
     {
         var body = new MailBody();
         var output = body.Blocks;
@@ -200,7 +201,7 @@ public static class MailHtml
         // Words struck through are set between two marks, since the line itself cannot be drawn. A space at either end of them stays outside the marks.
         void MarkStruck()
         {
-            if (!runs.Any(r => r.Struck)) return;
+            if (wordsOnly || !runs.Any(r => r.Struck)) return;
             var marked = new List<MailRun>();
             for (int r = 0; r < runs.Count; r++)
             {
@@ -274,6 +275,7 @@ public static class MailHtml
         void Aside(string text)
         {
             Flush();
+            if (wordsOnly) return;
             output.Add(new MailParagraph(new List<MailRun> { new(text, Italic: true) }, 0, now.Indent));
         }
 
@@ -438,6 +440,7 @@ public static class MailHtml
                         pendingBullet = list.Numbered ? $"{list.Count + 1}. " : "\u2022 ";
                     }
                     else pendingBullet = "\u2022 ";
+                    if (wordsOnly) pendingBullet = "";
                     break;
                 case "a":
                     now.Link = attributes.GetValueOrDefault("href", "").Trim();
@@ -463,7 +466,7 @@ public static class MailHtml
                 var closing = chain[i];
                 if (closing.Tag is "ul" or "ol" && lists.Count > 0) lists.RemoveAt(lists.Count - 1);
                 if (closing.Tag == "li") pendingBullet = "";
-                if (closing.Tag == "a" && !closing.Hidden && closing.Link is { Length: > 0 } link)
+                if (closing.Tag == "a" && !closing.Hidden && !wordsOnly && closing.Link is { Length: > 0 } link)
                 {
                     // Where a link leads is part of what the email says, so it is written out after the words that carry it.
                     // Only the link's own words are put together, not the whole paragraph each time.

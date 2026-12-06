@@ -890,9 +890,10 @@ Console.WriteLine("--- reading emails (.eml) ---");
     Ok(parts.TextBody == $"The quote is attached.\n\n{Mail.FurtherPartMarker}\n\nSent from the list. Footer added by the server."
        && parts.HtmlBody.Contains($"</html><hr><p><i>{Mail.FurtherPartMarker}</i></p><pre>Sent from the list.") && parts.Notes.Single().Contains("more than one text part"),
        "where that added text begins is marked in both versions, so it is not read as the sender's own words, and the log is told");
-    Ok(!plain.TextBody.Contains(Mail.FurtherPartMarker) && !htmlAndText.TextBody.Contains(Mail.FurtherPartMarker) && !htmlAndText.HtmlBody.Contains(Mail.FurtherPartMarker) && htmlAndText.Notes.Count == 0
+    Ok(!plain.TextBody.Contains(Mail.FurtherPartMarker) && !htmlAndText.TextBody.Contains(Mail.FurtherPartMarker) && !htmlAndText.HtmlBody.Contains(Mail.FurtherPartMarker)
+       && htmlAndText.Notes.Count == 1 && !htmlAndText.Notes[0].StartsWith("CHECK") && htmlAndText.Notes[0].Contains("'plain'") && htmlAndText.Notes[0].Contains("'html'") && !htmlAndText.Notes[0].Contains("more than one text part")
        && htmlAndText.TextBody == "Plain version." && htmlAndText.HtmlBody == "<p>HTML version.</p>" && htmlAndText.Attachments.Single().Name == "Quote.pdf",
-       "an ordinary email, with two versions of one body and an attachment, has no such mark: the two versions are one text, not two");
+       "an ordinary email, with two versions of one body and an attachment, has no such mark: the two versions are one text, not two (its one note is of the word in which the two versions differ)");
     Ok(parts.HtmlBody.Contains("https://example.org/track.gif"), "the HTML is handed on exactly as written, remote picture and all: making it safe is the next step's job, and nothing is fetched here");
     Ok(parts.Attachments.Select(a => a.Name).SequenceEqual(new[] { "inline-logo@example.org.png", "Devis r\u00E9vis\u00E9.pdf", "A very long name for the notes that the sender's mail program split in two.txt", "An earlier message.eml", "unnamed attachment" }),
        "every attachment is listed, with a name in another alphabet or split over several pieces put back together; a picture with no name is given one that says what kind it is");
@@ -1154,7 +1155,7 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     var richOnly = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Bytes(0x1009, MsgMaker.CompressRtf(plainRtf)).Build());
     var badRtf = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Text(0x1000, "Plain words survive.").Bytes(0x1009, new byte[30]).Build());
     Ok(fromRtf.HtmlBody.StartsWith("<html><head>") && fromRtf.HtmlBody.Contains($"<p>{japanese[..2]} {japanese[0]} end</p>") && fromRtf.TextBody == "Caf\u00E9" && fromRtf.Notes.Count == 1,
-       "a message with no HTML body of its own, as Outlook often saves them, has its HTML recovered from inside the packed rich text");
+       "a message with no HTML body of its own, as Outlook often saves them, has its HTML recovered from inside the packed rich text; its plain-text body, which says less, is noted as differing");
     Ok(richOnly.HtmlBody == "" && richOnly.TextBody == "Dear agent,\nThe door still does not lock \u2014 it costs \u00A35." && richOnly.Notes.Any(n => n.StartsWith("CHECK THIS FILE: the email's formatted body is rich text"))
        && badRtf.TextBody == "Plain words survive." && badRtf.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("only the plain-text body is shown")),
        "a body that is rich text and nothing else is shown as its words, and marked to be checked; a formatted body too damaged to unpack leaves the plain text, and is marked too");
@@ -2245,8 +2246,8 @@ Console.WriteLine("--- smaller points: an unexpected stop, leftovers, and bodies
        "where the rich-text body holds words that the HTML body does not, the page is still drawn from the HTML, and the log marks the file and gives the words");
     var agree = Both("<p>Dear Sam,</p><p>I agree to pay <b>$5,000</b>.</p><p>Regards, Alex</p>", @"{\rtf1\ansi Dear Sam,\par I agree to pay {\b $5,000}.\par Regards, Alex}");
     var htmlHasMore = Both("<p>Dear Sam,</p><p>I agree to pay $5,000.</p><p>Regards, Alex</p>", @"{\rtf1\ansi Dear Sam,\par Regards, Alex}");
-    Ok(!agree.Notes.Any(n => n.Contains("rich text")) && !htmlHasMore.Notes.Any(n => n.Contains("rich text")),
-       "where the two say the same, or the HTML says more, there is no such note: nothing the message holds is missing from the page");
+    Ok(!agree.Notes.Any(n => n.Contains("rich text")) && htmlHasMore.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("word(s) of the HTML are not in the rich text") && n.Contains("'agree'")),
+       "where the two say the same there is no such note; where the HTML says more than the rich text, that is a difference too, and the file is marked");
 
     // The folders the self-test leaves in the temporary folder.
     string temp = Path.Combine(dir, "temp");
@@ -2488,7 +2489,7 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
         return read;
     }
     // A difference in the rich text marks the file. One in the plain text is a plain note.
-    bool Says(Mail mail, string which, params string[] words) => mail.Notes.Any(n => n.StartsWith("CHECK THIS FILE") == (which == "of the rich text") && n.Contains(which) && n.Contains("not in the same order") && words.All(n.Contains));
+    bool Says(Mail mail, string which, params string[] words) => mail.Notes.Any(n => n.StartsWith("CHECK THIS FILE") == which.Contains("rich text") && n.Contains(which) && n.Contains("not in the same order") && words.All(n.Contains));
     bool Silent(Mail mail) => !mail.Notes.Any(n => n.Contains("not in the same order"));
 
     // The same words in another order say another thing.
@@ -2505,7 +2506,7 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
     Ok(!plainDiffers.Notes.Any(n => n.StartsWith("CHECK THIS FILE")) && swapped.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) == 1, "the file is marked for rich text in another order, and not for the plain text");
     var plainOnly = Message("<p>Sam owes Alex $5,000.</p>", null, "Alex owes Sam $5,000.");
     var plainExtra = Message("<p>Dear Sam,</p><p>Regards, Alex</p>", null, "Dear Sam,\r\nI agree to pay $5,000.\r\nRegards, Alex");
-    Ok(Says(plainOnly, "of the plain text") && Says(plainExtra, "of the plain text", "'agree'", "'5,000'"), "that holds where the message has no rich text at all, for words in another order and for words the HTML lacks");
+    Ok(Says(plainOnly, "of the plain text") && Says(plainExtra, "of the plain text", "'agree'", "'$5,000'"), "that holds where the message has no rich text at all, for words in another order and for words the HTML lacks");
     var wrappedDiffers = Message(null, @"{\rtf1\ansi\fromhtml1 {\*\htmltag64 <p>}\htmlrtf {\htmlrtf0 Sam owes Alex $5,000.{\*\htmltag72 </p>}\htmlrtf \par}\htmlrtf0 }", "Alex owes Sam $5,000.");
     Ok(wrappedDiffers.HtmlBody.Contains("Sam owes Alex") && Says(wrappedDiffers, "of the plain text"), "and where the HTML drawn is the one wrapped inside the rich text");
 
@@ -2519,8 +2520,8 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
     var htmlMore = Message("<p>Dear Sam,</p><p>I agree to pay $5,000.</p><p>Regards, Alex</p>", @"{\rtf1\ansi Dear Sam,\par Regards, Alex}", "Dear Sam,\r\nRegards, Alex");
     var asOutlookWritesIt = Message("<p>Dear Sam, see <a href=\"https://example.org/lease\">the lease</a> or write to <a href=\"mailto:alex.sample@example.org\">Alex</a>.</p><p><img src=\"cid:image001.png@01DB0000.00000000\"></p><p>Regards, Alex</p>",
         null, "Dear Sam, see the lease<https://example.org/lease> or write to Alex<mailto:alex.sample@example.org>.\r\n\r\n[cid:image001.png@01DB0000.00000000]\r\n\r\nRegards, Alex");
-    Ok(Silent(same) && Silent(htmlMore) && Silent(asOutlookWritesIt),
-       "bodies that say the same raise nothing: not for formatting or spacing, not where the HTML says more (it is what is drawn), and not for the way Outlook writes a link, an address and a picture's place into plain text"
+    Ok(Silent(same) && Silent(asOutlookWritesIt) && Says(htmlMore, "of the HTML are not in the rich text", "'agree'") && Says(htmlMore, "of the HTML are not in the plain text", "'agree'"),
+       "bodies that say the same raise nothing: not for formatting or spacing, and not for the way Outlook writes a link, an address and a picture's place into plain text; where the HTML says more than the others, that is noted as a difference"
        + (Silent(asOutlookWritesIt) ? "" : " - " + asOutlookWritesIt.Notes.FirstOrDefault(n => n.Contains("not in the same order"))));
     string longBody = string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{i} "));
     var big = Message($"<p>{longBody}</p>", @"{\rtf1\ansi " + string.Concat(Enumerable.Range(0, 60_000).Select(i => $"other{i} ")) + "}", string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{59_999 - i} ")));
@@ -2758,6 +2759,60 @@ Console.WriteLine("--- the third review: a page drawn from the plain text keeps 
        "an HTML body cut short keeps its notes too when the page is drawn from the plain text: the hidden words and the passage for one mail program are still named");
     var empty = Third("<html><head><title>The fence</title><style>p { color: red }</style></head><body><!-- nothing here --><br></body></html>", "I agree.");
     Ok(empty.Page.Contains("I agree.") && Marks(empty.Log).Count == 0 && empty.Log.Contains("drawn from the email's plain-text body"), "an HTML body with no words in it at all is no cause for a mark: the page is drawn from the plain text, as before");
+}
+
+Console.WriteLine("--- the third review: an email with several versions of its body ---");
+{
+    string dir = Path.Combine(root, "third alternatives");
+    Directory.CreateDirectory(dir);
+    int made = 0;
+    // An email whose body is offered in the versions given, in order: each is (kind, text).
+    (string Page, string Log, Mail Read) Offer(params (string Kind, string Body)[] versions)
+    {
+        string path = Path.Combine(dir, $"Versions {++made}.eml");
+        var lines = new List<string> { "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+            "Content-Type: multipart/alternative; boundary=\"alt\"", "" };
+        foreach (var v in versions) lines.AddRange(new[] { "--alt", $"Content-Type: text/{v.Kind}; charset=utf-8", "", v.Body });
+        lines.AddRange(new[] { "--alt--", "" });
+        File.WriteAllText(path, string.Join("\r\n", lines));
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 0, 0).AddMinutes(made), mail);
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), EmlReader.Read(path));
+    }
+    var twoHtml = Offer(("html", "<p>I agree to pay $500.</p>"), ("html", "<p>I agree to pay $5,000.</p>"));
+    Ok(twoHtml.Page.Contains("I agree to pay $5,000.") && !twoHtml.Page.Contains("$500."), "of two HTML versions of an email's body that differ, the last is drawn, as a mail program shows the last");
+    Ok(Marks(twoHtml.Log).Any(l => l.Contains("2 HTML versions") && l.Contains("the last") && l.Contains("'$500'")), "and the log marks the file, says that an earlier version was passed over, and gives the words in which it differs");
+    var threeHtml = Offer(("html", "<p>First: no.</p>"), ("plain", "Third: yes."), ("html", "<p>Second: perhaps.</p>"), ("html", "<p>Third: yes.</p>"));
+    Ok(threeHtml.Page.Contains("Third: yes.") && !threeHtml.Page.Contains("perhaps") && Marks(threeHtml.Log).Any(l => l.Contains("3 HTML versions") && l.Contains("'first'") && l.Contains("'perhaps'")),
+       "of three, with a plain version among them, the last is drawn and the words of both the others are given");
+    var twoPlain = Offer(("plain", "I agree to pay $500."), ("plain", "I agree to pay $5,000."));
+    Ok(twoPlain.Page.Contains("I agree to pay $5,000.") && !twoPlain.Page.Contains("$500.") && Marks(twoPlain.Log).Any(l => l.Contains("2 plain-text versions") && l.Contains("'$500'")), "the same holds for two plain-text versions with no HTML");
+    var twice = Offer(("html", "<p>I agree to pay $5,000.</p>"), ("html", "<div><b>I agree</b> to pay $5,000.</div>"));
+    Ok(Marks(twice.Log).Count == 0 && twice.Log.Contains("2 HTML versions") && twice.Log.Contains("the same words"), "two HTML versions that say the same words in the same order get a plain note, and the file is not marked");
+
+    // The plain and the HTML version are compared, as the bodies of an Outlook message are.
+    bool Differs((string Page, string Log, Mail Read) d, params string[] words) => !Marks(d.Log).Any(l => l.Contains("not in the same order"))
+        && d.Log.Split('\n').Any(l => l.Contains("plain text as well as HTML") && l.Contains("not in the same order") && words.All(l.Contains));
+    var oneWord = Offer(("plain", "I do agree."), ("html", "<p>I do not agree.</p>"));
+    Ok(oneWord.Page.Contains("I do not agree.") && Differs(oneWord, "1 word(s) of the HTML are not in the plain text", "'not'"),
+       "a plain-text version that is the HTML with one word taken out ('not') is noted, in a plain note that gives the word");
+    var other = Offer(("plain", "I agree to nothing."), ("html", "<p>I agree.</p>"));
+    Ok(Differs(other, "2 word(s) of the plain text are not in the HTML", "'to'", "'nothing'"), "so is a plain-text version that says more than the HTML");
+    var pounds = Offer(("plain", "Pay \u00A3500 by Friday."), ("html", "<p>Pay $500 by Friday.</p>"));
+    var minus = Offer(("plain", "The balance is 500."), ("html", "<p>The balance is -500.</p>"));
+    Ok(Differs(pounds, "'\u00A3500'", "'$500'") && Differs(minus, "'-500'"), "and one in which only a currency mark or a minus sign differs");
+    var same = Offer(("plain", "Dear Sam,\r\n\r\n* Rent: $400\r\n* Bond: $1,600\r\n\r\nSee the lease <https://example.org/lease>.\r\n\r\nRegards, Alex"),
+        ("html", "<p>Dear Sam,</p><ul><li>Rent: <b>$400</b></li><li>Bond: $1,600</li></ul><p>See <a href=\"https://example.org/lease\">the lease</a>.</p><img src=\"https://example.org/logo.png\" alt=\"\"><p>Regards, Alex</p>"));
+    Ok(!same.Log.Contains("not in the same order") || same.Log.Split('\n').Where(l => l.Contains("not in the same order")).All(l => !l.Contains("picture") && !l.Contains("'rent'") && !l.Contains("of the HTML are not in the plain text")),
+       "where the two say the same, nothing the program itself writes on the page (the line for a picture not shown, a list's bullets, a link's address) is counted as a difference in the HTML");
+
+    // An Outlook message: rich text that is the HTML with one word taken out marks the file.
+    string msg = Path.Combine(dir, "One word.msg");
+    File.WriteAllBytes(msg, new MsgMaker().Text(0x0037, "The fence").Text(0x1000, "I do not agree.").Bytes(0x1013, System.Text.Encoding.UTF8.GetBytes("<p>I do not agree.</p>")).Number(0x3FDE, 65001)
+        .Bytes(0x1009, MsgMaker.CompressRtf(System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi I do agree.}"))).Build());
+    var oneOut = MsgReader.Read(msg);
+    Ok(oneOut.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("rich text") && n.Contains("1 word(s) of the HTML are not in the rich text") && n.Contains("'not'")),
+       "in an Outlook message, rich text that is the HTML with one word taken out ('not') marks the file and gives the word");
 }
 
 Console.WriteLine("--- emoji ---");
