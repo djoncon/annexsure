@@ -43,7 +43,7 @@ public static class Cli
     {
         output.WriteLine();
         output.WriteLine("Stopped by an unexpected error. Your source files have not been changed.");
-        output.WriteLine($"What went wrong: {e.GetType().Name}: {MailSymbols.Whole(e.Message.Split('\n')[0].Trim())}");
+        output.WriteLine($"What went wrong: {e.GetType().Name}: {LogText.Line(e.Message.Split('\n')[0].Trim())}");
         return 3;
     }
 

@@ -67,7 +67,7 @@ public static class Converter
         if (files.Count == 0)
         {
             log.Add("No emails (.eml, .msg) were found. Nothing was converted.");
-            return new ConvertResult(1, null, log);
+            return Finished(log, 1, null);
         }
         // Decided once, before anything is converted, so that a mistyped zone stops the run and is not found out file by file.
         MailZone? zone = null;
@@ -111,8 +111,8 @@ public static class Converter
         string logFault = "";
         void Save()
         {
-            // Half an emoji left by itself (in a damaged email, say) cannot be written to a file: it is replaced by the mark for 'not a character'.
-            for (int i = saved; i < log.Count; i++) log[i] = MailSymbols.Whole(log[i]);
+            // Every line passes through the one function that makes it fit to be a line: nothing an email says of itself can end one line and begin another.
+            for (int i = saved; i < log.Count; i++) log[i] = LogText.Line(log[i]);
             if (!ownFolder) return;
             try
             {
@@ -210,13 +210,13 @@ public static class Converter
             {
                 using (var file = new StreamWriter(new FileStream(alone, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
                     foreach (var line in log) file.WriteLine(line);
-                return new ConvertResult(1, null, log, alone);
+                return Finished(log, 1, null, alone);
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
                 log.Add("");
                 log.Add($"This log could not be saved as a file beside the sources ({e.Message}). It is shown here only.");
-                return new ConvertResult(1, null, log);
+                return Finished(log, 1, null);
             }
         }
         if (logFault.Length > 0)
@@ -224,7 +224,14 @@ public static class Converter
             log.Add("");
             log.Add($"The last part of this log could not be saved to '{logFile}' ({logFault}). It is shown here in full.");
         }
-        return new ConvertResult(failed == 0 ? 0 : 1, outDir, log, logFile);
+        return Finished(log, failed == 0 ? 0 : 1, outDir, logFile);
+    }
+
+    /// <summary>The result of a run. Every line of its log, also one added after the log was last saved, has passed through LogText.Line.</summary>
+    static ConvertResult Finished(List<string> log, int exitCode, string? outputFolder, string? logFile = null)
+    {
+        for (int i = 0; i < log.Count; i++) log[i] = LogText.Line(log[i]);
+        return new ConvertResult(exitCode, outputFolder, log, logFile);
     }
 
     /// <summary>

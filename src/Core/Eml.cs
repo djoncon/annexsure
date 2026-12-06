@@ -181,7 +181,7 @@ public static class EmlReader
                 if (declared.Success) charset = declared.Groups[1].Value;
             }
             string text = Charsets.Decode(content, charset, out bool unknown);
-            if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ('{charset}'). It was read as Western European, so some letters may be wrong.");
+            if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ({LogText.Quoted(charset)}). It was read as Western European, so some letters may be wrong.");
             return type == "text/plain" ? new Piece(Newlines(text), null) : new Piece(null, text);
         }
 

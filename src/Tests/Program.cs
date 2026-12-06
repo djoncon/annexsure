@@ -1181,7 +1181,7 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
        "an email attached to an email is listed by name (its subject, if it has no other) as an attached email that was not extracted, with a note to open the original in Outlook; nothing of it is saved");
     Ok(outerBytes.Length > 8_000_000 && BitConverter.ToUInt32(outerBytes, 72) >= 1 && outer.Attachments[3].Name == "Scan of the lease.bin" && outer.Attachments[3].Data.SequenceEqual(bigFile) && outer.Subject == whole.Subject && outer.HtmlBody == htmlBody,
        "an 8 MB attachment, in a message large enough to need the extra layer of the storage format, comes out byte for byte");
-    Ok(outer.Attachments[4].Name == "On the shared drive.docx" && outer.Attachments[4].Data.Length == 0 && outer.Attachments[4].Note.StartsWith("CHECK THIS FILE: the email holds only a link to this attachment (S:\\Shared\\On the shared drive.docx)"),
+    Ok(outer.Attachments[4].Name == "On the shared drive.docx" && outer.Attachments[4].Data.Length == 0 && outer.Attachments[4].Note.StartsWith("CHECK THIS FILE: the email holds only a link to this attachment ('S:\\Shared\\On the shared drive.docx')"),
        "an attachment the email only points to is listed, with a note that there was nothing to save");
 
     // Files that are not messages, and saving.
@@ -2813,6 +2813,63 @@ Console.WriteLine("--- the third review: an email with several versions of its b
     var oneOut = MsgReader.Read(msg);
     Ok(oneOut.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("rich text") && n.Contains("1 word(s) of the HTML are not in the rich text") && n.Contains("'not'")),
        "in an Outlook message, rich text that is the HTML with one word taken out ('not') marks the file and gives the word");
+}
+
+Console.WriteLine("--- the third review: nothing in an email can write a line of the log ---");
+{
+    string dir = Path.Combine(root, "third forged lines");
+    Directory.CreateDirectory(dir);
+    int made = 0;
+    // Converts the file and gives back the log three ways: as shown, as written to the file, and as the command line prints it.
+    (List<string> Shown, string[] Written, string Screen) Log(string name, byte[] file)
+    {
+        string own = Path.Combine(dir, $"case {++made}");
+        Directory.CreateDirectory(own);
+        string path = Path.Combine(own, name);
+        File.WriteAllBytes(path, file);
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 15, 0, 0), new FakeMail());
+        var screen = new StringWriter();
+        Cli.Run(new[] { "convert", path }, new FakeEngine(), screen, null, null, new FakeMail());
+        return (res.Log, res.LogFile == null ? Array.Empty<string>() : File.ReadAllLines(res.LogFile), screen.ToString());
+    }
+    // A log is sound if it has one count line, no line the email wrote for itself, and no character that breaks a line or steers a screen.
+    bool Breaks(char c) => char.IsControl(c) || c is '\u2028' or '\u2029' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
+    string Unsound((List<string> Shown, string[] Written, string Screen) log, string forged)
+    {
+        if (log.Written.Length != log.Shown.Count) return $"the file has {log.Written.Length} lines and the log {log.Shown.Count}";
+        if (log.Shown.Any(l => l.Any(Breaks))) return "a line of the log holds a character that breaks a line";
+        if (log.Written.Count(l => l.StartsWith("Converted:")) != 1 || log.Written.Any(l => l.TrimStart().StartsWith(forged))) return "the file holds a line the email wrote";
+        var onScreen = log.Screen.Replace("\r\n", "\n").Split('\n');
+        if (onScreen.Count(l => l.StartsWith("Converted:")) != 1 || onScreen.Any(l => l.TrimStart().StartsWith(forged)) || log.Screen.Any(c => c is not ('\r' or '\n') && Breaks(c))) return "the screen shows a line the email wrote";
+        return "";
+    }
+    const string forgedLines = "\r\n\r\nConverted: 99.  Not converted: 0.\r\n\r\nInvented.eml\r\n  -> Invented (from eml).pdf (1 page(s))  0000";
+    byte[] Linked(string path) => new MsgMaker().Text(0x0037, "The fence").Text(0x1000, "The file is on the shared drive.").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\n").LinkedAttachment("On the shared drive.pdf", path).Build();
+    var forged = Log("Linked.msg", Linked(@"S:\Shared\lease.pdf" + forgedLines));
+    string fault = Unsound(forged, "-> Invented");
+    Ok(fault == "" && forged.Shown.Any(l => l.Contains("only a link to this attachment") && l.Contains("lease.pdf") && l.Contains("Converted: 99.")),
+       "an Outlook message whose linked attachment's path holds line breaks and made-up log lines ('Converted: 99.') adds no line to the log: the path is given on its one line" + (fault == "" ? "" : " - " + fault));
+    byte[] Charset(string name) => System.Text.Encoding.Latin1.GetBytes(string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800",
+        "MIME-Version: 1.0", $"Content-Type: text/plain; charset=\"{name}\"", "", "I agree.", ""));
+    var bare = Log("Charset.eml", Charset("x-none\rConverted: 99.  Not converted: 0.\r  -> Invented (from eml).pdf"));
+    fault = Unsound(bare, "-> Invented");
+    Ok(fault == "" && bare.Shown.Any(l => l.Contains("character set this program does not know") && l.Contains("x-none")),
+       "nor does an .eml whose character set's name holds a bare carriage return and the same made-up lines" + (fault == "" ? "" : " - " + fault));
+    var others = new (string Name, string Breaker)[] { ("a line feed", "\n"), ("a form feed", "\f"), ("a vertical tab", "\v"), ("the 'next line' character", "\u0085"), ("the line separator", "\u2028"), ("the paragraph separator", "\u2029"),
+        ("an escape that clears a screen", "\u001B[2J\u001B[H"), ("a backspace", "\b\b\b\b"), ("a right-to-left override", "\u202E"), ("a null", "\0") };
+    var unsound = others.Select(o => (o.Name, Fault: Unsound(Log("Linked.msg", Linked(@"S:\Shared\lease.pdf" + o.Breaker + "Converted: 99.  Not converted: 0." + o.Breaker + "  -> Invented (from eml).pdf")), "-> Invented"))).Where(o => o.Fault != "").ToList();
+    Ok(unsound.Count == 0, "the same holds for every other character that ends a line or steers a screen: a line feed, a form feed, a vertical tab, 'next line', the line and paragraph separators, an escape, a backspace, a right-to-left override, a null"
+        + (unsound.Count == 0 ? "" : " - " + string.Join(" | ", unsound.Select(o => $"{o.Name}: {o.Fault}"))));
+    // Where the email cannot be converted at all, what it says of itself reaches the log through the failure message.
+    byte[] nested = System.Text.Encoding.Latin1.GetBytes(string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+        "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain", "", "I agree.", "--mix", "Content-Type: application/pdf",
+        "Content-Disposition: attachment; filename*=UTF-8''lease%0D%0AConverted%3A%2099.%20%20Not%20converted%3A%200.%0D%0A%20%20-%3E%20Invented.pdf", "", "An invented lease.", "--mix--", ""));
+    var named = Log("Named.eml", nested);
+    fault = Unsound(named, "-> Invented");
+    Ok(fault == "" && named.Shown.Any(l => l.Contains("named '") && l.Contains("Converted: 99.")), "and for an attachment whose name, as the email gives it, holds line breaks: the log gives the name on one line" + (fault == "" ? "" : " - " + fault));
+    Ok(LogText.Line("a\r\nb\tc\u2028d\u001Be\u202Ef") == "a  b c d e f" && LogText.Line("plain words, 100% so") == "plain words, 100% so" && LogText.Quoted("  x\ny  ") == "'x y'"
+       && LogText.Quoted(new string('w', 500)).Length == LogText.Longest + 2 + " (cut short)".Length && LogText.Quoted(null) == "''",
+       "the one function every line of the log passes through turns each such character into a space; a string quoted from an email is also trimmed, kept to 200 characters, and set in quotation marks");
 }
 
 Console.WriteLine("--- emoji ---");

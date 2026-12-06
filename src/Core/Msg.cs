@@ -309,7 +309,7 @@ public static class MsgReader
             else note = "CHECK THIS FILE: this attachment is an object placed in the email by another program, not a file. It could not be saved.";
         }
         else if (method is 2 or 3 or 4 or 7 && data.Length == 0)
-            note = $"CHECK THIS FILE: the email holds only a link to this attachment ({a.First(0x370D, 0x3708)}), not the file itself. There was nothing to save.";
+            note = $"CHECK THIS FILE: the email holds only a link to this attachment ({LogText.Quoted(a.First(0x370D, 0x3708))}), not the file itself. There was nothing to save.";
         // Outlook can give an ordinary attachment a content ID as well. It belongs in the body only if the body uses it.
         bool inline = contentId.Length > 0 && htmlBody.Contains("cid:" + contentId, StringComparison.OrdinalIgnoreCase);
         return new MailAttachment(name.Length > 0 ? name : AttachmentFiles.Unnamed, data, type, contentId, inline, note, attachedEmail);
