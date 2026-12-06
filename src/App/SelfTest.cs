@@ -218,7 +218,8 @@ public static class SelfTest
                     {
                         output.WriteLine();
                         output.WriteLine("The next part starts Microsoft Word, hidden, to convert an invented letter, and closes it again.");
-                        output.WriteLine("It reads Word's own settings before and after, to see that none has changed. It changes none of them.");
+                        output.WriteLine("It reads the values Word keeps in the registry under its Options and Security keys, before and after, to see");
+                        output.WriteLine("that none has changed. It changes none of them. It does not look at Word's other settings.");
                         output.WriteLine("To leave this part out, run: Annexsure selftest --no-word");
                         string wordDir = Path.Combine(dir, "word");
                         Directory.CreateDirectory(wordDir);
@@ -238,6 +239,9 @@ public static class SelfTest
                         string printBefore = Builder.Sha256(letter);
                         int wordsBefore = System.Diagnostics.Process.GetProcessesByName("WINWORD").Length;
                         var settingsBefore = WordSettings();
+                        var dataBefore = WordSettings("Data");
+                        string normal = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "Templates", "Normal.dotm");
+                        DateTime? normalBefore = File.Exists(normal) ? File.GetLastWriteTimeUtc(normal) : null;
                         var wordRun = Converter.Run(new[] { wordDir }, engine, word, new ConvertOptions(), null, null);
                         var settingsAfter = WordSettings();
                         string wordLog = string.Join("\n", wordRun.Log);
@@ -249,8 +253,21 @@ public static class SelfTest
                            letterText.Length == 0 ? "the letter's PDF was made (its text is stored in a way this check does not read, so the date in it was not checked)"
                                : "the date field shows the date last saved (1 January 2020), not today's: the field was locked before Word opened the copy");
                         var differing = settingsBefore.Keys.Union(settingsAfter.Keys).Where(k => settingsBefore.GetValueOrDefault(k) != settingsAfter.GetValueOrDefault(k)).OrderBy(k => k, StringComparer.Ordinal).ToList();
-                        Ok(differing.Count == 0, $"none of Word's own saved settings was changed by the conversion: all {settingsBefore.Count} values under Word's Options and Security are as they were"
+                        // The message says what was compared and no more. Word keeps settings in other places too, and those are not part of this check.
+                        Ok(differing.Count == 0, $"the {settingsBefore.Count} values Word keeps for this user in the registry under its Options and Security keys "
+                            + @"(HKEY_CURRENT_USER\Software\Microsoft\Office\<version>\Word\Options and ...\Word\Security) are each the same after the conversion as before it. "
+                            + "Nothing else was compared: not Word's other keys, not settings shared by all of Office, not settings made by policy, and not the Normal template"
                             + (differing.Count == 0 ? "" : " - changed: " + string.Join(", ", differing.Take(8))));
+                        // Two more places, looked at and reported but not made a condition: Word writes to both of its own accord on closing.
+                        var dataAfter = WordSettings("Data");
+                        int dataChanged = dataBefore.Keys.Union(dataAfter.Keys).Count(k => dataBefore.GetValueOrDefault(k) != dataAfter.GetValueOrDefault(k));
+                        output.WriteLine(dataBefore.Count + dataAfter.Count == 0 ? "NOTE  Word keeps nothing under its Data key for this user, so there was nothing there to look at."
+                            : dataChanged == 0 ? $"NOTE  For information, not part of the check: the {dataBefore.Count} value(s) under Word's Data key, where Word keeps many options as one value, are also the same as before."
+                            : $"NOTE  For information, not part of the check: {dataChanged} value(s) under Word's Data key differ from before. Word writes there of its own accord when it closes (the size and place of its window, among other things), so this alone does not show that a setting was changed.");
+                        DateTime? normalAfter = File.Exists(normal) ? File.GetLastWriteTimeUtc(normal) : null;
+                        output.WriteLine(normalBefore == null && normalAfter == null ? "NOTE  For information, not part of the check: there is no Normal template where Word ordinarily keeps it, before or after."
+                            : normalBefore == normalAfter ? "NOTE  For information, not part of the check: the Normal template was not written to during the conversion."
+                            : "NOTE  For information, not part of the check: the Normal template was written to, or made, during the conversion. Compare it with a copy if that matters.");
                         Ok(System.Diagnostics.Process.GetProcessesByName("WINWORD").Length == wordsBefore, "the copy of Word that was started for the conversion is closed again");
                     }
                 }
@@ -277,12 +294,11 @@ public static class SelfTest
         return failed == 0 ? 0 : 1;
     }
 
-    /// <summary>True if the program holds a library of this name.</summary>
     /// <summary>
-    /// Every value Word keeps from one use to the next under its Options and Security settings, for every version of Office this
-    /// user has, each reduced to a fingerprint. Read only: nothing is written.
+    /// Every value Word keeps in the registry for this user under the keys named (its Options and Security keys where none is named),
+    /// for every version of Office the user has, each reduced to a fingerprint. Read only: nothing is written.
     /// </summary>
-    static Dictionary<string, string> WordSettings()
+    static Dictionary<string, string> WordSettings(params string[] keys)
     {
         var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         void Walk(Microsoft.Win32.RegistryKey key, string path)
@@ -304,7 +320,7 @@ public static class SelfTest
             using var office = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office", false);
             if (office == null) return found;
             foreach (string version in office.GetSubKeyNames())
-                foreach (string part in new[] { "Options", "Security" })
+                foreach (string part in keys.Length > 0 ? keys : new[] { "Options", "Security" })
                 {
                     using var key = office.OpenSubKey(version + @"\Word\" + part, false);
                     if (key != null) Walk(key, version + @"\Word\" + part);
@@ -314,6 +330,7 @@ public static class SelfTest
         return found;
     }
 
+    /// <summary>True if the program holds a library of this name.</summary>
     static bool CanLoad(string library)
     {
         try { System.Reflection.Assembly.Load(new System.Reflection.AssemblyName(library)); return true; }
