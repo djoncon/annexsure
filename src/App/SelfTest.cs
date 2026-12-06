@@ -11,7 +11,7 @@ namespace AnnexureTools.App;
 /// </summary>
 public static class SelfTest
 {
-    public static int Run(PdfSharpEngine engine, TextWriter output)
+    public static int Run(PdfSharpEngine engine, TextWriter output, bool withWord = true)
     {
         int failed = 0;
         void Ok(bool cond, string what) { output.WriteLine((cond ? "PASS  " : "FAIL  ") + what); if (!cond) failed++; }
@@ -193,9 +193,14 @@ public static class SelfTest
                 // A Word document, converted by the Word on this computer if it has one. Word's own saved settings are read before and after.
                 {
                     var word = new WordConverter();
-                    if (!word.Installed) output.WriteLine("SKIP  Word is not installed on this computer, so the conversion of a Word document was not tried.");
+                    if (!withWord) output.WriteLine("SKIP  The conversion of a Word document was left out, as asked with '--no-word'. Word was not started and its settings were not read.");
+                    else if (!word.Installed) output.WriteLine("SKIP  Word is not installed on this computer, so the conversion of a Word document was not tried.");
                     else
                     {
+                        output.WriteLine();
+                        output.WriteLine("The next part starts Microsoft Word, hidden, to convert an invented letter, and closes it again.");
+                        output.WriteLine("It reads Word's own settings before and after, to see that none has changed. It changes none of them.");
+                        output.WriteLine("To leave this part out, run: Annexsure selftest --no-word");
                         string wordDir = Path.Combine(dir, "word");
                         Directory.CreateDirectory(wordDir);
                         string letter = Path.Combine(wordDir, "Invented letter.docx");

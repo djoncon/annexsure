@@ -17,8 +17,9 @@ Action<string> open = folder =>
 int code = Cli.Guarded(() =>
 {
     using var engine = new PdfSharpEngine();
-    if (list.Count == 1 && list[0].Equals("selftest", StringComparison.OrdinalIgnoreCase))
-        return SelfTest.Run(engine, Console.Out);
+    // 'selftest --no-word' leaves out the part that starts Word.
+    if (list.Count is 1 or 2 && list[0].Equals("selftest", StringComparison.OrdinalIgnoreCase) && (list.Count == 1 || list[1].Equals("--no-word", StringComparison.OrdinalIgnoreCase)))
+        return SelfTest.Run(engine, Console.Out, withWord: list.Count == 1);
     if (list.Count is 1 or 2 && list[0].Equals("sample", StringComparison.OrdinalIgnoreCase))
         return Sample.Run(engine, Console.Out, list.Count == 2 ? list[1] : null, programFolder, open);
     return Cli.Run(list.ToArray(), engine, Console.Out, open, programFolder, new WordConverter(), new MailRenderer());
