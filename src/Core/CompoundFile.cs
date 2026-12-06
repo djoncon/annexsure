@@ -125,31 +125,44 @@ public static class CompoundFile
             return data;
         }
 
-        var seen = new HashSet<uint>();
-        CfbEntry Load(uint id)
-        {
-            int at = (int)id * EntrySize;
-            int nameBytes = Math.Clamp(U16(directory, at + 64) - 2, 0, 62) & ~1;
-            var entry = new CfbEntry { Name = Encoding.Unicode.GetString(directory, at, nameBytes), IsStorage = directory[at + 66] is 1 or 5 };
-            if (entry.IsStorage) Siblings(U32(directory, at + 76), entry.Children, 0);
-            else entry.Data = StreamData((int)id);
-            return entry;
-        }
-        // The entries of one storage are kept as a tree, joined left and right.
-        void Siblings(uint id, List<CfbEntry> into, int depth)
-        {
-            if (id == NoStream) return;
-            if (id >= count || !seen.Add(id) || depth > 4096) throw Damaged("its list of contents is tangled");
-            int at = (int)id * EntrySize;
-            Siblings(U32(directory, at + 68), into, depth + 1);
-            if (directory[at + 66] is 1 or 2) into.Add(Load(id));
-            Siblings(U32(directory, at + 72), into, depth + 1);
-        }
-        seen.Add(0);
+        // The contents are walked with lists kept here, never by a routine calling itself: a file can be made with thousands
+        // of storages each inside the last, and following those by calling deeper and deeper would end the program outright.
+        var seen = new HashSet<uint> { 0 };
         var root = new CfbEntry { Name = "Root Entry", IsStorage = true };
-        Siblings(U32(directory, 76), root.Children, 0);
+        var storages = new Stack<(CfbEntry Storage, uint First, int Depth)>();
+        storages.Push((root, U32(directory, 76), 0));
+        while (storages.Count > 0)
+        {
+            var (storage, first, depth) = storages.Pop();
+            if (depth > MostNesting) throw Damaged($"its storages lie more than {MostNesting} deep, one inside another, which no real message's do");
+            // The entries of one storage are kept as a tree, joined left and right. They are taken left to right.
+            var above = new Stack<uint>();
+            uint id = first;
+            while (id != NoStream || above.Count > 0)
+            {
+                for (; id != NoStream; id = U32(directory, (int)id * EntrySize + 68))
+                {
+                    if (id >= count || !seen.Add(id)) throw Damaged("its list of contents is tangled");
+                    above.Push(id);
+                }
+                uint here = above.Pop();
+                int at = (int)here * EntrySize;
+                if (directory[at + 66] is 1 or 2)
+                {
+                    int nameBytes = Math.Clamp(U16(directory, at + 64) - 2, 0, 62) & ~1;
+                    var entry = new CfbEntry { Name = Encoding.Unicode.GetString(directory, at, nameBytes), IsStorage = directory[at + 66] == 1 };
+                    storage.Children.Add(entry);
+                    if (entry.IsStorage) storages.Push((entry, U32(directory, at + 76), depth + 1));
+                    else entry.Data = StreamData((int)here);
+                }
+                id = U32(directory, at + 72);
+            }
+        }
         return root;
     }
+
+    /// <summary>How deep storages may lie one inside another. A message attached to a message attached to a message, and so on, goes two deeper each time.</summary>
+    public const int MostNesting = 64;
 
     static int U16(byte[] b, int at) => b[at] | b[at + 1] << 8;
     static uint U32(byte[] b, int at) => BitConverter.ToUInt32(b, at);

@@ -107,8 +107,42 @@ public static class Converter
 
         string first = Path.GetFullPath(targets[0].Trim('"'));
         string baseFolder = Directory.Exists(first) ? first : Path.GetDirectoryName(first) ?? ".";
-        // The folder is made when the first finished PDF is ready to go into it, so a run that makes nothing leaves nothing.
-        string outDir = Builder.Unique(Path.Combine(baseFolder, $"{FolderPrefix} {started:yyyy-MM-dd HHmm}"));
+        // The output folder is this run's own from the start. A name is taken by making the folder and then the log inside it, and the
+        // log is made only if no file of that name is there: of two runs starting in the same moment, one gets it and the other moves
+        // on to the next name. So no run puts a file in, or takes a file out of, a folder that another run is using.
+        string outDir = "", logFile = "";
+        bool ownFolder = false;
+        for (int n = 1; n < 10_000 && !ownFolder; n++)
+        {
+            outDir = Path.Combine(baseFolder, $"{FolderPrefix} {started:yyyy-MM-dd HHmm}" + (n == 1 ? "" : $" ({n})"));
+            logFile = Path.Combine(outDir, LogName);
+            if (Directory.Exists(outDir) || File.Exists(outDir)) continue;
+            try
+            {
+                Directory.CreateDirectory(outDir);
+                using (new FileStream(logFile, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                ownFolder = true;
+            }
+            catch (IOException) when (File.Exists(logFile)) { }                                  // another run took this name in the same moment
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { break; }   // nothing can be made here: each file will say so
+        }
+        // The log is added to on disk as each file finishes, so that a run that is cut off leaves a record of what it had done.
+        int saved = 0;
+        string logFault = "";
+        void Save()
+        {
+            // Half an emoji left by itself (in a damaged email, say) cannot be written to a file: it is replaced by the mark for 'not a character'.
+            for (int i = saved; i < log.Count; i++) log[i] = MailSymbols.Whole(log[i]);
+            if (!ownFolder) return;
+            try
+            {
+                File.AppendAllLines(logFile, log.Skip(saved));
+                saved = log.Count;
+                logFault = "";
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { logFault = e.Message; }
+        }
+        Save();
         int done = 0, failed = 0;
         foreach (var source in files)
         {
@@ -143,6 +177,7 @@ public static class Converter
                 foreach (var folder in placed) try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch { }
             }
             log.Add("");
+            Save();
         }
         log.Add($"Converted: {done}.  Not converted: {failed}.");
         if (done > 0)
@@ -150,12 +185,15 @@ public static class Converter
             log.Add("");
             log.Add("Check each PDF against its original before using it. The original file remains the record.");
         }
-        // Half an emoji left by itself (in a damaged email, say) cannot be written to a file: it is replaced by the mark for 'not a character'.
-        for (int i = 0; i < log.Count; i++) log[i] = MailSymbols.Whole(log[i]);
+        Save();
         if (done == 0)
         {
-            // A file can fail after the folder was made for its PDF. The folder is this run's own, and is removed only if empty.
-            try { if (Directory.Exists(outDir)) Directory.Delete(outDir); } catch { }
+            // Nothing was made, so the folder is taken away again: the log this run kept in it, and then the folder if that leaves it empty.
+            if (ownFolder)
+            {
+                try { File.Delete(logFile); } catch { }
+                try { Directory.Delete(outDir); } catch { }
+            }
             // With no output folder to hold it, the log goes beside the sources as one file, so that what failed and why is on record.
             // It is the only thing such a run leaves, and it never takes the place of a file already there.
             string alone = Builder.Unique(Path.Combine(baseFolder, $"{NothingLogPrefix} {started:yyyy-MM-dd HHmm} (nothing converted).txt"));
@@ -172,8 +210,21 @@ public static class Converter
                 return new ConvertResult(1, null, log);
             }
         }
-        string logFile = Path.Combine(outDir, LogName);
-        File.WriteAllLines(logFile, log);
+        if (!ownFolder)
+        {
+            // The folder could not be taken at the start, yet something was converted into it since. The log is saved now, and never over a file.
+            try
+            {
+                using var file = new StreamWriter(new FileStream(logFile, FileMode.CreateNew, FileAccess.Write, FileShare.None));
+                foreach (var line in log) file.WriteLine(line);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { logFault = e.Message; }
+        }
+        if (logFault.Length > 0)
+        {
+            log.Add("");
+            log.Add($"The last part of this log could not be saved to '{logFile}' ({logFault}). It is shown here in full.");
+        }
         return new ConvertResult(failed == 0 ? 0 : 1, outDir, log, logFile);
     }
 

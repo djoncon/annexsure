@@ -4,6 +4,27 @@ using AnnexureTools.Tests;
 // "make-list <folder>" writes a pre-filled list there (used to check the spreadsheet opens in Excel) and exits.
 if (args.Length == 2 && args[0] == "make-list") { Console.WriteLine(ListMaker.FromFolder(args[1])); return 0; }
 
+// "deep-container <folder>" converts a folder holding an Outlook message made of 8,000 storages, each inside the last. It is run as a
+// program of its own by the test of that name, because a reader that goes too deep ends the whole program, tests and all.
+if (args.Length == 2 && args[0] == "deep-container")
+{
+    string deepDir = args[1];
+    var flat = CfbEntry.Storage("Root Entry", Enumerable.Range(1, 8000).Select(i => CfbEntry.Storage($"S{i:D5}")).ToArray());
+    byte[] deep = CompoundFileWriter.Write(flat);
+    int deepAt = (int)(BitConverter.ToUInt32(deep, 48) + 1) * 512;
+    for (int i = 0; i <= 8000; i++)
+    {
+        int e = deepAt + i * 128;
+        BitConverter.TryWriteBytes(deep.AsSpan(e + 68, 4), 0xFFFFFFFFu);
+        BitConverter.TryWriteBytes(deep.AsSpan(e + 72, 4), 0xFFFFFFFFu);
+        BitConverter.TryWriteBytes(deep.AsSpan(e + 76, 4), i == 8000 ? 0xFFFFFFFFu : (uint)(i + 1));
+    }
+    File.WriteAllBytes(Path.Combine(deepDir, "2 Deep.msg"), deep);
+    try { CompoundFile.Read(deep); } catch (ToolException) { }
+    Converter.Run(new[] { deepDir }, new FakeEngine(), null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 17, 0, 0), new FakeMail());
+    return 0;
+}
+
 int failed = 0, passed = 0;
 void Ok(bool cond, string what)
 {
@@ -1844,6 +1865,100 @@ Console.WriteLine("--- a table cell too long for a page ---");
     bool SetOut(MailBlock table) { var made = MailLayout.WithoutOversizeTables(new[] { table }, out int count); return count == 1 && !made.OfType<MailTable>().Any() && MailLayout.Text(made).Replace("\n", "") == MailLayout.Text(new[] { table }).Replace("\n", ""); }
     Ok(!SetOut(Grid(MailLayout.MostLinesInACell, "Short.")) && SetOut(Grid(MailLayout.MostLinesInACell + 1, "Short.")) && SetOut(Grid(1, string.Concat(Enumerable.Repeat("word ", 400)))) && SetOut(Grid(1, new string('你', 900))),
        "a table is set out as paragraphs once a cell is reckoned at more lines than are sure to fit a page, whether those are many short lines, one long passage that wraps, or writing without spaces; the words are the same either way");
+}
+
+Console.WriteLine("--- a crafted message, and two runs at once ---");
+{
+    string Sound(string dir, string name, string subject)
+    {
+        string path = Path.Combine(dir, name);
+        File.WriteAllText(path, string.Join("\r\n",
+            "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: " + subject, "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+            "Content-Type: text/plain; charset=utf-8", "", "The gate now closes.", ""));
+        return path;
+    }
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 4, 17, 0, 0);
+
+    // An Outlook message of 8,000 storages, each inside the last, converted by a copy of this program started for the purpose.
+    string deepDir = Path.Combine(root, "deep container");
+    Directory.CreateDirectory(deepDir);
+    Sound(deepDir, "1 Sound.eml", "The gate is fixed");
+    Sound(deepDir, "3 Sound too.eml", "The gate, again");
+    int exit;
+    using (var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, new[] { "deep-container", deepDir })
+           { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true })!)
+    {
+        child.ErrorDataReceived += (_, _) => { }; child.OutputDataReceived += (_, _) => { };
+        child.BeginErrorReadLine(); child.BeginOutputReadLine();
+        if (!child.WaitForExit(120_000)) { try { child.Kill(true); } catch { } }
+        child.WaitForExit();
+        exit = child.ExitCode;
+    }
+    string deepOut = Path.Combine(deepDir, "Converted to PDF 2026-12-04 1700");
+    string deepLog = File.Exists(Path.Combine(deepOut, "Conversion log.txt")) ? File.ReadAllText(Path.Combine(deepOut, "Conversion log.txt")) : "";
+    Ok(exit == 0, $"an Outlook message made of 8,000 storages, each inside the last, does not end the program (it ended with code {exit})");
+    Ok(deepLog.Contains("2 Deep.msg") && deepLog.Contains("NOT CONVERTED") && deepLog.Contains("-> 1 Sound (from eml).pdf") && deepLog.Contains("-> 3 Sound too (from eml).pdf") && deepLog.Contains("Converted: 2.  Not converted: 1."),
+       "it is refused with a plain message, and the files before and after it are converted and logged");
+
+    // The log is on disk as each file finishes, so that a run that is cut off still leaves a record of what it had done.
+    string stepDir = Path.Combine(root, "log as it goes");
+    Directory.CreateDirectory(stepDir);
+    Sound(stepDir, "1 First.eml", "The first message");
+    Sound(stepDir, "2 Second.eml", "The second message");
+    string stepLogFile = Path.Combine(stepDir, "Converted to PDF 2026-12-04 1700", "Conversion log.txt");
+    string seenAtSecond = "";
+    var stepMail = new FakeMail();
+    stepMail.BeforeDrawing = title => { if (title.Contains("second")) seenAtSecond = File.Exists(stepLogFile) ? File.ReadAllText(stepLogFile) : "(no log yet)"; };
+    var stepRes = Converter.Run(new[] { stepDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, stepMail);
+    Ok(seenAtSecond.Contains("1 First.eml") && seenAtSecond.Contains("-> 1 First (from eml).pdf") && !seenAtSecond.Contains("2 Second (from eml).pdf"),
+       "while the second file is being converted, the log on disk already records the first - found: " + seenAtSecond.Split('\n')[0].Trim());
+    Ok(File.ReadAllLines(stepLogFile).SequenceEqual(stepRes.Log) && stepRes.Log.Contains("Converted: 2.  Not converted: 0."), "and at the end the log on disk is the whole log");
+
+    // Two runs in the same folder in the same minute. The second is started in the middle of the first, before the first has put anything in place.
+    string twoDir = Path.Combine(root, "two runs, same file");
+    Directory.CreateDirectory(twoDir);
+    string same = Sound(twoDir, "Gate.eml", "The gate is fixed");
+    ConvertResult? inner = null;
+    string innerPdfPrint = "";
+    var outer = new FakeMail();
+    outer.BeforeDrawing = _ =>
+    {
+        if (inner != null) return;
+        inner = Converter.Run(new[] { same }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+        innerPdfPrint = Builder.Sha256(Path.Combine(inner.OutputFolder!, "Gate (from eml).pdf"));
+    };
+    var outerRes = Converter.Run(new[] { same }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, outer);
+    string innerPdf = Path.Combine(inner!.OutputFolder!, "Gate (from eml).pdf"), innerLog = Path.Combine(inner.OutputFolder!, "Conversion log.txt");
+    Ok(inner.ExitCode == 0 && File.Exists(innerPdf) && Builder.Sha256(innerPdf) == innerPdfPrint && File.ReadAllLines(innerLog).SequenceEqual(inner.Log),
+       "a run that finished while another was going in the same folder and minute keeps its PDF and its log: the other does not delete or replace them");
+    Ok(outerRes.ExitCode == 0 && outerRes.OutputFolder != null && outerRes.OutputFolder != inner.OutputFolder && File.Exists(Path.Combine(outerRes.OutputFolder, "Gate (from eml).pdf"))
+       && File.ReadAllLines(Path.Combine(outerRes.OutputFolder, "Conversion log.txt")).SequenceEqual(outerRes.Log),
+       "and the other run finishes too, in an output folder of its own, with its own log");
+
+    string otherDir = Path.Combine(root, "two runs, two files");
+    Directory.CreateDirectory(otherDir);
+    string one = Sound(otherDir, "One.eml", "The first message"), two = Sound(otherDir, "Two.eml", "The second message");
+    ConvertResult? within = null;
+    var around = new FakeMail();
+    around.BeforeDrawing = _ => within ??= Converter.Run(new[] { two }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+    var aroundRes = Converter.Run(new[] { one }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, around);
+    string withinLog = File.ReadAllText(Path.Combine(within!.OutputFolder!, "Conversion log.txt")), aroundLog = File.ReadAllText(Path.Combine(aroundRes.OutputFolder!, "Conversion log.txt"));
+    Ok(withinLog.Contains("-> Two (from eml).pdf") && !withinLog.Contains("One (from eml).pdf") && aroundLog.Contains("-> One (from eml).pdf") && !aroundLog.Contains("Two (from eml).pdf") && within.OutputFolder != aroundRes.OutputFolder,
+       "two runs converting different files in the same folder and minute each keep their own log: neither replaces the other's");
+    Ok(Directory.GetFiles(within.OutputFolder!, "*.pdf").Select(Path.GetFileName).SequenceEqual(new[] { "Two (from eml).pdf" }) && Directory.GetFiles(aroundRes.OutputFolder!, "*.pdf").Select(Path.GetFileName).SequenceEqual(new[] { "One (from eml).pdf" }),
+       "and each output folder holds only what its own run made");
+
+    // A second run after the first: nothing of the first is changed (the earlier test counted files only).
+    string againDir = Path.Combine(root, "second run after first");
+    Directory.CreateDirectory(againDir);
+    Sound(againDir, "Gate.eml", "The gate is fixed");
+    var firstRun = Converter.Run(new[] { againDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+    var prints = Directory.GetFiles(firstRun.OutputFolder!).ToDictionary(f => f, Builder.Sha256);
+    var secondRun = Converter.Run(new[] { againDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+    Ok(secondRun.OutputFolder == firstRun.OutputFolder + " (2)" && prints.Count == 2 && prints.All(p => File.Exists(p.Key) && Builder.Sha256(p.Key) == p.Value)
+       && Directory.GetFiles(firstRun.OutputFolder!).Length == 2 && Directory.GetFiles(secondRun.OutputFolder!).Length == 2,
+       "a second run in the same minute makes a new folder, and every file of the first run is byte for byte as it was");
 }
 
 Console.WriteLine("--- emoji ---");

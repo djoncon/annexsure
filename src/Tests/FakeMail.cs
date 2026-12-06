@@ -34,8 +34,12 @@ public sealed class FakeMail : IMailRenderer
     /// <summary>True: for such an email, finish with a PDF that cannot be read, so that the fault is found only once the PDF is in its place.</summary>
     public bool Unreadable;
 
+    /// <summary>Called as each email's page is about to be drawn, with its title: a place for a test to act in the middle of a run.</summary>
+    public Action<string>? BeforeDrawing;
+
     public List<string> Render(IReadOnlyList<MailBlock> blocks, string title, string outPdf)
     {
+        BeforeDrawing?.Invoke(title);
         Pages.Add(blocks);
         Titles.Add(title);
         if (FaultyTitle.Length > 0 && title.Contains(FaultyTitle))
