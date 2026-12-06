@@ -2552,6 +2552,10 @@ Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, a
        "the log says that the attachment is itself an email, and that it can be converted in its turn");
     var bare = Converter.Run(new[] { Email("attached bare/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("X-Invented: nothing")) }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
     Ok(File.Exists(Path.Combine(bare.OutputFolder ?? dir, "Carrier (from eml) - attachments", "attached message.eml")), "one with no subject keeps the name 'attached message.eml'");
+    // One that the sender gave a name of another kind is still known for an email by what the email says it is.
+    var misnamed = Converter.Run(new[] { Email("attached misnamed/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("Subject: The gate").Select(l => l == "Content-Type: message/rfc822" ? "Content-Type: message/rfc822; name=\"forwarded.txt\"" : l).ToArray()) },
+        engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
+    Ok(string.Join("\n", misnamed.Log).Contains("Attachment 'forwarded.txt' is itself an email."), "an attached email that was given a name of another kind is still said to be an email");
     string plainLog = LogOf(Email("attached none/Plain.eml", "Fri, 4 Dec 2026 09:15:00 +1100"), "UTC");
     Ok(!plainLog.Contains("is itself an email"), "an email with no email attached gets no such note");
 
@@ -2748,6 +2752,52 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
     string longBody = string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{i} "));
     var big = Message($"<p>{longBody}</p>", @"{\rtf1\ansi " + string.Concat(Enumerable.Range(0, 60_000).Select(i => $"other{i} ")) + "}", string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{59_999 - i} ")));
     Ok(reading < 5 && Says(big, "of the rich text", "60,000 word(s)") && Says(big, "of the plain text"), $"three bodies of 60,000 words each, none like another, are read and compared at once ({reading:0.0} s)");
+}
+
+Console.WriteLine("--- the second review: a saved attachment that is gone before it is put in its place ---");
+{
+    string dir = Path.Combine(root, "attachment gone");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    string Email(string name, params string[] attached)
+    {
+        string path = Path.Combine(dir, name);
+        var lines = new List<string> { "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: " + Path.GetFileNameWithoutExtension(name), "Date: Fri, 4 Dec 2026 09:15:00 +1100",
+            "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "Files are attached." };
+        foreach (string file in attached) lines.AddRange(new[] { "--mix", "Content-Type: text/plain", $"Content-Disposition: attachment; filename=\"{file}\"", "", "Invented words in " + file });
+        lines.AddRange(new[] { "--mix--", "" });
+        File.WriteAllText(path, string.Join("\r\n", lines));
+        return path;
+    }
+    // As security software might: the file is taken away after it is saved and before it is moved beside the PDF.
+    (ConvertResult Result, string Log) ConvertWhileRemoving(string email, string workRoot, params string[] remove)
+    {
+        var mail = new FakeMail();
+        mail.BeforeDrawing = _ => { foreach (string name in remove) foreach (string file in Directory.GetFiles(workRoot, name, SearchOption.AllDirectories)) File.Delete(file); };
+        var result = Converter.Run(new[] { email }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 5, 10, 0, 0), mail);
+        return (result, string.Join("\n", result.Log));
+    }
+    var one = ConvertWhileRemoving(Email("Three files.eml", "first.txt", "second.txt", "third.txt"), Path.Combine(dir, "work 1"), "second.txt");
+    string oneOut = one.Result.OutputFolder ?? dir, oneKept = Path.Combine(oneOut, "Three files (from eml) - attachments");
+    Ok(one.Result.ExitCode == 0 && File.Exists(Path.Combine(oneOut, "Three files (from eml).pdf")) && Directory.Exists(oneKept)
+       && Directory.GetFiles(oneKept).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "first.txt", "third.txt" }),
+       "an attachment that is gone before it can be put in its place does not fail the email: the PDF is made and the other attachments are saved" + (one.Result.ExitCode == 0 ? "" : " - " + one.Log.Split('\n').FirstOrDefault(l => l.Contains("NOT CONVERTED"))));
+    Ok(one.Log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && l.Contains("1 attachment(s)") && l.Contains("'second.txt'") && l.Contains("gone before") && l.Contains("security software"))
+       && one.Log.Split('\n').Any(l => l.Contains("2. second.txt") && l.Contains("NOT SAVED")) && one.Log.Contains("1. first.txt") && one.Log.Contains("3. third.txt")
+       && one.Log.Contains(Builder.Sha256(Path.Combine(oneKept, "third.txt"))) && one.Log.Contains("Converted: 1.  Not converted: 0."),
+       "the log marks the file, names the attachment that was gone and says what most likely took it, and still lists the others with their fingerprints");
+    var all = ConvertWhileRemoving(Email("Both gone.eml", "first.txt", "second.txt"), Path.Combine(dir, "work 2"), "first.txt", "second.txt");
+    string allOut = all.Result.OutputFolder ?? dir;
+    Ok(all.Result.ExitCode == 0 && File.Exists(Path.Combine(allOut, "Both gone (from eml).pdf")) && !Directory.GetDirectories(allOut).Any() && all.Log.Contains("2 attachment(s)") && all.Log.Contains("'first.txt', 'second.txt'")
+       && !all.Log.Contains("Attachments, saved as they are"),
+       "where every attachment is gone, the PDF is still made, no empty folder is left beside it, and the log says none was saved and why");
+    var none = ConvertWhileRemoving(Email("None gone.eml", "first.txt"), Path.Combine(dir, "work 3"));
+    Ok(none.Result.ExitCode == 0 && !none.Log.Contains("gone before") && !none.Log.Contains("NOT SAVED") && !none.Log.Contains("CHECK THIS FILE"), "an email whose attachments all stay where they were saved raises nothing of the kind");
+    // The second place a file can be gone: after it is moved, when its fingerprint is taken.
+    string there = Path.Combine(dir, "there.txt");
+    File.WriteAllText(there, "x");
+    Ok(Converter.FingerprintIfThere(there) == Builder.Sha256(there) && Converter.FingerprintIfThere(Path.Combine(dir, "not there.txt")) == null && Converter.FingerprintIfThere(Path.Combine(dir, "no such folder", "x.txt")) == null,
+       "a file that is gone when its fingerprint is to be taken gives none, and no error; one that is there gives its fingerprint");
 }
 
 Console.WriteLine("--- emoji ---");

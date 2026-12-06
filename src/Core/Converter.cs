@@ -251,6 +251,13 @@ public static class Converter
     /// An email: read it, set out its page, have the page drawn, check the finished PDF's text against the email's,
     /// and save its attachments in a folder beside the PDF. The attachments are saved as they are, not converted.
     /// </summary>
+    /// <summary>A file's fingerprint, or null if the file is no longer there: a saved attachment can be taken away by security software at any moment.</summary>
+    public static string? FingerprintIfThere(string path)
+    {
+        try { return Builder.Sha256(path); }
+        catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException) { return null; }
+    }
+
     static string LeftBehind(string folder) => $"CHECK: the working copy could not be deleted ({folder}). Delete that folder, or run the program again, which removes it.";
 
     /// <summary>Looks, once a working folder has been disposed of, whether it is still there, and records it if so.</summary>
@@ -327,6 +334,10 @@ public static class Converter
         File.Move(made, outPdf);
         string folder = "";
         var unmarked = new List<string>();
+        // Saved attachments that were gone before they could be put in their place or fingerprinted, most likely taken away by security
+        // software that judged them harmful. That is noted, and is no reason to fail the email: the PDF and the others are sound.
+        var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var prints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (savedAs.Count > 0)
         {
             folder = Builder.Unique(Path.Combine(Path.GetDirectoryName(outPdf)!, Path.GetFileNameWithoutExtension(outPdf) + " - attachments"));
@@ -336,9 +347,18 @@ public static class Converter
                 Directory.CreateDirectory(folder);
                 foreach (var name in savedAs)
                 {
-                    File.Move(Path.Combine(staging, name), Path.Combine(folder, name));
+                    try { File.Move(Path.Combine(staging, name), Path.Combine(folder, name)); }
+                    catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException) { gone.Add(name); continue; }
                     // The mark goes with a file that is moved within one drive. Moved to another drive it may not, so it is looked for, and put on again if need be.
-                    if (!AttachmentFiles.IsMarked(Path.Combine(folder, name)) && !AttachmentFiles.Mark(Path.Combine(folder, name))) unmarked.Add(name);
+                    bool marked = AttachmentFiles.IsMarked(Path.Combine(folder, name)) || AttachmentFiles.Mark(Path.Combine(folder, name));
+                    if (FingerprintIfThere(Path.Combine(folder, name)) is string print) { prints[name] = print; if (!marked) unmarked.Add(name); }
+                    else gone.Add(name);
+                }
+                // With every attachment gone there is nothing to keep a folder for.
+                if (prints.Count == 0)
+                {
+                    Directory.Delete(folder, true);
+                    placed.Remove(folder);
                 }
             }
             catch
@@ -386,14 +406,22 @@ public static class Converter
                 + "The words are in the email, though a reader of it does not ordinarily see them. Compare the PDF with the original email.");
         if (body.HiddenPassages > body.HiddenWithWords)
             notes.Add($"{body.HiddenPassages - body.HiddenWithWords} passage(s) that the email marks as not to be displayed, and that hold no words, were left out, as a mail program leaves them out.");
-        if (savedAs.Count > 0)
+        if (prints.Count > 0)
         {
             notes.Add($"Attachments, saved as they are (not converted) in '{Path.GetFileName(folder)}':");
             for (int i = 0; i < savedAs.Count; i++)
-                notes.Add($"  {i + 1}. {savedAs[i]}  ({MailLayout.Size(toSave[i].Data.Length)})  {Builder.Sha256(Path.Combine(folder, savedAs[i]))}"
+                notes.Add($"  {i + 1}. {savedAs[i]}  ({MailLayout.Size(toSave[i].Data.Length)})  {(prints.TryGetValue(savedAs[i], out var print) ? print : "NOT SAVED: the file was gone before it could be put in its place")}"
                     + (savedAs[i] != toSave[i].Name ? $"  [named '{MailHtml.Clean(toSave[i].Name).Replace('\n', ' ')}' in the email]" : ""));
         }
         else notes.Add(attachments.Count == 0 ? "Attachments: none." : "Attachments: none was saved. The notes below say why.");
+        if (gone.Count > 0)
+            notes.Add($"CHECK THIS FILE: {gone.Count} attachment(s) were saved and were then gone before they could be put beside the PDF or fingerprinted: "
+                + string.Join(", ", savedAs.Where(gone.Contains).Select(n => $"'{n}'")) + ". The likeliest cause is security software on this computer taking away a file it judged harmful. "
+                + "The page still lists each as an attachment, since the email holds it. Nothing else of the conversion is affected. To get the file, open the original email.");
+        // From here on, only the attachments that are in their place are spoken of.
+        var emails = Enumerable.Range(0, savedAs.Count).Where(i => prints.ContainsKey(savedAs[i]) && (toSave[i].ContentType.Equals("message/rfc822", StringComparison.OrdinalIgnoreCase) || IsEmail(savedAs[i])))
+            .Select(i => savedAs[i]).ToList();
+        savedAs = savedAs.Where(prints.ContainsKey).ToList();
         if (savedAs.Count > unmarked.Count)
             notes.Add((unmarked.Count == 0 ? "Each saved attachment is" : $"{savedAs.Count - unmarked.Count} of the {savedAs.Count} saved attachments are")
                 + " marked as having come from the internet, as Windows marks a file that is downloaded, so that Windows and other programs take the same care with it.");
@@ -405,9 +433,8 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {madeHarmless.Count} attachment(s) are of a kind that Windows acts on when the file is opened, or when its folder is merely looked at (a shortcut, a script, a program, and the like). "
                 + $"Each was saved with '{AttachmentFiles.HarmlessEnding}' added to the end of its name, so that Windows does nothing with it: " + string.Join(", ", madeHarmless.Select(n => $"'{n}'"))
                 + ". The file's contents are unchanged. Do not take the ending off unless the file is known to be safe.");
-        for (int i = 0; i < savedAs.Count; i++)
-            if (toSave[i].ContentType.Equals("message/rfc822", StringComparison.OrdinalIgnoreCase) || IsEmail(savedAs[i]))
-                notes.Add($"Attachment '{savedAs[i]}' is itself an email. It was saved as it is. To convert it in its turn, drag it onto the program.");
+        foreach (string name in emails)
+            notes.Add($"Attachment '{name}' is itself an email. It was saved as it is. To convert it in its turn, drag it onto the program.");
         foreach (var a in attachments.Where(a => a.Note.Length > 0)) notes.Add($"Attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}': {a.Note}");
         foreach (var a in attachments.Where(a => a.Data.Length == 0 && a.Note.Length == 0)) notes.Add($"CHECK THIS FILE: the attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}' is empty, so there was nothing to save.");
         notes.AddRange(mail.Notes);
