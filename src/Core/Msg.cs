@@ -155,6 +155,38 @@ public static class MsgReader
         mail.Notes.Add(mail.SentRaw.Length == 0 ? "The file does not say when the email was sent." : mail.Sent == null ? "The Date header could not be read; it is shown as written." : "The Date header has no time zone; it is shown as written.");
     }
 
+    /// <summary>
+    /// An Outlook message can hold its body twice: as HTML and as rich text. The page is drawn from the HTML. If the rich text
+    /// holds words that the HTML does not, they would be missing from the page with nothing to show for it, so the log says so.
+    /// Words are compared as words, each counted: spacing, order and formatting are not. What the HTML has and the rich text lacks
+    /// is no loss, since the HTML is what is drawn.
+    /// </summary>
+    static void CompareBodies(Mail mail, byte[] packed)
+    {
+        string other;
+        try
+        {
+            byte[] rtf = Rtf.Decompress(packed);
+            other = Rtf.ToHtml(rtf) is string wrapped && wrapped.Trim().Length > 0 ? Words(wrapped) : Rtf.ToText(rtf);
+        }
+        catch (ToolException) { return; }                               // the rich text cannot be read, so there is nothing to compare; the HTML is whole
+        static string Words(string html) => MailLayout.Text(MailHtml.FromHtml(html, Array.Empty<MailAttachment>()).Blocks);
+        static IEnumerable<string> Each(string text) =>
+            System.Text.RegularExpressions.Regex.Matches(text, @"[\p{L}\p{N}]+(?:[.,'\u2019][\p{L}\p{N}]+)*").Select(m => m.Value.ToLowerInvariant());
+        var drawn = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string word in Each(Words(mail.HtmlBody))) drawn[word] = drawn.GetValueOrDefault(word) + 1;
+        var missing = new List<string>();
+        foreach (string word in Each(other))
+        {
+            if (drawn.GetValueOrDefault(word) > 0) drawn[word]--;
+            else missing.Add(word);
+        }
+        if (missing.Count == 0) return;
+        const int shown = 12;
+        mail.Notes.Add($"CHECK THIS FILE: the message holds its body twice, as HTML and as rich text, and the page was drawn from the HTML. {missing.Count:N0} word(s) of the rich text are not in the HTML: "
+            + string.Join(", ", missing.Take(shown).Select(w => $"'{w}'")) + (missing.Count > shown ? $" (the first {shown})" : "") + ". Open the original in Outlook to see what it shows there.");
+    }
+
     static void Body(Mail mail, Properties p)
     {
         mail.TextBody = (p.Text(0x1000) ?? "").Replace("\r\n", "\n");
@@ -166,7 +198,8 @@ public static class MsgReader
             mail.HtmlBody = encoding != null ? encoding.GetString(html) : Charsets.DecodeLoose(html);
         }
         else if (p.Text(0x1013) is string htmlText) mail.HtmlBody = htmlText;
-        if (mail.HtmlBody.Length > 0 || p.Bytes(0x1009) is not byte[] packed) return;
+        if (p.Bytes(0x1009) is not byte[] packed) return;
+        if (mail.HtmlBody.Length > 0) { CompareBodies(mail, packed); return; }
 
         // No HTML of its own: the formatted body is rich text, which may have the original HTML wrapped inside it.
         byte[] rtf;
@@ -176,8 +209,17 @@ public static class MsgReader
             mail.Notes.Add($"CHECK THIS FILE: {e.Message}, so only the plain-text body is shown.");
             return;
         }
-        if (Rtf.ToHtml(rtf) is string wrapped && wrapped.Trim().Length > 0) { mail.HtmlBody = wrapped; return; }
-        string words = Rtf.ToText(rtf).Replace("\r\n", "\n").Trim();
+        string words;
+        try
+        {
+            if (Rtf.ToHtml(rtf) is string wrapped && wrapped.Trim().Length > 0) { mail.HtmlBody = wrapped; return; }
+            words = Rtf.ToText(rtf).Replace("\r\n", "\n").Trim();
+        }
+        catch (ToolException e)
+        {
+            mail.Notes.Add($"CHECK THIS FILE: {e.Message}, so only the plain-text body is shown.");
+            return;
+        }
         if (mail.TextBody.Trim().Length == 0) mail.TextBody = words;
         if (words.Length > 0)
             mail.Notes.Add("CHECK THIS FILE: the email's formatted body is rich text, which this program does not draw. Its words are shown as plain text, without their formatting, and any pictures or tables in it are not shown.");

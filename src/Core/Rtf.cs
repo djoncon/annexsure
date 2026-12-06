@@ -58,6 +58,10 @@ public static class Rtf
     }
 
     /// <summary>The HTML that Outlook wrapped inside a rich-text body, or null if the body does not hold any.</summary>
+    /// <summary>How deep the groups of a rich-text body may lie one inside another. Real bodies go a few dozen deep; the reader keeps a list, and does not call itself, so depth costs little.</summary>
+    public const int MostNesting = 100_000;
+
+    /// <summary>The HTML wrapped inside the rich text, or null if there is none. Throws ToolException where the body is nested beyond <see cref="MostNesting"/>: it is never cut short without a word.</summary>
     public static string? ToHtml(byte[] rtf) => new Reader(rtf, html: true).Run();
 
     /// <summary>The words of a rich-text body, without their formatting.</summary>
@@ -101,7 +105,7 @@ public static class Rtf
                 byte b = _rtf[i];
                 if (b == '{')
                 {
-                    if (stack.Count > 2000) break;                          // nesting no real body has
+                    if (stack.Count >= MostNesting) throw new ToolException("the email's rich-text body is nested more deeply than this program reads");
                     Flush(); stack.Push(state); groupStart = true; starred = false; _toSkip = 0; i++;
                     continue;
                 }

@@ -174,11 +174,13 @@ public static class Converter
             log.Add(name);
             // What this file's conversion puts beside the PDF, so that all of it can be taken away again if the conversion fails later.
             var placed = new List<string>();
+            // A working folder that could not be deleted when the conversion ended, whichever way it ended.
+            var left = new List<string>();
             try
             {
                 string before = Builder.Sha256(source);
                 log.Add($"  source fingerprint (SHA-256): {before}");
-                var notes = IsEmail(source) ? ConvertMail(source, outPdf, mail, zone!, options, placed) : ConvertWord(source, outPdf, word, options);
+                var notes = IsEmail(source) ? ConvertMail(source, outPdf, mail, zone!, options, placed, left) : ConvertWord(source, outPdf, word, options, left);
                 int pages = engine.Inspect(outPdf).Pages.Count;
                 if (Builder.Sha256(source) != before) notes.Add("CHECK THIS FILE: the source file changed while it was being converted.");
                 log.Add($"  -> {Path.GetFileName(outPdf)} ({pages} page(s))  {Builder.Sha256(outPdf)}");
@@ -198,6 +200,8 @@ public static class Converter
                 try { if (File.Exists(outPdf)) File.Delete(outPdf); } catch { }
                 // The same holds for a folder of attachments: it was made by this run, under a name that was unused.
                 foreach (var folder in placed) try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch { }
+                // On success the notes say this. After a failure it must be said here, or a copy of the document would lie in the temporary folder unremarked.
+                foreach (var folder in left) log.Add("  " + LeftBehind(folder));
             }
             log.Add("");
             Save();
@@ -245,7 +249,24 @@ public static class Converter
     /// An email: read it, set out its page, have the page drawn, check the finished PDF's text against the email's,
     /// and save its attachments in a folder beside the PDF. The attachments are saved as they are, not converted.
     /// </summary>
-    static List<string> ConvertMail(string source, string outPdf, IMailRenderer? renderer, MailZone zone, ConvertOptions options, List<string> placed)
+    static string LeftBehind(string folder) => $"CHECK: the working copy could not be deleted ({folder}). Delete that folder, or run the program again, which removes it.";
+
+    /// <summary>Looks, once a working folder has been disposed of, whether it is still there, and records it if so.</summary>
+    sealed class AfterWork : IDisposable
+    {
+        readonly List<string> _left;
+        public WorkFolder? Work;
+        public List<string>? Notes;
+        public AfterWork(List<string> left) => _left = left;
+        public void Dispose()
+        {
+            if (Work is not { Left: true }) return;
+            _left.Add(Work.Folder);
+            Notes?.Add(LeftBehind(Work.Folder));
+        }
+    }
+
+    static List<string> ConvertMail(string source, string outPdf, IMailRenderer? renderer, MailZone zone, ConvertOptions options, List<string> placed, List<string> left)
     {
         var mail = Path.GetExtension(source).Equals(".msg", StringComparison.OrdinalIgnoreCase) ? MsgReader.Read(source) : EmlReader.Read(source);
         if (renderer == null) throw new ToolException("emails can be turned into PDFs only by the Windows program");
@@ -269,7 +290,10 @@ public static class Converter
         var toSave = attachments.Where(a => a.Data.Length > 0).ToList();
 
         var notes = new List<string>();
+        // Declared first, so that it looks only after the working folder below has been disposed of.
+        using var after = new AfterWork(left) { Notes = notes };
         using var work = new WorkFolder(options.WorkRoot);
+        after.Work = work;
         // Everything is made in a folder apart, and moved beside the user's documents only when the PDF is finished.
         string staging = Path.Combine(work.Folder, "attachments");
         var savedAs = AttachmentFiles.Save(toSave, staging);
@@ -360,7 +384,7 @@ public static class Converter
         return notes;
     }
 
-    static List<string> ConvertWord(string source, string outPdf, IWordConverter? word, ConvertOptions options)
+    static List<string> ConvertWord(string source, string outPdf, IWordConverter? word, ConvertOptions options, List<string> left)
     {
         string ext = Path.GetExtension(source).ToLowerInvariant();
         if (OlderWordTypes.Contains(ext))
@@ -408,6 +432,7 @@ public static class Converter
             AppDomain.CurrentDomain.ProcessExit -= leaving;
             foreach (var signal in signals) signal.Dispose();
             work.Dispose();
+            if (work.Left) left.Add(work.Folder);
         }
         if (!outcome.Converted)
             throw new ToolException($"the document still has {outcome.Revisions} tracked change(s) and {outcome.Comments} comment(s). Accept or reject the changes and remove the comments first. "
@@ -419,7 +444,7 @@ public static class Converter
                 + "fills in a date field with today's date as it opens a file. A date or the like therefore shows what was last saved. The copy was kept in this "
                 + "computer's temporary folder while Word had it open, and " + (work.Left ? "is still there." : "was deleted afterwards."),
         };
-        if (work.Left) notes.Add($"CHECK: the working copy could not be deleted ({work.Folder}). Delete that folder, or run the program again, which removes it.");
+        if (work.Left) notes.Add(LeftBehind(work.Folder));
         notes.AddRange(findings.Notes);
         if (outcome.Revisions > 0 || outcome.Comments > 0)
             notes.Add($"CHECK THIS FILE: {outcome.Revisions} tracked change(s) and {outcome.Comments} comment(s) were present. The PDF shows the text as if every change were accepted, without the comments.");

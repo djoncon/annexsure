@@ -99,7 +99,13 @@ public static class CompoundFile
         byte[] directory = Chain(U32(file, 48), -1);
         int count = directory.Length / EntrySize;
         if (count == 0 || directory[66] != 5) throw Damaged("it has no root");
-        long StreamSize(int id) => major == 3 ? U32(directory, id * EntrySize + 120) : checked((long)BitConverter.ToUInt64(directory, id * EntrySize + 120));
+        long StreamSize(int id)
+        {
+            if (major == 3) return U32(directory, id * EntrySize + 120);
+            ulong size = BitConverter.ToUInt64(directory, id * EntrySize + 120);
+            if (size > long.MaxValue) throw Damaged("a part of it claims a size no file can have");
+            return (long)size;
+        }
         if (StreamSize(0) > file.Length) throw Damaged("its small-stream area is larger than the file");
         byte[] mini = StreamSize(0) == 0 ? Array.Empty<byte>() : Chain(U32(directory, 116), StreamSize(0));
         byte[] miniFatBytes = U32(file, 60) >= DifatSector ? Array.Empty<byte>() : Chain(U32(file, 60), -1);

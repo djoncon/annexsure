@@ -13,25 +13,16 @@ Action<string> open = folder =>
     try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true }); }
     catch { /* opening the folder is a convenience only */ }
 };
-int code;
-try
+// Whatever goes wrong in here, Core says so in plain words and the window stays open until the message has been read.
+int code = Cli.Guarded(() =>
 {
     using var engine = new PdfSharpEngine();
     if (list.Count == 1 && list[0].Equals("selftest", StringComparison.OrdinalIgnoreCase))
-        code = SelfTest.Run(engine, Console.Out);
-    else if (list.Count is 1 or 2 && list[0].Equals("sample", StringComparison.OrdinalIgnoreCase))
-        code = Sample.Run(engine, Console.Out, list.Count == 2 ? list[1] : null, programFolder, open);
-    else
-        code = Cli.Run(list.ToArray(), engine, Console.Out, open, programFolder, new WordConverter(), new MailRenderer());
-}
-catch (Exception e)
-{
-    // Whatever goes wrong, the window stays open until the message has been read.
-    Console.WriteLine();
-    Console.WriteLine("Stopped by an unexpected error. Your source files have not been changed.");
-    Console.WriteLine(e.ToString());
-    code = 3;
-}
+        return SelfTest.Run(engine, Console.Out);
+    if (list.Count is 1 or 2 && list[0].Equals("sample", StringComparison.OrdinalIgnoreCase))
+        return Sample.Run(engine, Console.Out, list.Count == 2 ? list[1] : null, programFolder, open);
+    return Cli.Run(list.ToArray(), engine, Console.Out, open, programFolder, new WordConverter(), new MailRenderer());
+}, Console.Out);
 if (pause && !Console.IsInputRedirected)
 {
     Console.WriteLine();

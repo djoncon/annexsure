@@ -27,6 +27,24 @@ public static class Cli
     /// <param name="programFolder">Where the program itself is. The service's defaults spreadsheet is kept there. Null: no defaults are used.</param>
     /// <param name="word">Converts Word documents. Null: this computer cannot (the tests, or a build without Windows).</param>
     /// <param name="mail">Draws emails as PDFs. Null: this computer cannot.</param>
+    /// <summary>
+    /// Runs the whole program's work and, whatever goes wrong in it, says so in plain words and gives code 3, so that the
+    /// program can end in the ordinary way with its window still open on the message. The commands deal with their own
+    /// failures; this is for what lies outside them (starting the PDF engine, the self-test, the sample). It cannot help
+    /// where Windows ends the program outright, which is why nothing in the program may follow a file deeper and deeper.
+    /// </summary>
+    public static int Guarded(Func<int> run, TextWriter output)
+    {
+        try { return run(); }
+        catch (Exception e)
+        {
+            output.WriteLine();
+            output.WriteLine("Stopped by an unexpected error. Your source files have not been changed.");
+            output.WriteLine($"What went wrong: {e.GetType().Name}: {MailSymbols.Whole(e.Message.Split('\n')[0].Trim())}");
+            return 3;
+        }
+    }
+
     public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null, IWordConverter? word = null, IMailRenderer? mail = null)
     {
         try

@@ -13,6 +13,10 @@ public sealed class FakeWord : IWordConverter
     public bool FailPartWay;
     /// <summary>True: start writing the PDF and then never finish, as a Word waiting on a question would, until it is abandoned.</summary>
     public bool Hang;
+    /// <summary>True: keep the working copy open after failing, as a Word that has not let go of it would, until <see cref="LetGo"/>.</summary>
+    public bool KeepHold;
+    FileStream? _held;
+    public void LetGo() { _held?.Dispose(); _held = null; }
     /// <summary>How many times Word was given up on and closed.</summary>
     public int Abandoned;
     /// <summary>Every document handed over to be opened.</summary>
@@ -37,6 +41,7 @@ public sealed class FakeWord : IWordConverter
             _closed.Wait();
             throw new ToolException("Word was closed (test)");
         }
+        if (KeepHold) _held = new FileStream(document, FileMode.Open, FileAccess.Read, FileShare.Read);
         File.WriteAllText(outPdf, FailPartWay ? "half" : "pages: 595x842, 595x842");
         if (FailPartWay) throw new ToolException("Word reported: the document could not be read (test)");
         return new WordOutcome(true, Revisions, Comments);

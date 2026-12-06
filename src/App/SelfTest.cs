@@ -15,8 +15,11 @@ public static class SelfTest
     {
         int failed = 0;
         void Ok(bool cond, string what) { output.WriteLine((cond ? "PASS  " : "FAIL  ") + what); if (!cond) failed++; }
-        string dir = Path.Combine(Path.GetTempPath(), "Annexsure selftest " + DateTime.Now.ToString("yyyyMMdd HHmmss"));
+        string dir = SelfTestFolder.Path(Path.GetTempPath(), DateTime.Now);
         Directory.CreateDirectory(dir);
+        // This folder is left for the pages to be looked at. Those that earlier self-tests left are taken away now.
+        int earlier = SelfTestFolder.RemoveEarlier(Path.GetTempPath(), dir);
+        if (earlier > 0) output.WriteLine($"Removed {earlier} folder(s) that earlier self-tests left in the temporary folder.");
         try
         {
             MakePdf(Path.Combine(dir, "affidavit.pdf"), 7, 595, 842, 0, "Stand-in affidavit");

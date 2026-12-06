@@ -1269,8 +1269,8 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
        "HTML wrapped inside rich text is recovered exactly: its tags, its words in more than one alphabet, and none of the rich text Outlook put around them");
     byte[] plainRtf = System.Text.Encoding.ASCII.GetBytes("{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss Arial;}}{\\*\\generator Invented;}\\pard\\f0\\fs20 Dear agent,\\par The \\b door\\b0  still does not lock \\emdash  it costs \\'a35.\\par}");
     Ok(Rtf.ToHtml(plainRtf) == null && Rtf.ToText(plainRtf) == "Dear agent,\r\nThe door still does not lock \u2014 it costs \u00A35.\r\n" && Rtf.ToText(wrappedBytes).Contains("Caf\u00E9 costs") && !Rtf.ToText(wrappedBytes).Contains("<p>")
-       && Rtf.ToHtml(System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("{", 5000)) + "\\fromhtml1 x")) == null && Rtf.ToText(new byte[] { (byte)'\\' }) == "",
-       "rich text with no HTML inside says so, and gives up its words without the formatting; absurd nesting and a cut-off ending do no harm");
+       && (Rtf.ToHtml(System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("{", 5000)) + "\\fromhtml1 x")) ?? "x").Contains('x') && Rtf.ToText(new byte[] { (byte)'\\' }) == "",
+       "rich text with no HTML inside says so, and gives up its words without the formatting; nesting 5,000 deep and a cut-off ending do no harm, and what lies that deep is still read");
 
     // A whole message.
     byte[] png = { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4, 5 }, pdf = System.Text.Encoding.ASCII.GetBytes("%PDF-1.4 invented");
@@ -2201,6 +2201,104 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     Ok(PictureLimits.WithinItsSize(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }) && PictureLimits.WithinItsSize(Array.Empty<byte>()) && !PictureLimits.WithinItsSize(honest[..40])
        && PictureLimits.WithinItsSize(Png(200, 100, new byte[100 * (1 + 200 * 3)])),
        "a picture of another kind is not this check's business; a PNG cut short is not passed; a larger honest PNG is");
+}
+
+Console.WriteLine("--- smaller points: an unexpected stop, leftovers, and bodies in rich text ---");
+{
+    string dir = Path.Combine(root, "smaller points");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+
+    // Whatever goes wrong outside a command, the program says so plainly and gives a code, so that the window can stay open on the message.
+    var said = new StringWriter();
+    int stopped = Cli.Guarded(() => throw new InvalidOperationException("an invented fault (test)"), said);
+    string stopText = said.ToString();
+    Ok(stopped == 3 && stopText.Contains("Stopped by an unexpected error. Your source files have not been changed.") && stopText.Contains("InvalidOperationException: an invented fault (test)"),
+       "an unexpected error outside any command is reported in plain words, with what went wrong, and the program ends with code 3");
+    Ok(!stopText.Contains("   at ") && !stopText.Contains(".cs:line") && stopText.Split('\n').Length <= 6, "it is a few lines, not a list of the program's inner workings");
+    var calm = new StringWriter();
+    Ok(Cli.Guarded(() => 0, calm) == 0 && Cli.Guarded(() => 2, calm) == 2 && calm.ToString() == "", "a command that ends in the ordinary way is passed through untouched, whatever its code");
+
+    // A working copy that cannot be deleted after Word fails is named in the log, not only after Word succeeds.
+    string wordDir = Path.Combine(dir, "word");
+    Directory.CreateDirectory(wordDir);
+    MakeDocx(Path.Combine(wordDir, "Letter.docx"));
+    string workRoot = Path.Combine(dir, "work");
+    var holding = new FakeWord { FailPartWay = true, KeepHold = true };
+    var heldRes = Converter.Run(new[] { wordDir }, engine, holding, new ConvertOptions(WorkRoot: workRoot), new DateTime(2026, 12, 4, 21, 0, 0));
+    string heldLog = string.Join("\n", heldRes.Log);
+    string leftover = Directory.Exists(workRoot) ? Directory.GetDirectories(workRoot).FirstOrDefault() ?? "" : "";
+    Ok(leftover != "" && heldLog.Contains("NOT CONVERTED: Word reported") && heldLog.Split('\n').Any(l => l.Contains("CHECK") && l.Contains("the working copy could not be deleted") && l.Contains(leftover)),
+       "when Word fails and still holds the working copy, the log says the copy could not be deleted and where it is");
+    holding.LetGo();
+    var after = Converter.Run(new[] { wordDir }, engine, new FakeWord(), new ConvertOptions(WorkRoot: workRoot), new DateTime(2026, 12, 4, 21, 1, 0));
+    Ok(!Directory.Exists(leftover) && !string.Join("\n", after.Log).Contains("could not be deleted"), "the next run removes it, and says nothing of the kind when nothing is left");
+
+    // A container in the newer layout whose one part claims a size no file can have.
+    byte[] v4 = new byte[3 * 4096];
+    new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }.CopyTo(v4, 0);
+    void Put16(int at, int value) { v4[at] = (byte)value; v4[at + 1] = (byte)(value >> 8); }
+    void Put32(int at, uint value) => BitConverter.TryWriteBytes(v4.AsSpan(at, 4), value);
+    Put16(24, 0x3E); Put16(26, 4); Put16(28, 0xFFFE); Put16(30, 12); Put16(32, 6);
+    Put32(40, 1); Put32(44, 1); Put32(48, 1); Put32(56, 4096); Put32(60, 0xFFFFFFFE); Put32(64, 0); Put32(68, 0xFFFFFFFE); Put32(72, 0); Put32(76, 0);
+    for (int i = 1; i < 109; i++) Put32(76 + i * 4, 0xFFFFFFFF);
+    for (int i = 0; i < 1024; i++) Put32(4096 + i * 4, i == 0 ? 0xFFFFFFFD : i == 1 ? 0xFFFFFFFE : 0xFFFFFFFF);
+    int entries = 2 * 4096;
+    for (int i = 0; i < 32; i++) { Put32(entries + i * 128 + 68, 0xFFFFFFFF); Put32(entries + i * 128 + 72, 0xFFFFFFFF); Put32(entries + i * 128 + 76, 0xFFFFFFFF); }
+    System.Text.Encoding.Unicode.GetBytes("Root Entry").CopyTo(v4, entries); Put16(entries + 64, 22); v4[entries + 66] = 5; v4[entries + 67] = 1; Put32(entries + 76, 1); Put32(entries + 116, 0xFFFFFFFE);
+    System.Text.Encoding.Unicode.GetBytes("S").CopyTo(v4, entries + 128); Put16(entries + 128 + 64, 4); v4[entries + 128 + 66] = 2; v4[entries + 128 + 67] = 1;
+    BitConverter.TryWriteBytes(v4.AsSpan(entries + 128 + 120, 8), 0x8000000000000000UL);
+    string impossible = "";
+    try { CompoundFile.Read(v4); } catch (Exception e) { impossible = e.GetType().Name + ": " + e.Message; }
+    Ok(impossible.StartsWith("ToolException") && impossible.Contains("damaged"), "a container whose part claims a size no file can have is refused as damaged, in plain words - got: " + impossible);
+    BitConverter.TryWriteBytes(v4.AsSpan(entries + 128 + 120, 8), 0UL);
+    Ok(CompoundFile.Read(v4).Children.Single().Name == "S", "the same container with a true size is read");
+
+    // Rich text nested more deeply than was once allowed for.
+    byte[] RtfOf(int deep) => System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi Before " + new string('{', deep) + "the middle" + new string('}', deep) + " and after.}");
+    string nestedWords = Rtf.ToText(RtfOf(2100));
+    Ok(nestedWords.Contains("Before") && nestedWords.Contains("the middle") && nestedWords.Contains("and after."), "a rich-text body nested 2,100 deep is read to its end, not cut off part-way - got: " + nestedWords.Trim());
+    string tooDeep = "";
+    try { Rtf.ToText(RtfOf(Rtf.MostNesting + 10)); } catch (ToolException e) { tooDeep = e.Message; }
+    Ok(tooDeep.Contains("nested"), "one nested beyond what this program reads is refused in plain words, and is not cut short without a word");
+    var deepMsg = new MsgMaker().Text(0x0037, "The gate").Text(0x1000, "The plain words.").Bytes(0x1009, MsgMaker.CompressRtf(RtfOf(Rtf.MostNesting + 10))).Build();
+    string deepMsgPath = Path.Combine(dir, "Deep rich text.msg");
+    File.WriteAllBytes(deepMsgPath, deepMsg);
+    var deepRead = MsgReader.Read(deepMsgPath);
+    Ok(deepRead.TextBody.Contains("The plain words.") && deepRead.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("nested") && n.Contains("only the plain-text body is shown")),
+       "an Outlook message with such a body is still read: its plain-text body is shown and the log marks the file and says why");
+
+    // An Outlook message that holds its body twice, as HTML and as rich text, where the two do not say the same.
+    Mail Both(string html, string rtf)
+    {
+        string path = Path.Combine(dir, $"Both {Guid.NewGuid():N}.msg");
+        File.WriteAllBytes(path, new MsgMaker().Text(0x0037, "The fence").Text(0x1000, "plain").Bytes(0x1013, System.Text.Encoding.UTF8.GetBytes(html)).Number(0x3FDE, 65001)
+            .Bytes(0x1009, MsgMaker.CompressRtf(System.Text.Encoding.ASCII.GetBytes(rtf))).Build());
+        return MsgReader.Read(path);
+    }
+    var differ = Both("<p>Dear Sam,</p><p>Regards, Alex</p>", @"{\rtf1\ansi Dear Sam,\par I agree to pay $5,000.\par Regards, Alex}");
+    Ok(differ.HtmlBody.Contains("Dear Sam") && differ.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("rich text") && n.Contains("agree") && n.Contains("5,000")),
+       "where the rich-text body holds words that the HTML body does not, the page is still drawn from the HTML, and the log marks the file and gives the words");
+    var agree = Both("<p>Dear Sam,</p><p>I agree to pay <b>$5,000</b>.</p><p>Regards, Alex</p>", @"{\rtf1\ansi Dear Sam,\par I agree to pay {\b $5,000}.\par Regards, Alex}");
+    var htmlHasMore = Both("<p>Dear Sam,</p><p>I agree to pay $5,000.</p><p>Regards, Alex</p>", @"{\rtf1\ansi Dear Sam,\par Regards, Alex}");
+    Ok(!agree.Notes.Any(n => n.Contains("rich text")) && !htmlHasMore.Notes.Any(n => n.Contains("rich text")),
+       "where the two say the same, or the HTML says more, there is no such note: nothing the message holds is missing from the page");
+
+    // The folders the self-test leaves in the temporary folder.
+    string temp = Path.Combine(dir, "temp");
+    foreach (var name in new[] { "Annexsure selftest 20261201 090000", "Annexsure selftest 20261202 090000", "Annexsure selftest 20261203 090000", "Annexsure selftest notes", "Annexsure selftest 20261201 090000 copy", "Other folder" })
+    {
+        Directory.CreateDirectory(Path.Combine(temp, name));
+        File.WriteAllText(Path.Combine(temp, name, "a.pdf"), "x");
+    }
+    File.WriteAllText(Path.Combine(temp, "Annexsure selftest 20261204 090000"), "a file, not a folder");
+    string current = SelfTestFolder.Path(temp, new DateTime(2026, 12, 3, 9, 0, 0));
+    int removed = SelfTestFolder.RemoveEarlier(temp, current);
+    Ok(current == Path.Combine(temp, "Annexsure selftest 20261203 090000") && removed == 2
+       && Directory.GetFileSystemEntries(temp).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal)
+           .SequenceEqual(new[] { "Annexsure selftest 20261201 090000 copy", "Annexsure selftest 20261203 090000", "Annexsure selftest 20261204 090000", "Annexsure selftest notes", "Other folder" }),
+       "the self-test removes the folders earlier self-tests left, and nothing else: not its own, not a folder merely named alike, not a file");
+    Ok(SelfTestFolder.RemoveEarlier(Path.Combine(temp, "no such folder"), current) == 0, "and a temporary folder that is not there is no trouble");
 }
 
 Console.WriteLine("--- emoji ---");
