@@ -1234,8 +1234,8 @@ Console.WriteLine("--- an email's page: what is kept, what is left out ---");
        "a picture pointing at a file on a computer (a path, file:///, a path beside the email, file://localhost/) is not loaded, and each is counted");
     Ok(Count(PictureSource.NetworkShare) == 3 && Words(pictures).Split("the email keeps it on a network share, and this program fetches nothing").Length == 4,
        "a picture pointing at a network share (\\\\server\\share or file://server/) is not loaded, and each is counted");
-    Ok(Count(PictureSource.InsideTheEmail) == 1 && Count(PictureSource.WrittenIntoTheBody) == 1 && Count(PictureSource.Other) == 1 && pictures.PicturesNotShown.Count == 14,
-       "a picture the email names but does not hold, one written out unreadably, and one of an unknown kind are each counted too; a picture given in any other way (srcset, a background, a form button, a video) is simply not there");
+    Ok(Count(PictureSource.InsideTheEmail) == 1 && Count(PictureSource.WrittenIntoTheBody) == 1 && Count(PictureSource.Other) == 1 && Count(PictureSource.NoSource) == 1 && pictures.PicturesNotShown.Count == 15,
+       "a picture the email names but does not hold, one written out unreadably, one of an unknown kind, and one with words to describe it and no source are each counted too; a picture given in any other way (srcset, a background, a form button, a video) is simply not there");
     Ok(asked.Count == 2 && asked.All(a => a.SequenceEqual(inside) || a.SequenceEqual(written)) && !pictures.Blocks.OfType<MailPicture>().Any(p => p.Data.SequenceEqual(onDisk))
        && !Words(pictures).Contains("example.org/k.png") && !Words(pictures).Contains("url("),
        "the picture that really is on this computer's disk, named by its path and by file://, was never opened: the only bytes offered for drawing came from the email");
@@ -2996,6 +2996,72 @@ Console.WriteLine("--- the third review: an end tag with something written after
         + (lost.Count == 0 ? "" : " - lost after: " + string.Join(", ", lost)));
     var longer = Third($"<style>p {{ }}</styles><p>Not this.</p></style><p>{promise}</p>");
     Ok(longer.Page.Contains(promise) && !longer.Page.Contains("Not this."), "an end tag of a longer name ('</styles>') is not taken for it");
+}
+
+Console.WriteLine("--- the third review: smaller ways the page could differ from what a reader sees ---");
+{
+    // Characters that part two words.
+    var parted = Third("<p>I agree to pay\r$5,000 on\fMonday\vnext, and\u0085no later.</p>");
+    Ok(parted.Page.Contains("I agree to pay $5,000 on Monday next, and no later."), "a bare carriage return, a form feed, a vertical tab or a 'next line' character between two words is a space between them, not nothing ('pay$5,000 onMondaynext')");
+    var partedPre = Third("<pre>pay\r$5,000\fon\vMonday</pre><p>a&#13;b&#12;c&#11;d</p>");
+    var partedPlain = Third("", "I agree to pay\f$5,000 on\vMonday.");
+    Ok(!partedPre.Page.Contains("pay$5,000") && !partedPre.Page.Contains("onMonday") && partedPre.Page.Contains("a b c d") && partedPlain.Page.Contains("pay $5,000 on Monday."),
+       "the same in text set as typed, where the characters are written as numbers ('&#13;'), and in a plain-text body");
+
+    // A link's address.
+    string Link(string href, string words) => Third($"<p>Sign in at <a href=\"{href}\">{words}</a> today.</p>").Page.Split('\n').FirstOrDefault(l => l.StartsWith("Sign in at")) ?? "";
+    Ok(Link("https://other.example/login/example.org", "example.org").Contains("example.org <https://other.example/login/example.org> today"),
+       "a link whose words are the tail of its address but not its host ('example.org' for 'https://other.example/login/example.org') has the address written after it");
+    Ok(Link("https://example.org.other.example/", "example.org").Contains("<https://example.org.other.example/>") && Link("https://other.example/?next=example.org/lease", "example.org/lease").Contains("<https://other.example/?next=example.org/lease>")
+       && Link("https://example.org@other.example/", "example.org").Contains("<https://example.org@other.example/>") && Link("https://example.org/lease", "example.org").Contains("<https://example.org/lease>"),
+       "so has one whose words are the beginning of the host, a part of the query, the name before an '@', or the host alone where the address goes on to a page");
+    Ok(!Link("https://example.org/lease", "https://example.org/lease").Contains("<") && !Link("https://example.org/", "example.org").Contains("<") && !Link("HTTPS://Example.org/lease/", "example.org/lease").Contains("<")
+       && !Link("mailto:alex.sample@example.org?subject=x", "alex.sample@example.org").Contains("<"),
+       "a link whose words are its address, with or without the 'https://' or a last '/', is written once only, and so is an email address");
+
+    // Words made too small or too faint to see.
+    bool HiddenNote((string Page, string Log, ConvertResult Result) d) => !d.Page.Contains("5,000") && d.Page.Contains("Regards") && d.Log.Contains("passage(s) holding words are marked in the email as not to be displayed") && d.Log.Contains("'agree'");
+    string Styled(string style) => $"<p>Dear Sam,</p><p style=\"{style}\">I agree to pay $5,000.</p><p>Regards, Alex</p>";
+    Ok(HiddenNote(Third(Styled("font-size:0"))) && HiddenNote(Third(Styled("opacity:0"))), "words of no size ('font-size:0') or wholly see-through ('opacity:0') are treated as hidden: left off the page, with the note that gives them");
+    var zeros = new[] { "font-size: 0px", "FONT-SIZE:0pt", "font-size:0.0em", "font-size:0%", "font-size:.0rem", "opacity: 0.0", "opacity:0%", "opacity:.00", "color:red;font-size:0;line-height:0", "font-size:12px;font-size:0px" };
+    var seen = zeros.Where(z => !HiddenNote(Third(Styled(z)))).ToList();
+    Ok(seen.Count == 0, "the same however the nought is written: with a unit, as a percentage, as '0.0' or '.0', among other settings, or set twice with the nought last" + (seen.Count == 0 ? "" : " - not so for: " + string.Join(" | ", seen)));
+    var notZero = new[] { "font-size:10px", "font-size:0.5em", "opacity:0.5", "opacity:1", "font-size:0;font-size:12px", "font-size:small", "opacity:10%" };
+    var gone = notZero.Where(z => !Third(Styled(z)).Page.Contains("I agree to pay $5,000.")).ToList();
+    Ok(gone.Count == 0 && Third("<div style=\"font-size:0\"><p>Dear Sam,</p><p style=\"font-size:12px\">I agree to pay $5,000.</p></div>").Page.Contains("I agree to pay $5,000."),
+       "words of any size above nought, or only partly see-through, are on the page; so are words given a size of their own inside an element of no size" + (gone.Count == 0 ? "" : " - gone for: " + string.Join(" | ", gone)));
+
+    // Raised and lowered text.
+    var raised = Third("<p>The fee is $5<sup>00</sup> and the area 10 m<sup>2</sup>. Water is H<sub>2</sub>O. See the note<sup>1</sup>.</p>");
+    Ok(raised.Page.Contains("$5^00") && raised.Page.Contains("10 m^2") && raised.Page.Contains("H_2O") && raised.Page.Contains("note^1") && !raised.Page.Contains("$500"),
+       "raised and lowered figures do not run into the figures beside them: '$5<sup>00</sup>' is written '$5^00', and 'H<sub>2</sub>O' is written 'H_2O'");
+    Ok(raised.Log.Contains("4 piece(s) of raised or lowered text") && raised.Log.Contains("'^'") && raised.Log.Contains("'_'"), "and the log says how raised and lowered text is written");
+    var ordinals = Third("<p>On the 1<sup>st</sup> and the 22<sup>nd</sup>, at 10<sup> 6 </sup> and x<sub><b>12</b></sub>, Acme<sup>&reg;</sup> and Acme<sup>TM</sup>.</p>");
+    Ok(ordinals.Page.Contains("the 1st and the 22nd") && ordinals.Page.Contains("10^6") && ordinals.Page.Contains("x_12") && ordinals.Page.Contains("Acme\u00AE and AcmeTM"),
+       "letters raised after a figure ('1st', '22nd') and a raised mark are written as they read; figures raised with spaces or bold inside are still marked");
+
+    // A list that does not begin at one.
+    var from5 = Third("<ol start=\"5\"><li>Rent</li><li>Bond</li></ol><ol><li>Keys</li></ol>");
+    Ok(from5.Page.Contains("5. Rent") && from5.Page.Contains("6. Bond") && from5.Page.Contains("1. Keys"), "a numbered list that begins at 5 ('<ol start=\"5\">') is numbered from 5, and the list after it from 1");
+    var numbered = Third("<ol start=\"0\"><li>Nought</li><li value=\"10\">Ten</li><li>Eleven</li></ol><ol start=\"-2\"><li>Minus two</li></ol><ol start=\"x\"><li>One</li></ol><ol start=\"3\"><li>Three<ol><li>Inner</li></ol></li><li>Four</li></ol>");
+    Ok(numbered.Page.Contains("0. Nought") && numbered.Page.Contains("10. Ten") && numbered.Page.Contains("11. Eleven") && numbered.Page.Contains("-2. Minus two") && numbered.Page.Contains("1. One")
+       && numbered.Page.Contains("3. Three") && numbered.Page.Contains("1. Inner") && numbered.Page.Contains("4. Four"),
+       "so is one that begins at nought or below, one whose item gives its own number ('<li value=\"10\">'), and one with a list inside it; a start that is not a number counts as none");
+
+    // Blocks whose words ran together.
+    var folded = Third("<details><summary>More</summary>I agree to pay $5,000.</details><dialog open>Are you sure?</dialog>Yes.");
+    Ok(!folded.Page.Contains("MoreI") && !folded.Page.Contains("$5,000.Are") && !folded.Page.Contains("sure?Yes") && folded.Page.Contains("More\n") && folded.Page.Contains("I agree to pay $5,000.\n"),
+       "the words of 'details', 'summary' and 'dialog' elements do not run into one another ('MoreI agree'): each is a paragraph of its own");
+    var otherBlocks = Third("<menu><li>One</li></menu><hgroup><h1>Title</h1></hgroup>Two<search>Three</search>Four<legend>Five</legend>Six");
+    Ok(!otherBlocks.Page.Contains("TitleTwo") && !otherBlocks.Page.Contains("TwoThree") && !otherBlocks.Page.Contains("ThreeFour") && !otherBlocks.Page.Contains("FourFive") && !otherBlocks.Page.Contains("FiveSix"),
+       "nor do those of 'menu', 'hgroup', 'search' and 'legend'");
+
+    // A picture with words to describe it and nothing to draw.
+    var noSource = Third("<p>Dear Sam,</p><img alt=\"I agree to pay $5,000.\"><p>Regards, Alex</p>");
+    Ok(noSource.Page.Contains("I agree to pay $5,000.") && noSource.Page.Contains("names no picture") && noSource.Log.Contains("Pictures not shown: 1"),
+       "a picture that names no source but has words to describe it ('<img alt=\"I agree...\">') has those words on the page, in the line that marks its place");
+    var emptySource = Third("<p>Dear Sam,</p><img src=\"\" alt=\"First\"><img src=\"  \" ALT='Second'><img alt=\"\"><img><p>Regards, Alex</p>");
+    Ok(emptySource.Page.Contains("'First'") && emptySource.Page.Contains("'Second'") && emptySource.Log.Contains("Pictures not shown: 2"), "so has one whose source is empty or only spaces; one with neither source nor words is nothing, and leaves no line");
 }
 
 Console.WriteLine("--- emoji ---");

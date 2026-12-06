@@ -410,6 +410,9 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {body.StruckPassages} passage(s) of the email are struck through. This program cannot draw a line through words, so each is shown on the page as "
                 + $"'{MailBody.StruckOpens}...{MailBody.StruckCloses}'. They hold {body.StruckWordCount:N0} word(s): " + string.Join(", ", body.FirstStruckWords.Select(w => $"'{w}'"))
                 + (body.StruckWordCount > body.FirstStruckWords.Count ? $" (the first {body.FirstStruckWords.Count})" : "") + ". Compare the PDF with the original email.");
+        if (body.RaisedOrLowered > 0)
+            notes.Add($"{body.RaisedOrLowered} piece(s) of raised or lowered text hold figures. So that they are not read as part of the figures beside them, raised text is written after '^' and lowered text after '_' "
+                + "(a raised 2 after 'm' as 'm^2', a lowered 2 in the formula for water as 'H_2O').");
         if (inHtml.HiddenPassages > inHtml.HiddenWithWords)
             notes.Add($"{inHtml.HiddenPassages - inHtml.HiddenWithWords} passage(s) that the email marks as not to be displayed, and that hold no words, were left out, as a mail program leaves them out.");
         if (prints.Count > 0)

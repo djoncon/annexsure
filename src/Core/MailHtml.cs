@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace AnnexureTools;
 
 /// <summary>Where a picture in an email's body says it is to be found.</summary>
-public enum PictureSource { InsideTheEmail, WrittenIntoTheBody, WebAddress, NetworkShare, FileOnAComputer, Other }
+public enum PictureSource { InsideTheEmail, WrittenIntoTheBody, WebAddress, NetworkShare, FileOnAComputer, Other, NoSource }
 
 /// <summary>An email's body as plain building blocks, and what was left out of it on the way.</summary>
 public sealed class MailBody
@@ -34,6 +34,8 @@ public sealed class MailBody
     /// took in whatever followed, and one that holds paragraphs or other blocks of its own. Either may hide what a reader is shown.
     /// </summary>
     public int HiddenNeverClosed, HiddenHoldingBlocks;
+    /// <summary>Pieces of raised or lowered text that hold figures. Each is written after '^' or '_', so that it does not run into the figures beside it.</summary>
+    public int RaisedOrLowered;
     /// <summary>
     /// Passages the email strikes through. The page cannot show the line, so each is written between '[struck through: ' and ']'.
     /// How many words they hold in all, and the first few as written, for the log.
@@ -81,6 +83,7 @@ public static class MailHtml
     {
         "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "blockquote", "pre", "center", "section", "article", "header", "footer", "address",
         "dl", "dt", "dd", "form", "fieldset", "button", "textarea", "select", "option", "optgroup", "noscript", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "main", "aside", "nav", "figure", "figcaption",
+        "details", "summary", "dialog", "menu", "dir", "hgroup", "search", "legend",
     };
 
     public static PictureSource Classify(string source)
@@ -106,6 +109,7 @@ public static class MailHtml
         PictureSource.FileOnAComputer => "in a file on a computer",
         PictureSource.InsideTheEmail => "named as inside the email, but not there",
         PictureSource.WrittenIntoTheBody => "written into the body in a form that could not be read",
+        PictureSource.NoSource => "with words to describe it and no picture named",
         _ => "somewhere this program does not know how to describe",
     };
 
@@ -128,7 +132,9 @@ public static class MailHtml
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
-            if (c == '\t') { kept.Append(' '); continue; }
+            // What parts two words still parts them: a tab, a form feed, a vertical tab, the 'next line' character, and a carriage return that has no line feed after it.
+            if (c is '\t' or '\f' or '\v' or '\u0085') { kept.Append(' '); continue; }
+            if (c == '\r') { if (i + 1 >= text.Length || text[i + 1] != '\n') kept.Append(' '); continue; }
             // The mark that joins emoji into one picture is kept where it joins two, so that the page's notes can name the emoji.
             if (c == MailSymbols.Joiner && kept.Length > 0 && MailSymbols.IsPictureHalf(kept[^1]) && i + 1 < text.Length && MailSymbols.IsPictureHalf(text[i + 1])) { kept.Append(c); continue; }
             if (c != '\n' && (char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format)) continue;
@@ -148,7 +154,11 @@ public static class MailHtml
         public bool Gone;
         /// <summary>Not visible. Unlike 'Gone', an element inside it can make itself visible again.</summary>
         public bool Invisible;
-        public bool Hidden => Gone || Invisible;
+        /// <summary>Of no size: its letters are there and take up no room. An element inside can give itself a size again.</summary>
+        public bool NoSize;
+        public bool Hidden => Gone || Invisible || NoSize;
+        /// <summary>Set inside raised or lowered text, until its first words have been seen.</summary>
+        public Raising? Raise;
         /// <summary>The hidden passage this is part of, so that one holding words is counted once.</summary>
         public HiddenPassage? Passage;
         /// <summary>True for the element at which a hidden passage begins.</summary>
@@ -161,6 +171,13 @@ public static class MailHtml
         public int LinkRun, LinkOffset, LinkParagraph;
     }
 
+    sealed class Raising { public char Mark; public bool Decided; }
+    /// <summary>A size or an opacity of nought, however written: '0', '0px', '0.0em', '.0', '0%'.</summary>
+    static readonly Regex Nought = new(@"^[+-]?(0+(\.0*)?|\.0+)[a-z%]*$", RegexOptions.CultureInvariant);
+    /// <summary>A font size measured against the size around it. Inside an element of no size it is still no size.</summary>
+    static readonly Regex AgainstParent = new(@"(em|ex|ch|lh|%)$|^(smaller|larger|inherit|unset|revert)$", RegexOptions.CultureInvariant);
+    /// <summary>Where a link leads, without the 'https://' in front or a '/' at the end, for telling whether its words are the same address.</summary>
+    static string Bare(string address) => Regex.Replace(address.Trim(), @"^https?://", "", RegexOptions.IgnoreCase).TrimEnd('/').ToLowerInvariant();
     sealed class HiddenPassage { public bool HoldsWords, HoldsBlocks, NeverClosed; }
     /// <summary>
     /// Elements whose beginning ends a paragraph still open, as HTML lays down: a paragraph cannot hold any of them. And the elements a
@@ -287,6 +304,12 @@ public static class MailHtml
                 if (afterSpace) text = text.TrimStart(' ');
             }
             if (text.Length == 0) return;
+            // Raised or lowered figures would otherwise read as part of the figures beside them ('$5' and a raised '00' as '$500').
+            if (now.Raise is { Decided: false } raise && text.Trim(' ', '\u00A0').Length > 0)
+            {
+                raise.Decided = true;
+                if (!wordsOnly && text.Any(char.IsDigit)) { text = raise.Mark + text.TrimStart(' '); body.RaisedOrLowered++; }
+            }
             if (runs.Count > 0 && runs[^1] is var last && last.Bold == now.Bold && last.Italic == now.Italic && last.Underline == now.Underline && last.Mono == now.Mono && last.Struck == now.Struck)
                 (tail ??= new StringBuilder(last.Text)).Append(text);
             else { Settle(); runs.Add(new MailRun(text, now.Bold, now.Italic, now.Underline, now.Mono, now.Struck)); }
@@ -304,9 +327,16 @@ public static class MailHtml
         {
             if (now.Hidden) return;
             string source = attributes.GetValueOrDefault("src", "").Trim();
-            if (source.Length == 0) return;
             string described = Clean(attributes.GetValueOrDefault("alt", "")).Replace('\n', ' ').Trim();
             string alt = described.Length > 0 ? $" The email describes it as '{described}'." : "";
+            if (source.Length == 0)
+            {
+                // Nothing to draw. The words that describe it are still words of the email, and a mail program shows them in the picture's place.
+                if (described.Length == 0) return;
+                body.PicturesNotShown.Add(PictureSource.NoSource);
+                Aside($"[A picture belongs here, but the email names no picture to show.{alt}]");
+                return;
+            }
             var kind = Classify(source);
             byte[]? data = null;
             string name = "picture";
@@ -438,7 +468,7 @@ public static class MailHtml
             now = new Element
             {
                 Tag = tag, Attributes = attributes, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Struck = now.Struck, Gone = now.Gone, Invisible = now.Invisible, Passage = now.Passage,
-                Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkRun = now.LinkRun, LinkOffset = now.LinkOffset, LinkParagraph = now.LinkParagraph,
+                NoSize = now.NoSize, Raise = now.Raise, Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkRun = now.LinkRun, LinkOffset = now.LinkOffset, LinkParagraph = now.LinkParagraph,
             };
             var says = Declarations(attributes.GetValueOrDefault("style", ""));
             bool wasHidden = now.Hidden;
@@ -451,6 +481,13 @@ public static class MailHtml
             {
                 case "hidden": case "collapse": now.Invisible = true; break;
                 case "visible": case "initial": now.Invisible = false; break;
+            }
+            // Wholly see-through, or of no size: the words are there and a reader sees none of them.
+            if (says.GetValueOrDefault("opacity") is string opacity && Nought.IsMatch(opacity)) now.Gone = true;
+            if (says.GetValueOrDefault("font-size") is string size)
+            {
+                if (Nought.IsMatch(size)) now.NoSize = true;
+                else if (!AgainstParent.IsMatch(size)) now.NoSize = false;
             }
             if (now.Hidden && !wasHidden)
             {
@@ -476,16 +513,22 @@ public static class MailHtml
                 case "pre": now.Mono = true; now.Pre = true; break;
                 case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": now.Heading = tag[1] - '0'; break;
                 case "blockquote": case "dd": now.Indent = Math.Min(now.Indent + 1, 8); break;
+                case "sup": now.Raise = new Raising { Mark = '^' }; break;
+                case "sub": now.Raise = new Raising { Mark = '_' }; break;
                 case "ul": case "ol":
-                    lists.Add((tag == "ol", 0));
+                    // A numbered list begins where it says it does.
+                    int first = tag == "ol" && int.TryParse(attributes.GetValueOrDefault("start", "").Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int start) && Math.Abs(start) < 10_000_000 ? start : 1;
+                    lists.Add((tag == "ol", first - 1));
                     now.Indent = Math.Min(now.Indent + 1, 8);
                     break;
                 case "li":
                     if (lists.Count > 0)
                     {
                         var list = lists[^1];
-                        lists[^1] = (list.Numbered, list.Count + 1);
-                        pendingBullet = list.Numbered ? $"{list.Count + 1}. " : "\u2022 ";
+                        // An item can give its own number, and those after it count on from there.
+                        int number = list.Numbered && int.TryParse(attributes.GetValueOrDefault("value", "").Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int own) && Math.Abs(own) < 10_000_000 ? own : list.Count + 1;
+                        lists[^1] = (list.Numbered, number);
+                        pendingBullet = list.Numbered ? $"{number}. " : "\u2022 ";
                     }
                     else pendingBullet = "\u2022 ";
                     if (wordsOnly) pendingBullet = "";
@@ -532,8 +575,9 @@ public static class MailHtml
                             its.Append(Part(r, closing.LinkParagraph == ended && r == closing.LinkRun && closing.LinkOffset <= Length(r) ? closing.LinkOffset : 0));
                     string shown = its.ToString().Trim();
                     string target = link.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ? link[7..].Split('?')[0] : link;
-                    bool same = shown.Equals(target, StringComparison.OrdinalIgnoreCase) || shown.Equals(link, StringComparison.OrdinalIgnoreCase)
-                        || target.TrimEnd('/').EndsWith(shown.TrimEnd('/'), StringComparison.OrdinalIgnoreCase) && shown.Contains('.');
+                    // The address is left off only where the words are the address itself. Words that are only a part of it (its last part,
+                    // or a name that merely appears in it) are not the same place, and then the address is written out.
+                    bool same = shown.Equals(target, StringComparison.OrdinalIgnoreCase) || shown.Equals(link, StringComparison.OrdinalIgnoreCase) || Bare(shown) == Bare(link);
                     if (!same && !link.StartsWith("#") && shown.Length > 0 && lastOfIts != null)
                         lastOfIts.Runs.Add(new MailRun($" <{Clean(link).Replace('\n', ' ')}>", closing.Bold, closing.Italic, false, closing.Mono));
                     else if (!same && !link.StartsWith("#") && shown.Length > 0)
