@@ -30,6 +30,11 @@ public sealed class MailBody
     public List<string> FirstHiddenWords = new();
     public const int HiddenWordsKept = 12;
     /// <summary>
+    /// Of the hidden passages holding words, those that are more than a line of words: one whose element was never closed, so that it
+    /// took in whatever followed, and one that holds paragraphs or other blocks of its own. Either may hide what a reader is shown.
+    /// </summary>
+    public int HiddenNeverClosed, HiddenHoldingBlocks;
+    /// <summary>
     /// Passages the email strikes through. The page cannot show the line, so each is written between '[struck through: ' and ']'.
     /// How many words they hold in all, and the first few as written, for the log.
     /// </summary>
@@ -146,13 +151,29 @@ public static class MailHtml
         public bool Hidden => Gone || Invisible;
         /// <summary>The hidden passage this is part of, so that one holding words is counted once.</summary>
         public HiddenPassage? Passage;
+        /// <summary>True for the element at which a hidden passage begins.</summary>
+        public bool BeginsHidden;
+        /// <summary>What the element's own tag said, kept so that it can be begun again where HTML carries it on into the next block.</summary>
+        public Dictionary<string, string>? Attributes;
         public int Heading, Indent;
         public string? Link;
         /// <summary>Where the link's own words begin: which run of the paragraph, how far into it, and which paragraph that was.</summary>
         public int LinkRun, LinkOffset, LinkParagraph;
     }
 
-    sealed class HiddenPassage { public bool HoldsWords; }
+    sealed class HiddenPassage { public bool HoldsWords, HoldsBlocks, NeverClosed; }
+    /// <summary>
+    /// Elements whose beginning ends a paragraph still open, as HTML lays down: a paragraph cannot hold any of them. And the elements a
+    /// paragraph is not looked for beyond: one opened outside a table's cell is not ended by a block inside the cell.
+    /// </summary>
+    static readonly HashSet<string> EndsParagraph = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form",
+        "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "table", "ul",
+    };
+    static readonly HashSet<string> CarriedOn = new(StringComparer.OrdinalIgnoreCase) { "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u" };
+    static readonly string[] Paragraph = { "p" }, Item = { "li" }, Cell = { "td", "th" }, Row = { "tr" }, RowGroup = { "tbody", "thead", "tfoot" }, Term = { "dd", "dt" };
+    static readonly string[] AroundParagraph = { "td", "th", "table", "caption", "button", "object" }, AroundItem = { "ul", "ol", "td", "th", "table" }, AroundCell = { "table" }, AroundTerm = { "dl", "td", "th", "table" };
     static readonly Regex HiddenWord = new(@"[\p{L}\p{N}]+(?:[.,'\u2019][\p{L}\p{N}]+)*", RegexOptions.CultureInvariant);
 
     sealed class TableInProgress
@@ -386,13 +407,37 @@ public static class MailHtml
             foreach (var row in rows) foreach (var cell in row) output.AddRange(cell);
         }
 
+        var passages = new List<HiddenPassage>();
+        // HTML lets some end tags be left out: a paragraph ends where a block begins, a cell at the next cell, a row at the next row, an item
+        // at the next item. A mail program ends them there, so a hidden one of these does not take in what follows it.
+        // Where the element ended holds bold, a link or the like still open, HTML carries those on into what follows: they are begun again,
+        // outside the element that ended, so that they no longer take after it (a hidden paragraph, say).
+        bool carryingOn = false;
+        void EndImplied(string[] tags, string[] around)
+        {
+            if (open.Count == 0) return;
+            if (Array.IndexOf(tags, now.Tag) >= 0) { Pop(now.Tag, implied: true); return; }
+            if (Array.IndexOf(around, now.Tag) >= 0) return;
+            for (int k = open.Count - 1; k >= 1; k--)
+            {
+                if (Array.IndexOf(around, open[k].Tag) >= 0) return;
+                if (Array.IndexOf(tags, open[k].Tag) < 0) continue;
+                var again = open.Skip(k + 1).Append(now).Where(e => CarriedOn.Contains(e.Tag)).ToList();
+                carryingOn = true;
+                Pop(open[k].Tag, implied: true);
+                carryingOn = false;
+                foreach (var e in again) Push(e.Tag, e.Attributes ?? new Dictionary<string, string>());
+                return;
+            }
+        }
+
         void Push(string tag, Dictionary<string, string> attributes)
         {
             open.Add(now);
             string style = attributes.GetValueOrDefault("style", "").ToLowerInvariant().Replace(" ", "");
             now = new Element
             {
-                Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Struck = now.Struck, Gone = now.Gone, Invisible = now.Invisible, Passage = now.Passage,
+                Tag = tag, Attributes = attributes, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Struck = now.Struck, Gone = now.Gone, Invisible = now.Invisible, Passage = now.Passage,
                 Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkRun = now.LinkRun, LinkOffset = now.LinkOffset, LinkParagraph = now.LinkParagraph,
             };
             var says = Declarations(attributes.GetValueOrDefault("style", ""));
@@ -410,8 +455,11 @@ public static class MailHtml
             if (now.Hidden && !wasHidden)
             {
                 now.Passage = new HiddenPassage();
+                now.BeginsHidden = true;
+                passages.Add(now.Passage);
                 body.HiddenPassages++;
             }
+            else if (wasHidden && now.Passage != null && Blocky.Contains(tag)) now.Passage.HoldsBlocks = true;
             if (Regex.IsMatch(style, @"font-weight:(bold|[6-9]00)")) now.Bold = true;
             if (style.Contains("font-style:italic")) now.Italic = true;
             // Read from the settings already told apart: looking through the whole style again from each mention of the property took minutes on a long one.
@@ -454,7 +502,9 @@ public static class MailHtml
             }
         }
 
-        void Pop(string tag)
+        // 'implied' is true where HTML itself ends the element (a paragraph at a block, a cell at the next cell). Anything else that is
+        // ended only because an element around it ended was never closed.
+        void Pop(string tag, bool implied = false)
         {
             // Those still open, outermost first: 'now' is the innermost, and each entry of 'open' is the state to go back to.
             if (open.Count == 0) return;
@@ -464,9 +514,10 @@ public static class MailHtml
             for (int i = chain.Count - 1; i >= found; i--)
             {
                 var closing = chain[i];
+                if (closing.BeginsHidden && closing.Passage != null && i > found && !CanBeLeftOpen(closing.Tag)) closing.Passage.NeverClosed = true;
                 if (closing.Tag is "ul" or "ol" && lists.Count > 0) lists.RemoveAt(lists.Count - 1);
                 if (closing.Tag == "li") pendingBullet = "";
-                if (closing.Tag == "a" && !closing.Hidden && !wordsOnly && closing.Link is { Length: > 0 } link)
+                if (closing.Tag == "a" && !closing.Hidden && !wordsOnly && !carryingOn && closing.Link is { Length: > 0 } link)
                 {
                     // Where a link leads is part of what the email says, so it is written out after the words that carry it.
                     // Only the link's own words are put together, not the whole paragraph each time.
@@ -597,14 +648,21 @@ public static class MailHtml
             switch (tag)
             {
                 case "br": if (!now.Hidden) { Settle(); if (runs.Count > 0) runs.Add(new MailRun("\n", now.Bold, now.Italic, now.Underline, now.Mono)); } continue;
-                case "hr": Flush(); if (!now.Hidden) output.Add(new MailRule()); continue;
+                case "hr": Flush(); EndImplied(Paragraph, AroundParagraph); if (!now.Hidden) output.Add(new MailRule()); continue;
                 case "img": Picture(attributes); continue;
             }
             if (Void.Contains(tag)) continue;
             if (open.Count > 400) continue;                                 // nesting no real email has: what is inside is still read, as text
             if (Blocky.Contains(tag)) Flush();
-            if (tag == "p" && now.Tag == "p") Pop("p");                     // a new paragraph ends the one before
-            if (tag == "li" && now.Tag == "li") Pop("li");
+            if (EndsParagraph.Contains(tag)) EndImplied(Paragraph, AroundParagraph);        // a paragraph ends where a block begins
+            if (tag == "li") EndImplied(Item, AroundItem);
+            if (tag is "dd" or "dt") EndImplied(Term, AroundTerm);
+            if (tables.Count > 0)
+            {
+                if (tag is "td" or "th" or "tr" or "tbody" or "thead" or "tfoot") EndImplied(Cell, AroundCell);
+                if (tag is "tr" or "tbody" or "thead" or "tfoot") EndImplied(Row, AroundCell);
+                if (tag is "tbody" or "thead" or "tfoot") EndImplied(RowGroup, AroundCell);
+            }
             if (tag == "table") OpenTable();
             else if (tag == "tr") OpenRow();
             else if (tag is "td" or "th") OpenCell();
@@ -614,10 +672,17 @@ public static class MailHtml
             body.CutShortBy = $"holds more elements than this program reads ({MostElements:N0}), so the rest of it was not read";
         Flush();
         while (tables.Count > 0) CloseTable();
+        // A hidden element still open when the email ends was never closed: everything after it went with it.
+        foreach (var left in open.Skip(1).Append(now)) if (left.BeginsHidden && left.Passage != null && !CanBeLeftOpen(left.Tag)) left.Passage.NeverClosed = true;
+        body.HiddenNeverClosed = passages.Count(p => p.HoldsWords && p.NeverClosed);
+        body.HiddenHoldingBlocks = passages.Count(p => p.HoldsWords && p.HoldsBlocks && !p.NeverClosed);
         return body;
     }
 
     const int MostElements = 5_000_000;
+
+    /// <summary>Elements whose end tag HTML allows to be left out: one of these ended by what follows it, or by the end of what holds it, is not one that was 'never closed'.</summary>
+    static bool CanBeLeftOpen(string tag) => tag is "p" or "li" or "td" or "th" or "tr" or "tbody" or "thead" or "tfoot" or "dd" or "dt" or "option" or "optgroup" or "html" or "body" or "colgroup" or "caption";
 
     /// <summary>What ends an element that is passed over whole. Each is worked out once.</summary>
     static readonly Dictionary<string, Regex> Ends = Skipped.ToDictionary(t => t,

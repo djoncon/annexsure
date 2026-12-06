@@ -2944,6 +2944,44 @@ Console.WriteLine("--- the third review: two runs at once and the working folder
     Ok(!Directory.Exists(workRoot), "and when that run ends, its folder, its lock and the root all go");
 }
 
+Console.WriteLine("--- the third review: a hidden passage that takes in more than its own words ---");
+{
+    const string promise = "I agree to pay $5,000.";
+    string Letter(string middle) => "<html><body><p>Dear Sam,</p>" + middle + "<p>Regards, Alex</p></body></html>";
+    var swallowed = Third(Letter($"<p style=\"display:none\">x<div>{promise}</div>"));
+    Ok(swallowed.Page.Contains(promise) && swallowed.Page.Contains("Regards, Alex"),
+       "a hidden paragraph ends where a block begins, as a mail program ends it: in '<p style=\"display:none\">x<div>I agree to pay $5,000.</div>' the sentence is on the page");
+    var closers = new (string Name, string Html)[]
+    {
+        ("a table", $"<p hidden>x<table><tr><td>{promise}</td></tr></table>"), ("a list", $"<p style=\"display:none\">x<ul><li>{promise}</li></ul>"), ("a heading", $"<p hidden>x<h2>{promise}</h2>"),
+        ("a quotation", $"<p style=\"visibility:hidden\">x<blockquote>{promise}</blockquote>"), ("a block reached through bold", $"<p hidden>x <b>y<div>{promise}</div></b>"),
+        ("a rule", $"<p hidden>x<hr>{promise}"), ("another paragraph", $"<p hidden>x<p>{promise}"),
+    };
+    var lost = closers.Where(c => !Third(Letter(c.Html)).Page.Contains(promise)).Select(c => c.Name).ToList();
+    Ok(lost.Count == 0, "the same holds whatever block ends the hidden paragraph: a table, a list, a heading, a quotation, a rule, another paragraph, or a block reached through bold" + (lost.Count == 0 ? "" : " - lost after: " + string.Join(", ", lost)));
+    var cell = Third(Letter($"<table><tr><td style=\"display:none\">x<td>{promise}</td></tr></table>"));
+    var row = Third(Letter($"<table><tr style=\"display:none\"><td>x<tr><td>{promise}</td></tr></table>"));
+    var item = Third(Letter($"<ul><li hidden>x<li>{promise}</ul>"));
+    Ok(cell.Page.Contains(promise) && row.Page.Contains(promise) && item.Page.Contains(promise), "a hidden cell or row of a table left unclosed ends at the next cell or row, and a hidden item of a list at the next item: the sentence after each is on the page");
+
+    // Where a mail program too would hide the sentence, the page leaves it out, and the log marks the file: this is more than a line of preview text.
+    bool Swallowing((string Page, string Log, ConvertResult Result) d, string why) => !d.Page.Contains(promise) && Marks(d.Log).Any(l => l.Contains("passage(s) holding words are marked in the email as not to be displayed") && l.Contains(why) && l.Contains("'agree'"));
+    var never = Third(Letter($"<div style=\"display:none\">x<p>{promise}</p>"));
+    Ok(Swallowing(never, "never closed") && !never.Page.Contains("Regards"), "a hidden element that is never closed, and so takes in everything after it, marks the file, and the log says it was never closed");
+    var inner = Third(Letter($"<div><span hidden>x {promise}</div>"));
+    var deep = Third(Letter($"<table><tr><td><div style=\"mso-hide:all\">{promise}</td></tr></table>"));
+    Ok(Marks(inner.Log).Any(l => l.Contains("never closed")) && inner.Page.Contains("Regards, Alex") && Marks(deep.Log).Any(l => l.Contains("never closed")) && deep.Page.Contains("Regards, Alex"),
+       "so does one that is ended only by the end of the element around it; what comes after that element is on the page");
+    var blocks = Third(Letter($"<span style=\"display:none\">x<div>{promise}</div></span>"));
+    var paragraphs = Third(Letter($"<div hidden><p>Dear Sam,</p><p>{promise}</p></div>"));
+    var table = Third(Letter($"<div style=\"display:none\"><table><tr><td>{promise}</td></tr></table></div>"));
+    Ok(Swallowing(blocks, "paragraphs or other blocks") && Swallowing(paragraphs, "paragraphs or other blocks") && Swallowing(table, "paragraphs or other blocks") && blocks.Page.Contains("Regards, Alex"),
+       "a hidden element that holds paragraphs, a table or other blocks of its own marks the file too, though it is properly closed");
+    var preview = Third(Letter("<div style=\"display:none\">A line of preview text for the inbox.</div><span hidden>More <b>of it</b>.<br>And more.</span>"));
+    Ok(Marks(preview.Log).Count == 0 && preview.Log.Contains("2 passage(s) holding words are marked in the email as not to be displayed") && preview.Log.Contains("'preview'"),
+       "a hidden line of words with no block inside it, properly closed, is still a plain note: the file is not marked for it");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

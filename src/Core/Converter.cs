@@ -396,10 +396,15 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {inHtml.ForOneProgramOnly} passage(s) that the email wrote for one mail program only (inside a conditional comment) were left out of the page. "
                 + "A mail program of that kind may show them. Compare the PDF with the original email.");
         // A hidden passage that holds words is said to, with the first of its words: the words are in the email, though a reader of it does not ordinarily see them.
+        // One that is more than a line of words marks the file: an element never closed takes in all that follows it, and one holding blocks of its own may hide what a reader is shown.
         if (inHtml.HiddenWithWords > 0)
-            notes.Add($"{inHtml.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
+            notes.Add((inHtml.HiddenNeverClosed + inHtml.HiddenHoldingBlocks > 0 ? "CHECK THIS FILE: " : "")
+                + $"{inHtml.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
                 + $"They hold {inHtml.HiddenWordCount:N0} word(s): " + string.Join(", ", inHtml.FirstHiddenWords.Select(w => $"'{w}'"))
-                + (inHtml.HiddenWordCount > inHtml.FirstHiddenWords.Count ? $" (the first {inHtml.FirstHiddenWords.Count})" : "") + ".");
+                + (inHtml.HiddenWordCount > inHtml.FirstHiddenWords.Count ? $" (the first {inHtml.FirstHiddenWords.Count})" : "") + "."
+                + (inHtml.HiddenNeverClosed > 0 ? $" {inHtml.HiddenNeverClosed} of them began at an element that the email never closed, so everything after it, to the end of the element around it or of the email, was hidden with it." : "")
+                + (inHtml.HiddenHoldingBlocks > 0 ? $" {inHtml.HiddenHoldingBlocks} of them hold paragraphs or other blocks of their own, which is more than a line of words kept out of sight." : "")
+                + (inHtml.HiddenNeverClosed + inHtml.HiddenHoldingBlocks > 0 ? " Compare the PDF with the original email." : ""));
         // Words struck through are on the page between marks, not with a line through them. A reader must know that, and which they are.
         if (body.StruckPassages > 0)
             notes.Add($"CHECK THIS FILE: {body.StruckPassages} passage(s) of the email are struck through. This program cannot draw a line through words, so each is shown on the page as "
