@@ -684,9 +684,12 @@ public static class MailHtml
     /// <summary>Elements whose end tag HTML allows to be left out: one of these ended by what follows it, or by the end of what holds it, is not one that was 'never closed'.</summary>
     static bool CanBeLeftOpen(string tag) => tag is "p" or "li" or "td" or "th" or "tr" or "tbody" or "thead" or "tfoot" or "dd" or "dt" or "option" or "optgroup" or "html" or "body" or "colgroup" or "caption";
 
-    /// <summary>What ends an element that is passed over whole. Each is worked out once.</summary>
+    /// <summary>
+    /// What ends an element that is passed over whole: its end tag, with or without anything written after the name
+    /// ('&lt;/style foo&gt;' ends a style sheet as surely as '&lt;/style&gt;' does). Each is worked out once.
+    /// </summary>
     static readonly Dictionary<string, Regex> Ends = Skipped.ToDictionary(t => t,
-        t => new Regex($@"</{Regex.Escape(t)}\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), StringComparer.OrdinalIgnoreCase);
+        t => new Regex($@"</{Regex.Escape(t)}(?=[\s/>])[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), StringComparer.OrdinalIgnoreCase);
     static Regex EndOf(string tag) => Ends[tag];
 
     /// <summary>
@@ -696,7 +699,7 @@ public static class MailHtml
     /// </summary>
     public static bool HoldsAnyWords(string html)
     {
-        string text = Regex.Replace(html, @"<(script|style|title)\b.*?(</\1\s*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        string text = Regex.Replace(html, @"<(script|style|title)\b.*?(</\1(?=[\s/>])[^>]*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         text = Regex.Replace(text, @"<!--(?!\s*\[if).*?(--!?>|$)|<[^>]*(>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         return Decode(text).Any(char.IsLetterOrDigit);
     }
@@ -705,7 +708,7 @@ public static class MailHtml
     /// <param name="forOffice">True for what is written for Word alone, which reads an 'xml' element as its own settings and shows none of it.</param>
     static bool HasWords(string html, bool forOffice = false)
     {
-        string text = Regex.Replace(html, forOffice ? @"<(script|style|title|xml)\b.*?(</\1\s*>|$)" : @"<(script|style|title)\b.*?(</\1\s*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        string text = Regex.Replace(html, forOffice ? @"<(script|style|title|xml)\b.*?(</\1(?=[\s/>])[^>]*>|$)" : @"<(script|style|title)\b.*?(</\1(?=[\s/>])[^>]*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         text = Regex.Replace(text, @"<!--.*?(--!?>|$)|<[^>]*(>|$)", " ", RegexOptions.Singleline);
         return Decode(text).Any(c => char.IsLetterOrDigit(c));
     }

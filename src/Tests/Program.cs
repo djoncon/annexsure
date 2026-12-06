@@ -2982,6 +2982,22 @@ Console.WriteLine("--- the third review: a hidden passage that takes in more tha
        "a hidden line of words with no block inside it, properly closed, is still a plain note: the file is not marked for it");
 }
 
+Console.WriteLine("--- the third review: an end tag with something written after its name ---");
+{
+    const string promise = "I agree to pay $5,000.";
+    var ends = new (string Name, string Html)[]
+    {
+        ("'</style foo>'", $"<style>p {{ color: red }}</style foo><p>{promise}</p><style>b {{ }}</style>"), ("'</script/>'", $"<script>var x = 1;</script/><p>{promise}</p><script>var y = 2;</script>"),
+        ("'</title x>'", $"<title>The fence</title x><p>{promise}</p><title>Again</title>"), ("'</STYLE\n>'", $"<style>p {{ }}</STYLE\n><p>{promise}</p><style></style>"),
+        ("'</svg class=\"x\">'", $"<svg><circle r=\"1\"/></svg class=\"x\"><p>{promise}</p><svg></svg>"), ("'</style\tfoo=\"a>b\">'", $"<style>p {{ }}</style\tfoo><p>{promise}</p><style>i {{ }}</style>"),
+    };
+    var lost = ends.Where(e => Third(e.Html) is var d && !d.Page.Contains(promise)).Select(e => e.Name).ToList();
+    Ok(lost.Count == 0, "an end tag with something after its name ('</style foo>', '</script/>', '</title x>') ends its element, as a mail program takes it: the words after it are on the page, not passed over as far as the next such tag"
+        + (lost.Count == 0 ? "" : " - lost after: " + string.Join(", ", lost)));
+    var longer = Third($"<style>p {{ }}</styles><p>Not this.</p></style><p>{promise}</p>");
+    Ok(longer.Page.Contains(promise) && !longer.Page.Contains("Not this."), "an end tag of a longer name ('</styles>') is not taken for it");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
