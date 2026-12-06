@@ -1489,7 +1489,7 @@ Console.WriteLine("--- an email's page: what is kept, what is left out ---");
         <embed src="https://example.org/EMBED"><applet code="APPLET">APPLET-TEXT</applet><svg><text>SVG-TEXT</text><image href="https://example.org/SVG.png"/></svg>
         <form action="https://example.org/FORM"><input type="text" value="INPUT-VALUE"><textarea>TEXTAREA-TEXT</textarea><select><option>OPTION-TEXT</option></select><button>BUTTON-TEXT</button>Kept two.</form>
         <!-- COMMENT-TEXT <img src="https://example.org/COMMENT.png"> --><!--[if gte mso 9]><xml>CONDITIONAL-TEXT</xml><v:imagedata src="https://example.org/VML.png"/><![endif]-->
-        <xml><o:OfficeDocumentSettings>OFFICE-XML</o:OfficeDocumentSettings></xml><audio src="https://example.org/AUDIO">AUDIO-TEXT</audio><video src="https://example.org/VIDEO">VIDEO-TEXT</video>
+        <audio src="https://example.org/AUDIO">AUDIO-TEXT</audio><video src="https://example.org/VIDEO">VIDEO-TEXT</video>
         <noscript>NOSCRIPT-TEXT</noscript><template>TEMPLATE-TEXT</template><math>MATH-TEXT</math><p>Kept three.</p>
         <style>LATE-STYLE { }</style><p>Kept four.</p><script>UNCLOSED-SCRIPT <p>Never shown, because the script does not end.</p>
         """, held);
@@ -1856,25 +1856,27 @@ Console.WriteLine("--- an email's words: on the page, or named in the log ---");
     var unnamed2 = Draw(Letter($"<p = class=x>{promise}</p>"));
     Ok(Kept(unnamed) && Kept(unnamed2) && unnamed.Page.Contains("Regards, Alex"), "a sentence in an element with a nameless attribute is on the page");
 
-    var manyTags = Draw(Letter(string.Concat(Enumerable.Repeat("<i></i>", 2_500_000)) + $"<p>{promise}</p>"));
-    Ok(Kept(manyTags) || Marked(manyTags), "an email with millions of elements either shows what comes after them or says in the log, marked 'CHECK THIS FILE', that the rest was left out");
-    Ok(Kept(manyTags) || manyTags.Body.CutShortBy.Length > 0, "and the body itself records that it was cut short, so that the plain-text version is used where there is one");
+    var manyTags = Draw(Letter(string.Concat(Enumerable.Repeat("<i></i>", 1_000_000)) + $"<p>{promise}</p>"));
+    Ok(Kept(manyTags) && !Marked(manyTags) && manyTags.Body.CutShortBy == "", "an email with two million tags before its last sentence is read to its end: the sentence is on the page and nothing is marked");
+    var tooManyTags = Draw(Letter(string.Concat(Enumerable.Repeat("<i></i>", 2_600_000)) + $"<p>{promise}</p>"));
+    Ok(!Kept(tooManyTags) && Marked(tooManyTags) && tooManyTags.Body.CutShortBy.StartsWith("holds more elements than this program reads") && tooManyTags.Log.Contains("holds more elements than this program reads"),
+       "one with more than that is cut short there: the sentence is not on the page, the body records why, and the log marks the file and says the rest was left out");
 
     var comment = Draw(Letter($"<!-- a note that never ends <p>{promise}</p>"));
-    Ok(Kept(comment) || Marked(comment), "a comment that never ends does not swallow the rest of the email without a word: the log marks the file");
+    Ok(!Kept(comment) && Marked(comment) && comment.Log.Contains("opens a comment and never closes it"), "what follows a comment that never ends is not shown, as a mail program does not show it, and the log marks the file and says why");
 
     var openQuote = Draw(Letter($"<p title=\"a quotation mark left open>{promise}</p>"));
-    Ok(Kept(openQuote) || Marked(openQuote), "an element whose opening is never finished (a quotation mark left open) does not swallow the rest of the email without a word");
+    Ok(!Kept(openQuote) && Marked(openQuote) && openQuote.Log.Contains("a quotation mark is left open"), "what follows an element whose opening is never finished (a quotation mark left open) is not shown, and the log marks the file and says why");
     var drawing = Draw(Letter($"<svg><text>{promise}</text></svg><object data=\"x\"><p>{promise}</p></object>"));
     Ok(Marked(drawing) && drawing.Log.Contains("'object': 1, 'svg': 1") && !Draw(Letter("<svg><circle r=\"4\"/></svg>")).Log.Contains("CHECK THIS FILE"),
        "words inside an element this program does not draw (a drawing, an embedded object) are named in the log, marked 'CHECK THIS FILE'; such an element without words raises nothing");
     foreach (var element in new[] { "button", "noscript", "textarea", "select", "option", "label", "legend", "summary" })
     {
         var d = Draw(Letter($"<{element}>{promise}</{element}>"));
-        Ok(Kept(d) || Marked(d), $"words inside a '{element}' element are on the page, or the log marks the file and says they were left out");
+        Ok(Kept(d) && !d.Log.Contains("CHECK THIS FILE"), $"words inside a '{element}' element are on the page, and nothing is marked");
     }
     var forOutlook = Draw(Letter($"<!--[if mso]><p>{promise}</p><![endif]-->"));
-    Ok(Kept(forOutlook) || Marked(forOutlook), "words meant for one mail program only (a conditional comment) are on the page, or the log marks the file and says they were left out");
+    Ok(!Kept(forOutlook) && Marked(forOutlook) && forOutlook.Body.ForOneProgramOnly == 1 && forOutlook.Log.Contains("for one mail program only"), "words meant for one mail program only (a conditional comment) are not on the page, and the log marks the file and says they were left out");
     var onlyAComment = Draw(Letter("<!-- an ordinary comment --><!--[if mso]><style>p { color: black }</style><![endif]-->"));
     Ok(!onlyAComment.Log.Contains("CHECK THIS FILE") && onlyAComment.Page.Contains("Regards, Alex"), "an ordinary comment, or a conditional one holding no words, raises nothing");
 
@@ -1885,8 +1887,72 @@ Console.WriteLine("--- an email's words: on the page, or named in the log ---");
     Ok(Kept(lastWins) && lastWins.Body.HiddenPassages == 0 && Kept(otherName), "where a style sets 'display' twice the last setting counts, as in a mail program, and a property that merely ends in 'display' is not it");
     var hidden = Draw(Letter($"<p style=\"color:red; DISPLAY : none\">{promise}</p>"));
     var hidden2 = Draw(Letter($"<p style=\"display:block;display:none !important\">{promise}</p>"));
-    Ok(!Kept(hidden) && hidden.Body.HiddenPassages == 1 && hidden.Log.Contains("1 passage(s) that the email marks as not to be displayed were left out") && !Kept(hidden2),
-       "words the email really does mark as not to be displayed are still left out, and counted in the log");
+    Ok(!Kept(hidden) && hidden.Body.HiddenPassages == 1 && hidden.Body.HiddenWithWords == 1 && hidden.Log.Contains("CHECK THIS FILE: 1 passage(s) holding words are marked in the email as not to be displayed, and were left out of the page") && !Kept(hidden2),
+       "words the email really does mark as not to be displayed are still left out, and the log marks the file and counts them");
+
+    // ---- The second review, finding F: six more ways a sentence was dropped with no note. Each has the reviewer's trigger and others beside it.
+    // What a browser shows is the measure: where it shows the sentence, the page must hold it, and the words either side of it.
+    bool Whole((string Page, string Log, MailBody Body) d) => Kept(d) && d.Page.Contains("Dear Sam,") && d.Page.Contains("Regards, Alex");
+    void Each(string what, params (string Name, string Html)[] cases)
+    {
+        var lost = cases.Where(c => !Whole(Draw(c.Html))).Select(c => c.Name).ToList();
+        Ok(lost.Count == 0, what + (lost.Count == 0 ? "" : " - lost in: " + string.Join("; ", lost)));
+    }
+    Each("a 'head' tag in the middle of the body does not take the words after it off the page: a browser ignores the stray tag and shows them",
+        ("the reviewer's", Letter($"<head>{promise}</head>")),
+        ("in capitals, with an attribute", Letter($"<HEAD class=\"x\"><p>{promise}</p></HEAD >")),
+        ("never closed", Letter($"<head><p>{promise}</p>")),
+        ("words in the head before the body begins", $"<html><head><title>The fence</title>{promise}</head><body><p>Dear Sam,</p><p>Regards, Alex</p></body></html>"),
+        ("a second head with a style sheet in it", Letter($"<head><style>p {{ color: red }}</style></head><p>{promise}</p>")));
+    var realHead = Draw("<html><head><meta charset=\"utf-8\"><title>A title no reader sees</title><style>p { margin: 0 }</style><script>var x = 'SCRIPT-WORDS';</script></head><body><p>Dear Sam,</p></body></html>");
+    Ok(realHead.Page.Contains("Dear Sam,") && !realHead.Page.Contains("A title no reader sees") && !realHead.Page.Contains("margin") && !realHead.Page.Contains("SCRIPT-WORDS") && !realHead.Log.Contains("CHECK THIS FILE"),
+       "an ordinary head is still kept off the page: its title, style sheet and script are not words for a reader, and nothing is raised");
+    Each("words inside an 'xml' element are on the page, as a browser shows them",
+        ("the reviewer's", Letter($"<xml>{promise}</xml>")),
+        ("in capitals, with elements of its own inside", Letter($"<XML id=\"island\"><note><line>{promise}</line></note></XML>")),
+        ("never closed", Letter($"<xml><p>{promise}</p>")),
+        ("before the body begins", $"<html><xml>{promise}</xml><body><p>Dear Sam,</p><p>Regards, Alex</p></body></html>"));
+    var officeSettings = Draw(Letter("<!--[if gte mso 9]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->"));
+    Ok(!officeSettings.Page.Contains("96") && !officeSettings.Log.Contains("CHECK THIS FILE"), "the settings a Word-written email keeps in 'xml' inside a comment for Word alone are still neither drawn nor remarked on");
+    Each("a comment that ends at once ('<!-->') hides nothing after it",
+        ("the reviewer's", Letter($"<!-->{promise}<!-- x -->")),
+        ("with no later comment at all", Letter($"<!--><p>{promise}</p>")),
+        ("with a later comment that holds a '>'", Letter($"<!--><p>{promise}</p><!-- a > b -->")),
+        ("twice", Letter($"<!--><!--><p>{promise}</p><!-- x -->")));
+    Each("nor does the other form of it ('<!--->')",
+        ("the reviewer's", Letter($"<!--->{promise}<!-- x -->")),
+        ("at the very start of the email", $"<!---><html><body><p>Dear Sam,</p><p>{promise}</p><p>Regards, Alex</p><!-- x --></body></html>"),
+        ("twice running", Letter($"<!---><!---><p>{promise}</p><!-- x -->")),
+        ("with no later comment", Letter($"<!---><p>{promise}</p>")));
+    Each("a comment ended with '--!>' is ended there, as a browser ends it",
+        ("the reviewer's", Letter($"<!-- a --!>{promise}<!-- b -->")),
+        ("an empty one", Letter($"<!----!><p>{promise}</p><!-- b -->")),
+        ("with no later comment", Letter($"<!-- a --!><p>{promise}</p>")),
+        ("three in a row, the last an ordinary one", Letter($"<!-- a --!><p>{promise}</p><!-- b --!><!-- c -->")));
+    var ordinaryComments = Draw(Letter($"<!----><!-- a - b -- c ---><!-- <p>NOT-SHOWN</p> --><p>{promise}</p>"));
+    Ok(Whole(ordinaryComments) && !ordinaryComments.Page.Contains("NOT-SHOWN") && !ordinaryComments.Page.Contains("--"), "ordinary comments, an empty one and one with dashes inside among them, are still left off the page, whole");
+    Each("an element marked 'hidden' whose own style says to display it is displayed, and a visible child of an invisible parent is seen",
+        ("the reviewer's first", Letter($"<p hidden style=\"display:block\">{promise}</p>")),
+        ("the reviewer's second", Letter($"<div style=\"visibility:hidden\"><span style=\"visibility:visible\">{promise}</span></div>")),
+        ("hidden, displayed as a flexible box, in capitals", Letter($"<DIV HIDDEN STYLE=\"DISPLAY: flex\">{promise}</DIV>")),
+        ("hidden with a value, displayed in line", Letter($"<p><span hidden=\"hidden\" style=\"color:red; display:inline !important\">{promise}</span></p>")),
+        ("a visible grandchild, two elements down", Letter($"<div style=\"visibility:hidden\"><b><i><span style=\"visibility: visible\">{promise}</span></i></b></div>")),
+        ("a collapsed parent, and a child made visible again", Letter($"<div style=\"visibility:collapse\"><p style=\"visibility:visible !important\">{promise}</p></div>")));
+    var stillHidden = new[]
+    {
+        Letter($"<p hidden>{promise}</p>"), Letter($"<p hidden style=\"display:none\">{promise}</p>"), Letter($"<p hidden style=\"color:red\">{promise}</p>"),
+        Letter($"<div style=\"display:none\"><span style=\"visibility:visible; display:block\">{promise}</span></div>"),
+        Letter($"<div hidden><span style=\"display:block\">{promise}</span></div>"),
+        Letter($"<div style=\"visibility:hidden\"><span style=\"visibility:inherit\">{promise}</span></div>"),
+        Letter($"<div style=\"visibility:hidden\"><span style=\"visibility:visible\"><i style=\"visibility:hidden\">{promise}</i></span></div>"),
+    }.Select(Draw).ToList();
+    Ok(stillHidden.All(d => !Kept(d) && d.Page.Contains("Regards, Alex")),
+       "what a browser does not show is still left out: 'hidden' alone, a child of an element that is not displayed whatever the child's own style says, and visibility that is only inherited");
+    Ok(stillHidden.All(d => d.Log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && l.Contains("1 passage(s) holding words") && l.Contains("not to be displayed") && l.Contains("left out"))),
+       "and because it held words, the log marks the file and says a passage holding words was left out");
+    var hiddenEmpty = Draw(Letter("<div style=\"display:none\"><img src=\"cid:nothing\"> &nbsp; </div><p hidden></p>"));
+    Ok(hiddenEmpty.Body.HiddenPassages == 2 && hiddenEmpty.Body.HiddenWithWords == 0 && !hiddenEmpty.Log.Contains("CHECK THIS FILE") && hiddenEmpty.Log.Contains("2 passage(s) that the email marks as not to be displayed, and that hold no words, were left out"),
+       "a hidden passage with no words in it is counted in the log as before, and the file is not marked");
 }
 
 Console.WriteLine("--- attachments that must not vanish ---");

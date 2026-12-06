@@ -359,7 +359,12 @@ public static class Converter
         if (body.ForOneProgramOnly > 0)
             notes.Add($"CHECK THIS FILE: {body.ForOneProgramOnly} passage(s) that the email wrote for one mail program only (inside a conditional comment) were left out of the page. "
                 + "A mail program of that kind may show them. Compare the PDF with the original email.");
-        if (body.HiddenPassages > 0) notes.Add($"{body.HiddenPassages} passage(s) that the email marks as not to be displayed were left out, as a mail program leaves them out.");
+        // A hidden passage that holds words is marked: the words are in the email, and this program's reading of what is hidden is not a mail program's in every case.
+        if (body.HiddenWithWords > 0)
+            notes.Add($"CHECK THIS FILE: {body.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
+                + "The words are in the email, though a reader of it does not ordinarily see them. Compare the PDF with the original email.");
+        if (body.HiddenPassages > body.HiddenWithWords)
+            notes.Add($"{body.HiddenPassages - body.HiddenWithWords} passage(s) that the email marks as not to be displayed, and that hold no words, were left out, as a mail program leaves them out.");
         if (savedAs.Count > 0)
         {
             notes.Add($"Attachments, saved as they are (not converted) in '{Path.GetFileName(folder)}':");

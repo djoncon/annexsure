@@ -23,6 +23,8 @@ public sealed class MailBody
     public List<string> FirstFrameOnly = new();
     /// <summary>Passages the email marks as not to be displayed. They are not shown here either.</summary>
     public int HiddenPassages;
+    /// <summary>Of those, the ones that held words. The words are in the email, though a reader of it does not see them.</summary>
+    public int HiddenWithWords;
     /// <summary>
     /// Empty, or why the reading of the HTML stopped before its end, in words that follow 'the email's HTML': it opens
     /// an element (a script, say) or a comment and never closes it, or it holds more elements than are read. The rest
@@ -45,14 +47,18 @@ public sealed class MailBody
 /// </summary>
 public static class MailHtml
 {
-    /// <summary>Elements whose contents are not text to be read: they are skipped whole.</summary>
+    /// <summary>
+    /// Elements whose contents are not text to be read: they are skipped whole. 'head' and 'xml' are not among them. A mail program
+    /// shows words written straight into either, and what a head ordinarily holds (a title, a style sheet, a script) is skipped
+    /// in its own right.
+    /// </summary>
     static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase)
     {
-        "script", "style", "head", "title", "svg", "math", "object", "embed", "iframe", "frame", "frameset", "noframes",
-        "template", "applet", "audio", "video", "canvas", "xml", "datalist", "meta", "link", "base",
+        "script", "style", "title", "svg", "math", "object", "embed", "iframe", "frame", "frameset", "noframes",
+        "template", "applet", "audio", "video", "canvas", "datalist", "meta", "link", "base",
     };
     /// <summary>Of those, the ones that hold instructions to a program and never words for a reader. Words found inside any other skipped element are counted, so the log can say so.</summary>
-    static readonly HashSet<string> NeverWords = new(StringComparer.OrdinalIgnoreCase) { "script", "style", "head", "title", "xml", "meta", "link", "base" };
+    static readonly HashSet<string> NeverWords = new(StringComparer.OrdinalIgnoreCase) { "script", "style", "title", "meta", "link", "base" };
     static readonly HashSet<string> Void = new(StringComparer.OrdinalIgnoreCase)
         { "br", "img", "hr", "input", "col", "wbr", "area", "source", "track", "param", "meta", "link", "base", "embed", "frame" };
     static readonly HashSet<string> Blocky = new(StringComparer.OrdinalIgnoreCase)
@@ -119,11 +125,20 @@ public static class MailHtml
     sealed class Element
     {
         public string Tag = "";
-        public bool Bold, Italic, Underline, Mono, Pre, Hidden;
+        public bool Bold, Italic, Underline, Mono, Pre;
+        /// <summary>Not displayed at all: nothing inside it can be shown, whatever its own style says.</summary>
+        public bool Gone;
+        /// <summary>Not visible. Unlike 'Gone', an element inside it can make itself visible again.</summary>
+        public bool Invisible;
+        public bool Hidden => Gone || Invisible;
+        /// <summary>The hidden passage this is part of, so that one holding words is counted once.</summary>
+        public HiddenPassage? Passage;
         public int Heading, Indent;
         public string? Link;
         public int LinkStart;
     }
+
+    sealed class HiddenPassage { public bool HoldsWords; }
 
     sealed class TableInProgress
     {
@@ -173,7 +188,12 @@ public static class MailHtml
 
         void Say(string text)
         {
-            if (now.Hidden || text.Length == 0) return;
+            if (text.Length == 0) return;
+            if (now.Hidden)
+            {
+                if (now.Passage is { HoldsWords: false } passage && text.Any(char.IsLetterOrDigit)) { passage.HoldsWords = true; body.HiddenWithWords++; }
+                return;
+            }
             text = Clean(text);
             if (!now.Pre)
             {
@@ -308,13 +328,24 @@ public static class MailHtml
             string style = attributes.GetValueOrDefault("style", "").ToLowerInvariant().Replace(" ", "");
             now = new Element
             {
-                Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Hidden = now.Hidden,
+                Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Gone = now.Gone, Invisible = now.Invisible, Passage = now.Passage,
                 Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkStart = now.LinkStart,
             };
             var says = Declarations(attributes.GetValueOrDefault("style", ""));
-            if (!now.Hidden && (says.GetValueOrDefault("display") == "none" || says.GetValueOrDefault("visibility") is "hidden" or "collapse" || says.GetValueOrDefault("mso-hide") == "all" || attributes.ContainsKey("hidden")))
+            bool wasHidden = now.Hidden;
+            // Not displayed: by its style, or by the 'hidden' attribute where its own style does not say to display it after all
+            // (a style counts for more than the attribute). An element inside one that is not displayed cannot undo that.
+            string? display = says.GetValueOrDefault("display");
+            if (display == "none" || says.GetValueOrDefault("mso-hide") == "all" || attributes.ContainsKey("hidden") && display is null or "revert" or "revert-layer") now.Gone = true;
+            // Not visible: this is handed down, and an element can take itself out of it.
+            switch (says.GetValueOrDefault("visibility"))
             {
-                now.Hidden = true;
+                case "hidden": case "collapse": now.Invisible = true; break;
+                case "visible": case "initial": now.Invisible = false; break;
+            }
+            if (now.Hidden && !wasHidden)
+            {
+                now.Passage = new HiddenPassage();
                 body.HiddenPassages++;
             }
             if (Regex.IsMatch(style, @"font-weight:(bold|[6-9]00)")) now.Bold = true;
@@ -386,7 +417,7 @@ public static class MailHtml
             }
         }
 
-        int i = 0, n = html.Length, guard = 0;
+        int i = 0, n = html.Length, guard = 0, nextOther = -2;
         while (i < n && guard++ < MostElements)
         {
             int lt = html.IndexOf('<', i);
@@ -395,7 +426,13 @@ public static class MailHtml
             i = lt;
             if (string.CompareOrdinal(html, i, "<!--", 0, 4) == 0)
             {
-                int end = html.IndexOf("-->", i + 4, StringComparison.Ordinal);
+                // A comment ends as a mail program ends it: at once if it is '<!-->' or '<!--->', and otherwise at the first '-->' or '--!>'.
+                if (string.CompareOrdinal(html, i + 4, ">", 0, 1) == 0) { i += 5; continue; }
+                if (string.CompareOrdinal(html, i + 4, "->", 0, 2) == 0) { i += 6; continue; }
+                int end = html.IndexOf("-->", i + 4, StringComparison.Ordinal), endLength = 3;
+                // The second ending is rare. Where the next is, or that there is none, is remembered, so that an email of many comments is not searched to its end for each.
+                if (nextOther != -1 && nextOther < i + 4) nextOther = html.IndexOf("--!>", i + 4, StringComparison.Ordinal);
+                if (nextOther >= 0 && (end < 0 || nextOther < end)) { end = nextOther; endLength = 4; }
                 if (end < 0)
                 {
                     if (HasWords(html[(i + 4)..])) body.CutShortBy = "opens a comment and never closes it, so what follows it could not be told apart from it";
@@ -404,8 +441,8 @@ public static class MailHtml
                 }
                 // A comment written for one mail program only ('[if mso]', say): that program shows what is inside, and others do not.
                 string comment = html[(i + 4)..end];
-                if (comment.TrimStart().StartsWith("[if", StringComparison.OrdinalIgnoreCase) && HasWords(comment[(comment.IndexOf('>') + 1)..])) body.ForOneProgramOnly++;
-                i = end + 3;
+                if (comment.TrimStart().StartsWith("[if", StringComparison.OrdinalIgnoreCase) && HasWords(comment[(comment.IndexOf('>') + 1)..], forOffice: true)) body.ForOneProgramOnly++;
+                i = end + endLength;
                 continue;
             }
             if (i + 1 < n && html[i + 1] is '!' or '?')
@@ -502,14 +539,15 @@ public static class MailHtml
 
     /// <summary>What ends an element that is passed over whole. Each is worked out once.</summary>
     static readonly Dictionary<string, Regex> Ends = Skipped.ToDictionary(t => t,
-        t => new Regex(t.Equals("head", StringComparison.OrdinalIgnoreCase) ? @"</head\s*>|<body\b" : $@"</{Regex.Escape(t)}\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), StringComparer.OrdinalIgnoreCase);
+        t => new Regex($@"</{Regex.Escape(t)}\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), StringComparer.OrdinalIgnoreCase);
     static Regex EndOf(string tag) => Ends[tag];
 
     /// <summary>Whether a piece of HTML holds any words a reader would see, once its elements and anything that is only instructions are taken away.</summary>
-    static bool HasWords(string html)
+    /// <param name="forOffice">True for what is written for Word alone, which reads an 'xml' element as its own settings and shows none of it.</param>
+    static bool HasWords(string html, bool forOffice = false)
     {
-        string text = Regex.Replace(html, @"<(script|style|xml|head|title)\b.*?(</\1\s*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        text = Regex.Replace(text, @"<!--.*?(-->|$)|<[^>]*(>|$)", " ", RegexOptions.Singleline);
+        string text = Regex.Replace(html, forOffice ? @"<(script|style|title|xml)\b.*?(</\1\s*>|$)" : @"<(script|style|title)\b.*?(</\1\s*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        text = Regex.Replace(text, @"<!--.*?(--!?>|$)|<[^>]*(>|$)", " ", RegexOptions.Singleline);
         return Decode(text).Any(c => char.IsLetterOrDigit(c));
     }
 
@@ -517,6 +555,10 @@ public static class MailHtml
     /// What a style says, property by property. Where a property is set twice the last setting counts, unless an earlier one is marked
     /// important. A value in quotation marks or brackets is kept whole, so that a ';' or ':' inside it is not taken for the end of a setting.
     /// </summary>
+    static readonly Regex DisplayValue = new(
+        @"^(none|contents|initial|inherit|unset|revert|revert-layer|list-item|run-in|flow|flow-root|ruby|(inline-)?(block|flex|grid|table|list-item)|inline|table-[a-z-]+|ruby-[a-z-]+|-(webkit|moz|ms)-[a-z-]+)"
+        + @"( (flow|flow-root|flex|grid|table|ruby|list-item|inline|block))*$", RegexOptions.CultureInvariant);
+
     static Dictionary<string, string> Declarations(string style)
     {
         var set = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -535,6 +577,8 @@ public static class MailHtml
             bool marked = value.EndsWith("!important", StringComparison.Ordinal) || Regex.IsMatch(value, @"!\s*important$");
             if (marked) value = value[..value.LastIndexOf('!')].Trim();
             if (important.Contains(property) && !marked) return;
+            // A setting a mail program would not understand is passed over by it, and the one before it stands. That matters for the two that decide whether words are shown.
+            if (property == "display" && !DisplayValue.IsMatch(value) || property == "visibility" && value is not ("visible" or "hidden" or "collapse" or "inherit" or "initial" or "unset" or "revert" or "revert-layer")) return;
             set[property] = value;
             if (marked) important.Add(property);
         }
