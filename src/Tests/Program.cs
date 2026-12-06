@@ -1154,7 +1154,7 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     var fromRtf = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Text(0x1000, "Caf\u00E9").Bytes(0x1009, MsgMaker.CompressRtf(wrappedBytes)).Build());
     var richOnly = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Bytes(0x1009, MsgMaker.CompressRtf(plainRtf)).Build());
     var badRtf = MsgReader.Parse(new MsgMaker().Text(0x0037, "x").Text(0x1000, "Plain words survive.").Bytes(0x1009, new byte[30]).Build());
-    Ok(fromRtf.HtmlBody.StartsWith("<html><head>") && fromRtf.HtmlBody.Contains($"<p>{japanese[..2]} {japanese[0]} end</p>") && fromRtf.TextBody == "Caf\u00E9" && fromRtf.Notes.Count == 1,
+    Ok(fromRtf.HtmlBody.StartsWith("<html><head>") && fromRtf.HtmlBody.Contains($"<p>{japanese[..2]} {japanese[0]} end</p>") && fromRtf.TextBody == "Caf\u00E9" && fromRtf.Notes.Count == 2 && fromRtf.Notes.Any(n => n.Contains("of the HTML are not in the plain text")),
        "a message with no HTML body of its own, as Outlook often saves them, has its HTML recovered from inside the packed rich text; its plain-text body, which says less, is noted as differing");
     Ok(richOnly.HtmlBody == "" && richOnly.TextBody == "Dear agent,\nThe door still does not lock \u2014 it costs \u00A35." && richOnly.Notes.Any(n => n.StartsWith("CHECK THIS FILE: the email's formatted body is rich text"))
        && badRtf.TextBody == "Plain words survive." && badRtf.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("only the plain-text body is shown")),
