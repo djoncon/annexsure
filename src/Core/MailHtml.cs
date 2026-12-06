@@ -65,7 +65,8 @@ public static class MailHtml
         if (!scheme.Success || scheme.Groups[1].Length == 1) return PictureSource.FileOnAComputer;       // a path, with or without a drive letter
         string name = scheme.Groups[1].Value.ToLowerInvariant();
         if (name is "http" or "https" or "ftp" or "ftps" or "ws" or "wss") return PictureSource.WebAddress;
-        if (name == "file") return WordCheck.IsRemote(s, _ => false) ? PictureSource.NetworkShare : PictureSource.FileOnAComputer;
+        // Only a name for the log: the picture is not opened whichever it is. A file: address that goes straight to a drive letter is a file on a computer.
+        if (name == "file") return Regex.IsMatch(slashes, @"^file:(//localhost/|///|/)?[A-Za-z]:", RegexOptions.IgnoreCase) ? PictureSource.FileOnAComputer : PictureSource.NetworkShare;
         return PictureSource.Other;
     }
 

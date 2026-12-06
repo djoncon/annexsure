@@ -518,8 +518,14 @@ string MakeDocx(string path, string body = "<w:p><w:r><w:t>An invented letter.</
     const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
     using var zip = new System.IO.Compression.ZipArchive(new FileStream(path, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create);
     void Put(string name, string xml) { using var s = new StreamWriter(zip.CreateEntry(name).Open()); s.Write(xml); }
-    Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>");
+    // As Word writes one: the list of parts says what each is, and the file's own relationships say which part is the document.
+    Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/>"
+        + "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");
+    Put("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" "
+        + "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
     Put("word/document.xml", $"<w:document {w}><w:body>{body}</w:body></w:document>");
+    Put("word/media/image1.png", "an invented picture");
     foreach (var part in parts) Put(part.Name, part.Xml);
     return path;
 }
@@ -567,7 +573,14 @@ string FieldRuns(params string[] pieces) =>
        "a linked picture that the document also holds a copy of is noted for the log, without 'CHECK THIS FILE': the copy is what the PDF will show");
     Ok(bareLink.Notes.Single().StartsWith("CHECK THIS FILE") && bothWays.Notes.Single().StartsWith("CHECK THIS FILE"),
        "a linked picture with no saved copy, anywhere it is used, keeps 'CHECK THIS FILE'");
-    var linkedObject = Check("linkedobject.docx", null, ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx!Sheet1!R1C1")));
+    const string objectSpaces = "xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    var linkedObject = Check("linkedobject.docx", $"<w:p><w:r><w:object {objectSpaces}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId1\" UpdateMode=\"Always\"/></w:object></w:r></w:p>",
+        ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx!Sheet1!R1C1")));
+    var unusedObject = Check("unusedobject.docx", null, ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx")));
+    var oddObject = Check("oddobject.docx", $"<w:p><w:r><w:object {objectSpaces}><o:OLEObject Type=\"Embed\" ProgID=\"Excel.Sheet.12\" r:id=\"rId1\"/></w:object></w:r></w:p>",
+        ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx")));
+    Ok(unusedObject.Refusals.Count == 0 && unusedObject.Notes.Single().StartsWith("CHECK THIS FILE") && !unusedObject.Notes.Single().Contains("locked") && oddObject.Refusals.Count == 1,
+       "the log says an object was locked only where the working copy does lock it: a source nothing uses is marked to be checked without that claim, and an object that could not be locked is refused");
     Ok(linkedObject.Refusals.Count == 0 && linkedObject.Notes.Single().StartsWith("CHECK THIS FILE: the document holds an object linked to another file") && linkedObject.Notes.Single().Contains("locked in the working copy"),
        "an object linked to a file on the computer is allowed, marked to be checked, and the log says it was locked");
     Ok(Check("remotekept.docx", "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "https://example.org/seal.png"))).Refusals.Count == 1,
@@ -594,6 +607,145 @@ string FieldRuns(params string[] pieces) =>
     Ok(Refused(D("text.docx")).Contains("not a Word document") && Refused(D("old.docx")).Contains("password-protected")
        && Refused(MakeDocx(D("broken.docx"), "<w:p><w:r>")).Contains("could not be checked"),
        "a file that is not a .docx, one locked with a password, and a damaged one each get a plain message and are not opened");
+}
+
+// ------------------------------------------------------------------ Word documents: ways round the check
+Console.WriteLine("--- Word documents: ways round the check ---");
+// An invented .docx made as Word makes one: the content types name each part's kind, and the package's own relationships say which part
+// is the document. 'main' is where that part is kept, which need not be word/document.xml.
+string MakePackage(string path, string main, string body, params (string Name, string Text)[] parts)
+{
+    const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    const string kinds = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+    using var zip = new System.IO.Compression.ZipArchive(new FileStream(path, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create);
+    void Put(string name, string text) { using var s = new StreamWriter(zip.CreateEntry(name).Open()); s.Write(text); }
+    string Kind(string name) => Path.GetFileName(name) switch
+    {
+        "settings.xml" => kinds + "settings+xml", "styles.xml" => kinds + "styles+xml",
+        var n when n.StartsWith("header") => kinds + "header+xml", var n when n.StartsWith("footer") => kinds + "footer+xml", _ => "",
+    };
+    Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"html\" ContentType=\"text/html\"/><Default Extension=\"png\" ContentType=\"image/png\"/>"
+        + $"<Override PartName=\"/{main}\" ContentType=\"{kinds}document.main+xml\"/>"
+        + string.Concat(parts.Where(p => Kind(p.Name).Length > 0).Select(p => $"<Override PartName=\"/{p.Name}\" ContentType=\"{Kind(p.Name)}\"/>")) + "</Types>");
+    Put("_rels/.rels", Rels("officeDocument", main, external: false));
+    Put(main, $"<w:document {w}><w:body>{body}</w:body></w:document>");
+    foreach (var part in parts) Put(part.Name, part.Text);
+    return path;
+}
+// One part of a document, as text.
+string PartOf(string docx, string name)
+{
+    using var zip = System.IO.Compression.ZipFile.OpenRead(docx);
+    var entry = zip.GetEntry(name);
+    if (entry == null) return "";
+    using var reader = new StreamReader(entry.Open());
+    return reader.ReadToEnd();
+}
+{
+    string dir = Path.Combine(root, "wordcheck ways round");
+    Directory.CreateDirectory(dir);
+    string D(string name) => Path.Combine(dir, name);
+    const string wSpace = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    const string rSpace = "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    // True if the document would not be handed to Word: the check names a reason, or will not have the file at all.
+    bool Stops(string path) { try { return WordCheck.Inspect(path).Refusals.Count > 0; } catch (ToolException) { return true; } }
+    bool Passes(string path) { try { return WordCheck.Inspect(path).Refusals.Count == 0; } catch (ToolException) { return false; } }
+    string Copy(string path) { string copy = path + ".copy.docx"; WordCheck.LockedCopy(path, copy); return copy; }
+    string styles = $"<w:styles {wSpace}/>";
+    string remotePicture = FieldRuns(" INCLUDEPICTURE &quot;https://example.org/pixel.png&quot; \\d ");
+    string startsProgram = FieldRuns(" DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe &quot;/k&quot; ");
+    string dateField = FieldRuns(" DATE \\@ &quot;d MMMM yyyy&quot; ");
+
+    // The document part kept somewhere other than word/document.xml.
+    foreach (var main in new[] { "docs/main.xml", "word/document.main" })
+    {
+        string tag = main.Replace('/', '-');
+        Ok(Stops(MakePackage(D($"elsewhere picture {tag}.docx"), main, remotePicture, ("word/styles.xml", styles)))
+           && Stops(MakePackage(D($"elsewhere program {tag}.docx"), main, startsProgram, ("word/styles.xml", styles))),
+           $"a field that fetches a picture, or starts a program, is refused wherever the document part is kept ({main})");
+        string harmless = MakePackage(D($"elsewhere date {tag}.docx"), main, dateField, ("word/styles.xml", styles));
+        Ok(Passes(harmless) && PartOf(Copy(harmless), main).Contains("w:fldCharType=\"begin\" w:fldLock=\"true\""),
+           $"and the fields of an ordinary document are locked in the working copy wherever the document part is kept ({main})");
+    }
+
+    // The same, in a part other than the document part: a header, found through the document's relationships.
+    string header = MakePackage(D("header.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>",
+        ("word/_rels/document.xml.rels", Rels("header", "parts/top.xml", external: false)), ("word/parts/top.xml", $"<w:hdr {wSpace}>{dateField}</w:hdr>"));
+    string headerRemote = MakePackage(D("header remote.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>",
+        ("word/_rels/document.xml.rels", Rels("header", "parts/top.hdr", external: false)), ("word/parts/top.hdr", $"<w:hdr {wSpace}>{remotePicture}</w:hdr>"));
+    Ok(Passes(header) && PartOf(Copy(header), "word/parts/top.xml").Contains("w:fldCharType=\"begin\" w:fldLock=\"true\"") && Stops(headerRemote),
+       "every field is locked in every part the document is made of, not only its body, and a field in any of them is checked");
+
+    // An instruction split into pieces within one run, and one with a switch written hard against the field's name.
+    string OneRun(params string[] pieces) => "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>" + string.Concat(pieces.Select(p => $"<w:instrText>{p}</w:instrText>"))
+        + "</w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    Ok(Stops(MakePackage(D("split.docx"), "word/document.xml", OneRun(" INCLUDE", "PICTURE &quot;http://example.org/pixel.png&quot;")))
+       && Stops(MakePackage(D("split3.docx"), "word/document.xml", OneRun(" INC", "LUDEPIC", "TURE &quot;http://exam", "ple.org/pixel.png&quot;"))),
+       "a field's instruction is read whole, however many pieces it is in and wherever they lie");
+    Ok(Stops(MakePackage(D("glued.docx"), "word/document.xml", FieldRuns(" INCLUDEPICTURE\\d &quot;http://example.org/pixel.png&quot; ")))
+       && Stops(MakePackage(D("glued2.docx"), "word/document.xml", "<w:p><w:fldSimple w:instr=\"INCLUDETEXT\\! &quot;\\\\\\\\fileserver\\\\share\\\\terms.docx&quot;\"/></w:p>"))
+       && Stops(MakePackage(D("glued3.docx"), "word/document.xml", FieldRuns(" DDEAUTO\\x c:\\\\windows\\\\system32\\\\cmd.exe "))),
+       "a switch written hard against a field's name does not hide what the field is");
+
+    // A piece of another document set into this one.
+    Ok(Stops(MakePackage(D("chunk.docx"), "word/document.xml", $"<w:altChunk {rSpace} r:id=\"rId1\"/>",
+           ("word/_rels/document.xml.rels", Rels("aFChunk", "chunk.html", external: false)), ("word/chunk.html", "<html><body><p>Terms.</p><img src=\"https://example.org/pixel.png\"></body></html>"))),
+       "a document that sets in a piece of another document (altChunk), which cannot be checked, is refused");
+
+    // A relationship that calls itself a link to click, but is used as the source of a picture.
+    Ok(Stops(MakePackage(D("mislabelled.docx"), "word/document.xml", "<w:p><w:r>" + Blip("r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/pixel.png"))))
+       && Stops(MakePackage(D("mislabelled2.docx"), "word/document.xml", $"<w:p><w:r><w:pict xmlns:v=\"urn:schemas-microsoft-com:vml\" {rSpace}><v:imagedata r:href=\"rId1\"/></w:pict></w:r></w:p>",
+           ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/pixel.png"))))
+       && Passes(MakePackage(D("clicked.docx"), "word/document.xml", $"<w:p><w:hyperlink {rSpace} r:id=\"rId1\"><w:r><w:t>the page</w:t></w:r></w:hyperlink></w:p>",
+           ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/page")))),
+       "an address outside the document is judged by how it is used, not by what it calls itself: a 'link to click' used as a picture's source is refused, and a real link to click is not");
+
+    // Addresses that are not plainly a file on this computer.
+    var notPlain = new[]
+    {
+        "file://localhost/\\\\fileserver\\share\\a.dotx", "file:/\\\\fileserver\\share\\a.dotx", "\\??\\UNC\\fileserver\\share\\a.dotx", "file://localhost//fileserver/share/a.dotx", "h\tttp://example.org/a.dotx",
+        "\\\\?\\UNC\\fileserver\\share\\a.dotx", "\\\\.\\C:\\a.dotx", "file://127.0.0.1/C:/a.dotx", "C:a.dotx", "ht\ntp://example.org/a", " \u00A0https://example.org/a", "file:///%5C%5Cfileserver/share/a.dotx", "mailto:someone@example.org",
+    };
+    var stillRead = notPlain.Where(a => !WordCheck.IsRemote(a, _ => false)).ToList();
+    Ok(stillRead.Count == 0, "an address is taken to be on this computer only when it is a plain path or a plain file:/// address" + (stillRead.Count == 0 ? "" : " - taken as local: " + string.Join(" | ", stillRead.Select(a => a.Replace("\t", "<tab>").Replace("\n", "<newline>")))));
+    Ok(!WordCheck.IsRemote("C:\\Templates\\Letter.dotx", _ => false) && !WordCheck.IsRemote("file:///C:/Templates/Letter.dotx", _ => false) && !WordCheck.IsRemote("file:///C:\\Templates\\Letter%20two.dotx", _ => false)
+       && !WordCheck.IsRemote("media/image1.png", _ => false) && !WordCheck.IsRemote("..\\Pictures\\seal.png", _ => false),
+       "and the plain ones are still allowed: a drive letter, file:///, and a path beside the document");
+
+    // An object linked to another file, written the newer way.
+    string linkedNew = MakePackage(D("objectlink.docx"), "word/document.xml",
+        $"<w:p><w:r><w:object {rSpace}><w:objectLink w:drawAspect=\"content\" r:id=\"rId1\" w:progId=\"Excel.Sheet.12\" w:shapeId=\"_x0000_i1025\" w:updateMode=\"always\"/></w:object></w:r></w:p>",
+        ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx")));
+    bool saysLocked; try { saysLocked = WordCheck.Inspect(linkedNew).Notes.Any(n => n.Contains("locked in the working copy")); } catch (ToolException) { saysLocked = false; }
+    string linkedBody = Stops(linkedNew) ? "" : PartOf(Copy(linkedNew), "word/document.xml");
+    Ok(Stops(linkedNew) || (!linkedBody.Contains("w:updateMode=\"always\"") && linkedBody.Contains("w:updateMode=\"onCall\"") && linkedBody.Contains("w:lockedField=\"true\"")),
+       "an object linked to another file, written the newer way (objectLink), is either refused or truly locked in the working copy");
+    Ok(Stops(linkedNew) || !saysLocked || (!linkedBody.Contains("w:updateMode=\"always\"") && linkedBody.Contains("w:lockedField=\"true\"")),
+       "and the log says such an object was locked only when it was");
+
+    // Requests to bring fields up to date that the document itself carries.
+    string asks = MakePackage(D("asks.docx"), "word/document.xml",
+        "<w:p><w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText> DATE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1 December 2026</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
+        + "<w:p><w:fldSimple w:instr=\" TIME \" w:dirty=\"1\"><w:r><w:t>9:30</w:t></w:r></w:fldSimple></w:p>",
+        ("word/_rels/document.xml.rels", Rels("settings", "settings.xml", external: false)),
+        ("word/settings.xml", $"<w:settings {wSpace}><w:zoom w:percent=\"100\"/><w:updateFields w:val=\"true\"/><w:defaultTabStop w:val=\"720\"/></w:settings>"));
+    string asksCopy = Stops(asks) ? "" : Copy(asks);
+    Ok(asksCopy.Length > 0 && !PartOf(asksCopy, "word/settings.xml").Contains("updateFields") && PartOf(asksCopy, "word/settings.xml").Contains("w:defaultTabStop") && PartOf(asksCopy, "word/settings.xml").Contains("w:zoom"),
+       "a request in the document's settings to bring every field up to date on opening is left out of the working copy, and the other settings are kept");
+    Ok(asksCopy.Length > 0 && !PartOf(asksCopy, "word/document.xml").Contains("w:dirty") && PartOf(asksCopy, "word/document.xml").Contains("w:instr=\" TIME \" w:fldLock=\"true\""),
+       "a mark on a field asking for it to be brought up to date is left out of the working copy too");
+
+    // Anything the check does not understand is refused, not passed.
+    string bare = D("no kinds.docx");
+    using (var zip = new System.IO.Compression.ZipArchive(new FileStream(bare, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create))
+    {
+        using (var s = new StreamWriter(zip.CreateEntry("[Content_Types].xml").Open())) s.Write("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>");
+        using (var s = new StreamWriter(zip.CreateEntry("word/document.xml").Open())) s.Write($"<w:document {wSpace}><w:body><w:p/></w:body></w:document>");
+    }
+    Ok(Stops(bare) && Stops(MakePackage(D("unknown part.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>",
+           ("word/_rels/document.xml.rels", Rels("mystery", "mystery.bin", external: false)), ("word/mystery.bin", "x"))),
+       "a document whose document part cannot be found through its own list of parts, or which uses a kind of part the check does not know, is refused");
 }
 
 // ------------------------------------------------------------------ converting Word documents
