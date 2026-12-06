@@ -126,6 +126,9 @@ public static class AttachmentFiles
     /// Writes each attachment into the folder, which is made if there is anything to write. Returns the name each
     /// was saved under, in the order given. A file is only ever created, never replaced.
     /// </summary>
+    /// <summary>How many names have been tried against the disk in all, so that a test can count the work and need not time it.</summary>
+    public static long NamesTried;
+
     public static List<string> Save(IEnumerable<MailAttachment> attachments, string folder)
     {
         string inside = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -140,6 +143,7 @@ public static class AttachmentFiles
             for (int number = next.GetValueOrDefault(safe, 1); ; number++)
             {
                 path = Path.GetFullPath(Path.Combine(folder, number == 1 ? safe : $"{stem} ({number}){ext}"));
+                NamesTried++;
                 if (File.Exists(path) || Directory.Exists(path)) continue;
                 next[safe] = number + 1;
                 break;

@@ -135,7 +135,8 @@ public static class MailHtml
         public HiddenPassage? Passage;
         public int Heading, Indent;
         public string? Link;
-        public int LinkStart;
+        /// <summary>Where the link's own words begin: which run of the paragraph, how far into it, and which paragraph that was.</summary>
+        public int LinkRun, LinkOffset, LinkParagraph;
     }
 
     sealed class HiddenPassage { public bool HoldsWords; }
@@ -159,11 +160,14 @@ public static class MailHtml
         var tables = new List<TableInProgress>();
         var now = new Element();
         string pendingBullet = "";
+        // How many times a paragraph has been ended, so that a link can tell whether the paragraph it began in is still the one in hand.
+        int ended = 0;
 
         void Flush()
         {
             // Spaces at either end of a paragraph, and paragraphs with nothing to read in them, are dropped.
             Settle();
+            ended++;
             while (runs.Count > 0 && runs[0].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(0);
             while (runs.Count > 0 && runs[^1].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(runs.Count - 1);
             if (runs.Count > 0)
@@ -329,7 +333,7 @@ public static class MailHtml
             now = new Element
             {
                 Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Gone = now.Gone, Invisible = now.Invisible, Passage = now.Passage,
-                Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkStart = now.LinkStart,
+                Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkRun = now.LinkRun, LinkOffset = now.LinkOffset, LinkParagraph = now.LinkParagraph,
             };
             var says = Declarations(attributes.GetValueOrDefault("style", ""));
             bool wasHidden = now.Hidden;
@@ -350,7 +354,9 @@ public static class MailHtml
             }
             if (Regex.IsMatch(style, @"font-weight:(bold|[6-9]00)")) now.Bold = true;
             if (style.Contains("font-style:italic")) now.Italic = true;
-            if (Regex.IsMatch(style, @"text-decoration[a-z\-]*:[^;]*underline")) now.Underline = true;
+            // Read from the settings already told apart: looking through the whole style again from each mention of the property took minutes on a long one.
+            if (says.GetValueOrDefault("text-decoration") is string decoration) now.Underline = decoration.Contains("underline");
+            if (says.GetValueOrDefault("text-decoration-line") is string line) now.Underline = line.Contains("underline");
             switch (tag)
             {
                 case "b": case "strong": now.Bold = true; break;
@@ -375,8 +381,11 @@ public static class MailHtml
                     break;
                 case "a":
                     now.Link = attributes.GetValueOrDefault("href", "").Trim();
-                    Settle();
-                    now.LinkStart = runs.Sum(r => r.Text.Length);
+                    // The place is kept as a run and a distance into it. Adding up the paragraph so far, for every link, took minutes where a paragraph held tens of thousands.
+                    // Nor is the last run put together to measure it: it may be long, and there may be a link after every few words of it.
+                    now.LinkRun = Math.Max(0, runs.Count - 1);
+                    now.LinkOffset = runs.Count == 0 ? 0 : tail?.Length ?? runs[^1].Text.Length;
+                    now.LinkParagraph = ended;
                     break;
                 case "th": now.Bold = true; break;
             }
@@ -397,13 +406,23 @@ public static class MailHtml
                 if (closing.Tag == "a" && !closing.Hidden && closing.Link is { Length: > 0 } link)
                 {
                     // Where a link leads is part of what the email says, so it is written out after the words that carry it.
-                    Settle();
-                    string words = string.Concat(runs.Select(r => r.Text));
-                    string shown = closing.LinkStart <= words.Length ? words[closing.LinkStart..].Trim() : "";
+                    // Only the link's own words are put together, not the whole paragraph each time.
+                    string Part(int r, int from) => r == runs.Count - 1 && tail != null ? tail.ToString(from, tail.Length - from) : runs[r].Text[from..];
+                    int Length(int r) => r == runs.Count - 1 && tail != null ? tail.Length : runs[r].Text.Length;
+                    // A link that held paragraphs of its own ends with none in hand: its address goes after the last of them.
+                    MailParagraph? lastOfIts = closing.LinkParagraph != ended && runs.Count == 0 && output.Count > 0 ? output[^1] as MailParagraph : null;
+                    var its = new StringBuilder();
+                    if (lastOfIts != null) foreach (var run in lastOfIts.Runs) its.Append(run.Text);
+                    else
+                        for (int r = closing.LinkParagraph == ended ? closing.LinkRun : 0; r < runs.Count; r++)
+                            its.Append(Part(r, closing.LinkParagraph == ended && r == closing.LinkRun && closing.LinkOffset <= Length(r) ? closing.LinkOffset : 0));
+                    string shown = its.ToString().Trim();
                     string target = link.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ? link[7..].Split('?')[0] : link;
                     bool same = shown.Equals(target, StringComparison.OrdinalIgnoreCase) || shown.Equals(link, StringComparison.OrdinalIgnoreCase)
                         || target.TrimEnd('/').EndsWith(shown.TrimEnd('/'), StringComparison.OrdinalIgnoreCase) && shown.Contains('.');
-                    if (!same && !link.StartsWith("#") && shown.Length > 0)
+                    if (!same && !link.StartsWith("#") && shown.Length > 0 && lastOfIts != null)
+                        lastOfIts.Runs.Add(new MailRun($" <{Clean(link).Replace('\n', ' ')}>", closing.Bold, closing.Italic, false, closing.Mono));
+                    else if (!same && !link.StartsWith("#") && shown.Length > 0)
                     {
                         now = closing;
                         var before = (now.Bold, now.Italic, now.Underline);

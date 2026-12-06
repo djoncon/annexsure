@@ -2229,7 +2229,14 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     string dir = Path.Combine(root, "emails limits");
     Directory.CreateDirectory(dir);
     var engine = new FakeEngine();
-    double Took(Action work) { var watch = System.Diagnostics.Stopwatch.StartNew(); try { work(); } catch (ToolException) { } return watch.Elapsed.TotalSeconds; }
+    // The work is done apart and waited for no longer than 30 seconds, so that a reader gone slow again fails its test and does not hold up all the others.
+    double Took(Action work)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var apart = new Thread(() => { try { work(); } catch (ToolException) { } }, 64 * 1024 * 1024) { IsBackground = true };
+        apart.Start();
+        return apart.Join(TimeSpan.FromSeconds(30)) ? watch.Elapsed.TotalSeconds : 999;
+    }
     string Head(string date, string rest) => string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The gate", "Date: " + date, "MIME-Version: 1.0", rest);
 
     // A time zone given as a name of five letters, which is as long as an offset such as +1100.
@@ -2265,12 +2272,39 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     Ok(styles != null && MailLayout.Text(styles.Blocks).Contains("Regards, Alex") && comments != null && MailLayout.Text(comments.Blocks).Replace("\n", "") == new string('x', 200_000),
        "and nothing is lost in either: the words after the style sheets are there, and so is every one of the letters");
 
+    // ---- The second review, finding G: three more inputs of about a megabyte that took from 39 seconds to more than 8 minutes.
+    MailBody? links = null, moreLinks = null, breaks = null, decorated = null;
+    double manyLinks = Took(() => links = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 45_000)), Array.Empty<MailAttachment>()));
+    double twiceAsMany = Took(() => moreLinks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 90_000)), Array.Empty<MailAttachment>()));
+    Ok(manyLinks < 3 && twiceAsMany < 5, $"45,000 links in one paragraph, each after a word in bold, are read at once, and so are 90,000 (they took {manyLinks:0.0} s and {twiceAsMany:0.0} s)");
+    string linkWords = links == null ? "" : MailLayout.Text(links.Blocks).TrimEnd('\n');
+    Ok(linkWords == string.Concat(Enumerable.Repeat("xz <q>", 45_000)) && links!.Blocks.Count == 1 && ((MailParagraph)links.Blocks[0]).Runs.Count(r => r.Bold) == 45_000,
+       "and nothing is lost or moved: each word, each link's words, and where each link leads, in order, with the bold still on the words it was on");
+    double manyBreaks = Took(() => breaks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("a<br>", 100_000)) + string.Concat(Enumerable.Repeat("<a href=\"https://example.org/p\">here</a> ", 20_000)), Array.Empty<MailAttachment>()));
+    string breakWords = breaks == null ? "" : MailLayout.Text(breaks.Blocks).TrimEnd('\n');
+    Ok(manyBreaks < 3 && breakWords.StartsWith("a\na\na\n") && breakWords.Split('\n').Length == 100_001 && System.Text.RegularExpressions.Regex.Matches(breakWords, @"here <https://example\.org/p>").Count == 20_000,
+       $"100,000 lines ended by a line break, then 20,000 links, are read at once, with every line and every link's address there (it took {manyBreaks:0.0} s)");
+    double longStyle = Took(() => decorated = MailHtml.FromHtml("<p style=\"" + string.Concat(Enumerable.Repeat("text-decoration:", 65_000)) + "\">Dear Sam,</p>", Array.Empty<MailAttachment>()));
+    Ok(longStyle < 3 && decorated != null && MailLayout.Text(decorated.Blocks).TrimEnd('\n') == "Dear Sam,", $"a style of a megabyte that says 'text-decoration:' over and over is read at once (it took {longStyle:0.0} s)");
+    bool Underlined(string style) => ((MailParagraph)MailHtml.FromHtml($"<p style=\"{style}\">Dear Sam,</p>", Array.Empty<MailAttachment>()).Blocks[0]).Runs.All(r => r.Underline);
+    Ok(Underlined("text-decoration:underline") && Underlined("color:red; TEXT-DECORATION : underline dotted") && Underlined("text-decoration-line: underline overline") && Underlined("text-decoration:none;text-decoration:underline")
+       && !Underlined("text-decoration:none") && !Underlined("text-decoration:underline;text-decoration:none") && !Underlined("font-family:'text-decoration:underline'") && !Underlined("text-decoration-color: red"),
+       "underlining is still read from a style, in either of the properties that set it, the last setting counting; a font merely named like it underlines nothing");
+    // A link that holds paragraphs of its own: where it leads is written after its last words.
+    string across = MailLayout.Text(MailHtml.FromHtml("<p>See <a href=\"https://example.org/lease\">the <b>lease</b></a> and <a href=\"https://example.org/q\"><div>the first</div><div>the second</div></a></p>", Array.Empty<MailAttachment>()).Blocks);
+    Ok(across.Contains("See the lease <https://example.org/lease> and") && across.Contains("the second <https://example.org/q>") && !across.Contains("the first <"),
+       "a link's address is written once, after the last of its words, whether the link is part of a line or holds paragraphs of its own - got: " + across.Replace("\n", " | "));
+
     // Many attachments of one name.
     MailAttachment[] Many(Func<int, string> name) => Enumerable.Range(0, 500).Select(i => new MailAttachment(name(i), new byte[] { 1 })).ToArray();
     List<string> sameNames = new();
-    double distinct = Took(() => AttachmentFiles.Save(Many(i => $"note {i}.txt"), Path.Combine(dir, "distinct")));
-    double same = Took(() => sameNames = AttachmentFiles.Save(Many(_ => "note.txt"), Path.Combine(dir, "same")));
-    Ok(same < distinct * 3 + 1, $"500 attachments that share one name are saved about as quickly as 500 with names of their own ({same:0.0} s against {distinct:0.0} s)");
+    // The work is counted, not timed: how many names were tried against the disk. Trying every number from 2 for each would be 125,000.
+    long triedBefore = AttachmentFiles.NamesTried;
+    AttachmentFiles.Save(Many(i => $"note {i}.txt"), Path.Combine(dir, "distinct"));
+    long triedDistinct = AttachmentFiles.NamesTried - triedBefore;
+    sameNames = AttachmentFiles.Save(Many(_ => "note.txt"), Path.Combine(dir, "same"));
+    long triedSame = AttachmentFiles.NamesTried - triedBefore - triedDistinct;
+    Ok(triedDistinct == 500 && triedSame == 500, $"500 attachments that share one name take no more work to save than 500 with names of their own: one name tried for each ({triedSame:N0} against {triedDistinct:N0})");
     Ok(sameNames.Count == 500 && sameNames[0] == "note.txt" && sameNames[1] == "note (2).txt" && sameNames[499] == "note (500).txt" && sameNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 500
        && Directory.GetFiles(Path.Combine(dir, "same")).Length == 500,
        "each is still saved under a name of its own, numbered in order, and none replaces another");
