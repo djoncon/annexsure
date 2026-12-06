@@ -274,13 +274,14 @@ public static class MailLayout
     /// paragraphs, in order, with a line between one row and the next. Paragraphs run on from page to page.
     /// </summary>
     /// <param name="setOut">How many tables were set out this way.</param>
-    public static List<MailBlock> WithoutOversizeTables(IReadOnlyList<MailBlock> blocks, out int setOut)
+    /// <param name="every">True: set out every table so, whatever its size. The rule above is an estimate, and this is what is done when a PDF drawn by it fails its text check.</param>
+    public static List<MailBlock> WithoutOversizeTables(IReadOnlyList<MailBlock> blocks, out int setOut, bool every = false)
     {
         var made = new List<MailBlock>();
         setOut = 0;
         foreach (var block in blocks)
         {
-            if (block is not MailTable table || !table.Rows.Any(row => row.Any(cell => Lines(cell, Math.Max(1, table.Rows.Max(r => r.Count))) > MostLinesInACell)))
+            if (block is not MailTable table || !every && !table.Rows.Any(row => row.Any(cell => Lines(cell, Math.Max(1, table.Rows.Max(r => r.Count))) > MostLinesInACell)))
             {
                 made.Add(block);
                 continue;

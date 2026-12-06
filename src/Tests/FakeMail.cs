@@ -11,6 +11,8 @@ public sealed class FakeMail : IMailRenderer
     public bool Draws = true;
     /// <summary>A word left out of what is read back, as if the PDF had lost it.</summary>
     public string Drop = "";
+    /// <summary>A word left out of what is read back only while the page holds a table, as if a row of it had run off the foot of a page.</summary>
+    public string DropWhereTabled = "";
     /// <summary>True: fail after starting to write the PDF, as a real failure could.</summary>
     public bool FailPartWay;
     /// <summary>The bytes of every picture offered for drawing, and every page handed over.</summary>
@@ -50,7 +52,7 @@ public sealed class FakeMail : IMailRenderer
         }
         File.WriteAllText(outPdf, FailPartWay ? "half" : "pages: 595x842");
         if (FailPartWay) throw new ToolException("the email's page could not be drawn (test)");
-        return MailLayout.Text(blocks).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(w => w != Drop).ToList();
+        return MailLayout.Text(blocks).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(w => w != Drop && !(w == DropWhereTabled && blocks.OfType<MailTable>().Any())).ToList();
     }
 
     /// <summary>The lines of text on a page handed over.</summary>

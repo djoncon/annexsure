@@ -1703,14 +1703,14 @@ Console.WriteLine("--- converting emails ---");
 
     var lossy = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(TimeZone: "+08:00"), when.AddMinutes(1), new FakeMail { Drop = "lock." });
     string lossyLog = string.Join("\n", lossy.Log);
-    Ok(lossyLog.Contains("CHECK THIS FILE: the text check failed:") && lossyLog.Contains("Compare the PDF with the original email.") && !lossyLog.Contains("Text check: all")
+    Ok(lossyLog.Contains("  NOT CONVERTED: the text check failed") && lossy.ExitCode == 1 && lossy.OutputFolder == null && !lossyLog.Contains("Text check: all")
        && lossyLog.Contains("the email has 'rontdoorstilldoesnotlock.") && lossyLog.Contains("time zone 'UTC+08:00 (a fixed offset, with no daylight saving)'"),
-       "a PDF that does not give back every word is marked 'CHECK THIS FILE' in the log, saying where the text differs");
+       "a PDF that does not give back every word is not handed over: the file is listed as not converted, and the log says where the text differs");
     var none = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(2), new FakeMail { Draws = false });
     string noneLog = string.Join("\n", none.Log);
     Ok(noneLog.Contains("CHECK THIS FILE: 1 picture(s) inside the email are of a kind this program cannot draw") && Directory.GetFiles(Path.Combine(none.OutputFolder!, "1 Door repair (from eml) - attachments")).Length == 4,
        "a picture inside the email that cannot be drawn is saved with the attachments, and the log says to check");
-    int mailFolders = Directory.GetDirectories(dir).Length, mailFiles = Directory.GetFiles(dir).Length;
+    int mailFolders = Directory.GetDirectories(dir).Length, mailFiles = Besides(dir);
     var partWay = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(WorkRoot: Path.Combine(root, "mail work")), when.AddMinutes(3), new FakeMail { FailPartWay = true });
     Ok(partWay.ExitCode == 1 && string.Join("\n", partWay.Log).Contains("NOT CONVERTED: the email's page could not be drawn (test).") && !Directory.Exists(Path.Combine(root, "mail work"))
        && LoneLog(partWay, dir) && Directory.GetDirectories(dir).Length == mailFolders && Besides(dir) == mailFiles,
@@ -2619,6 +2619,66 @@ Console.WriteLine("--- the second review: figures that are not the plain ten ---
     bool markRead = true; string markFault = "";
     try { File.WriteAllText(marked + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=\u0663\r\n"); markRead = AttachmentFiles.IsMarked(marked); } catch (Exception e) { markFault = e.GetType().Name; }
     Ok(markFault == "" && !markRead, "a mark whose zone is written in other figures is not taken for the mark, and gives no error " + markFault);
+}
+
+Console.WriteLine("--- the second review: a PDF that fails its text check is not handed over ---");
+{
+    string dir = Path.Combine(root, "failed text check");
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 5, 9, 0, 0);
+    int run = 0;
+    const string table = "<table><tr><td>Rent</td><td>$400</td></tr><tr><td>Bond</td><td>$1,600</td></tr></table>";
+    string Email(string folder, string name, string html, bool attachment = false)
+    {
+        string path = Path.Combine(dir, folder, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string[] head = { "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: " + Path.GetFileNameWithoutExtension(name), "Date: Fri, 4 Dec 2026 09:15:00 +1100", "MIME-Version: 1.0" };
+        File.WriteAllText(path, string.Join("\r\n", attachment
+            ? head.Concat(new[] { "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/html; charset=utf-8", "", html,
+                "--mix", "Content-Type: text/plain", "Content-Disposition: attachment; filename=\"notes.txt\"", "", "Invented notes.", "--mix--", "" })
+            : head.Concat(new[] { "Content-Type: text/html; charset=utf-8", "", html, "" })));
+        return path;
+    }
+    (ConvertResult Result, string Log, FakeMail Mail) Convert(FakeMail mail, params string[] paths)
+    {
+        var result = Converter.Run(paths, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(++run), mail);
+        return (result, string.Join("\n", result.Log), mail);
+    }
+
+    // The words go missing only while the table is drawn as a table, as they would if a row ran off the foot of a page.
+    var redrawn = Convert(new FakeMail { DropWhereTabled = "$1,600" }, Email("redrawn", "Rent.eml", $"<p>Dear Sam,</p>{table}<p>Regards, Alex</p>"));
+    string redrawnPdf = Path.Combine(redrawn.Result.OutputFolder ?? dir, "Rent (from eml).pdf");
+    Ok(redrawn.Result.ExitCode == 0 && File.Exists(redrawnPdf) && redrawn.Mail.Pages.Count == 2 && redrawn.Mail.Pages[0].OfType<MailTable>().Count() == 1 && !redrawn.Mail.Pages[1].OfType<MailTable>().Any()
+       && MailLayout.Text(redrawn.Mail.Pages[1]).Contains("$1,600") && File.ReadAllText(redrawnPdf) == "pages: 595x842",
+       "where the PDF fails its text check and the page has a table, the page is drawn again with every table set out as paragraphs, and that PDF is the one handed over");
+    Ok(redrawn.Log.Contains("Text check: all") && !redrawn.Log.Contains("NOT CONVERTED") && redrawn.Log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && l.Contains("drawn again") && l.Contains("1 table(s)") && l.Contains("set out as ordinary paragraphs")),
+       "the log says the page was drawn again and why, marks the file, and gives the text check of the PDF that was kept");
+
+    // The words go missing however the page is drawn.
+    var lost = Convert(new FakeMail { Drop = "$1,600" }, Email("lost", "Rent.eml", $"<p>Dear Sam,</p>{table}<p>Regards, Alex</p>", attachment: true));
+    Ok(lost.Result.ExitCode == 1 && lost.Result.OutputFolder == null && lost.Mail.Pages.Count == 2 && !Directory.GetFiles(Path.Combine(dir, "lost"), "*.pdf", SearchOption.AllDirectories).Any()
+       && !Directory.GetDirectories(Path.Combine(dir, "lost")).Any() && !Directory.GetFiles(Path.Combine(dir, "lost"), "notes.txt", SearchOption.AllDirectories).Any(),
+       "where the second drawing fails the check too, no PDF is handed over and no attachment is saved: the run leaves only its log");
+    Ok(lost.Log.Contains("  NOT CONVERTED: the text check failed") && lost.Log.Contains("drawn again with every table set out as paragraphs") && lost.Log.Contains("so no PDF was made of it") && lost.Log.Contains("the email has '")
+       && lost.Log.Contains("Converted: 0.  Not converted: 1.") && !lost.Log.Contains("-> Rent (from eml).pdf"),
+       "the file is listed as not converted, and the log says why: the check failed, on both drawings, and where the text differs");
+    var noTable = Convert(new FakeMail { Drop = "Regards," }, Email("no table", "Plain.eml", "<p>Dear Sam,</p><p>Regards, Alex</p>"));
+    Ok(noTable.Result.ExitCode == 1 && noTable.Mail.Pages.Count == 1 && noTable.Log.Contains("  NOT CONVERTED: the text check failed") && !noTable.Log.Contains("drawn again") && noTable.Log.Contains("so no PDF was made of it"),
+       "a page with no table is not drawn a second time: there is nothing to set out differently, and the file is listed as not converted");
+
+    // Among others: the files either side convert, and the run's code says that not all did.
+    var faulty = new FakeMail { Drop = "MISSING-WORD" };
+    var among = Convert(faulty, Email("among", "1 First.eml", "<p>Dear Sam,</p>"), Email("among", "2 Second.eml", "<p>Dear Sam, MISSING-WORD here.</p>"), Email("among", "3 Third.eml", "<p>Regards, Alex</p>", attachment: true));
+    string amongOut = among.Result.OutputFolder ?? dir;
+    Ok(among.Result.ExitCode == 1 && Directory.GetFiles(amongOut, "*.pdf").Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "1 First (from eml).pdf", "3 Third (from eml).pdf" })
+       && File.Exists(Path.Combine(amongOut, "3 Third (from eml) - attachments", "notes.txt")) && among.Log.Contains("Converted: 2.  Not converted: 1."),
+       "one such file among three does not stop the others: they are converted, the count says one was not, and the program ends with code 1, as for any file that is not converted");
+    var sound = Convert(new FakeMail(), Email("sound", "Rent.eml", $"<p>Dear Sam,</p>{table}<p>Regards, Alex</p>"));
+    Ok(sound.Result.ExitCode == 0 && sound.Mail.Pages.Count == 1 && sound.Mail.Pages[0].OfType<MailTable>().Count() == 1 && !sound.Log.Contains("drawn again") && !sound.Log.Contains("CHECK THIS FILE"),
+       "an email whose PDF passes its check is drawn once, its table as a table, and nothing is marked");
+    Ok(MailLayout.WithoutOversizeTables(sound.Mail.Pages[0], out int some).OfType<MailTable>().Count() == 1 && some == 0
+       && !MailLayout.WithoutOversizeTables(sound.Mail.Pages[0], out int all, every: true).OfType<MailTable>().Any() && all == 1,
+       "setting out every table leaves none as a table and counts each, where the ordinary rule leaves a small table alone");
 }
 
 Console.WriteLine("--- emoji ---");

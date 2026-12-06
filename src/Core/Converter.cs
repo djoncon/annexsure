@@ -303,6 +303,23 @@ public static class Converter
         var readBack = renderer.Render(blocks, page.Title, made);
         if (!File.Exists(made)) throw new ToolException("the PDF was not written");
         var check = MailLayout.Check(blocks, readBack);
+        // A PDF that does not give back every word is not handed over. Where the page has a table, the likeliest cause is a row too
+        // tall for a page, which the rule above only estimates: the page is drawn once more with every table set out as paragraphs.
+        string firstProblem = "";
+        int tablesRedrawn = 0;
+        if (!check.Passed && blocks.OfType<MailTable>().Any())
+        {
+            firstProblem = check.Problem;
+            File.Delete(made);
+            blocks = MailLayout.WithoutOversizeTables(page.Blocks, out tablesRedrawn, every: true);
+            readBack = renderer.Render(blocks, page.Title, made);
+            if (!File.Exists(made)) throw new ToolException("the PDF was not written");
+            check = MailLayout.Check(blocks, readBack);
+        }
+        if (!check.Passed)
+            throw new ToolException("the text check failed" + (firstProblem.Length > 0 ? ", and failed again when the page was drawn again with every table set out as paragraphs" : "")
+                + $": {check.Problem}. Text that the PDF places beyond the edges of a page is not counted as read back. A PDF that does not give back every word of the email, in order, is not handed over, "
+                + "so no PDF was made of it and its attachments were not saved. Open the email in a mail program and print it to a PDF from there, and check that PDF against the email");
 
         Directory.CreateDirectory(Path.GetDirectoryName(outPdf)!);
         File.Move(made, outPdf);
@@ -333,10 +350,12 @@ public static class Converter
         // Only a time that was converted is said to be shown in the zone. One written without a zone is shown as written, and the email's own notes say so.
         notes.Add($"The page was drawn from the email's {(fromHtml ? "HTML" : "plain-text")} body."
             + (mail.Sent is DateTimeOffset sent && mail.SentHasZone ? $" The sent time is shown in the time zone '{zone.Name}' ({MailTime.OffsetAt(zone.Zone, sent)} on that date)." : ""));
-        notes.Add(check.Passed
-            ? $"Text check: all {check.Words:N0} words given to the page ({check.Characters:N0} characters) were read back from the finished PDF, in order."
-            : $"CHECK THIS FILE: the text check failed: {check.Problem}. Text that the PDF places beyond the edges of a page is not counted as read back. Compare the PDF with the original email.");
-        if (tablesSetOut > 0)
+        notes.Add($"Text check: all {check.Words:N0} words given to the page ({check.Characters:N0} characters) were read back from the finished PDF, in order.");
+        if (firstProblem.Length > 0)
+            notes.Add($"CHECK THIS FILE: with its tables drawn as tables, the PDF failed the text check ({firstProblem}), most likely because a row of a table was too tall for a page. "
+                + $"The page was drawn again with every table ({tablesRedrawn} table(s)) set out as ordinary paragraphs, cell by cell in order, with a line across the page between one row and the next. "
+                + "The text check above is of that second PDF, which is the one kept. Compare the PDF with the original email.");
+        else if (tablesSetOut > 0)
             notes.Add($"{tablesSetOut} table(s) in the email had a cell too long to fit on a page as a table. The words of each such table were set out as ordinary paragraphs instead, cell by cell in order, "
                 + "with a line across the page between one row and the next, so that they run on from page to page and none is lost off the foot of a page.");
         if (body.PicturesShown > 0) notes.Add($"Pictures drawn: {body.PicturesShown}, each from bytes inside the email.");

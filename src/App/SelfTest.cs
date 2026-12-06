@@ -111,6 +111,25 @@ public static class SelfTest
                         + (tallCheck.Passed ? $" - the check passed, with all {tallCheck.Words:N0} words counted" : ""));
                     Ok(smallCheck.Passed, "the text of an ordinary table, all of it on the page, is read back in full");
 
+                    // A whole email through the converter, with a table the rule of thumb lets through as a table: a cell of some 1,700 wide letters,
+                    // which the rule counts as 40 lines and the page may draw as many more. Whichever way it is drawn, no word may be lost.
+                    {
+                        string wideDir = Path.Combine(dir, "wide letters");
+                        Directory.CreateDirectory(wideDir);
+                        string wide = string.Join(" ", Enumerable.Range(1, 345).Select(i => "W\u2014\u2014W"));
+                        File.WriteAllText(Path.Combine(wideDir, "Wide letters.eml"), string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: Wide letters",
+                            "Date: Fri, 4 Dec 2026 09:15:00 +1100", "MIME-Version: 1.0", "Content-Type: text/html; charset=utf-8", "",
+                            $"<p>The schedule follows.</p><table><tr><td>Item</td><td>Detail</td></tr><tr><td>Schedule</td><td>{wide}</td></tr></table><p>That is all.</p>", ""));
+                        var wideRun = Converter.Run(new[] { wideDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), null, new MailRenderer());
+                        string wideLog = string.Join("\n", wideRun.Log);
+                        string widePdf = wideRun.OutputFolder == null ? "" : Path.Combine(wideRun.OutputFolder, "Wide letters (from eml).pdf");
+                        bool again = wideLog.Contains("drawn again");
+                        Ok(wideRun.ExitCode == 0 && File.Exists(widePdf) && wideLog.Contains("Text check: all") && string.Concat(MailRenderer.ReadBack(widePdf)).Replace(" ", "").Contains(wide.Replace(" ", "")),
+                           "an email with a table cell of 1,700 wide letters is converted with every letter read back from a place on a page ("
+                           + (again ? "its table failed the check as a table, and the page was drawn again with the table set out as paragraphs" : "its table was drawn as a table and passed the check") + ")"
+                           + (wideRun.ExitCode == 0 ? "" : " - " + wideLog.Split('\n').FirstOrDefault(l => l.Contains("NOT CONVERTED"))));
+                    }
+
                     // A picture that says it is ten dots square and unpacks to five hundred megabytes: it is turned away before any picture reader is given it.
                     {
                         using var packed = new MemoryStream();
