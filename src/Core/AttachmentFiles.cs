@@ -41,6 +41,7 @@ public static class AttachmentFiles
         ".hta", ".msi", ".msp", ".mst", ".msu", ".msc", ".cpl", ".jar", ".jnlp", ".reg", ".inf", ".ins", ".isp", ".dll", ".ocx", ".sys", ".drv", ".gadget", ".application", ".appref-ms", ".appx", ".appxbundle",
         ".msix", ".msixbundle", ".appinstaller", ".settingcontent-ms", ".chm", ".hlp", ".iso", ".img", ".vhd", ".vhdx", ".diagcab", ".diagpkg", ".cab", ".xll", ".wll", ".xbap", ".mad", ".maf", ".mag", ".mam",
         ".maq", ".mar", ".mas", ".mat", ".mau", ".mav", ".maw", ".mda", ".mdb", ".mde", ".mdt", ".mdw", ".mdz", ".ade", ".adp", ".accde", ".bas", ".pcd", ".prf", ".prg",
+        ".rdp", ".wsb", ".pyz", ".pyzw", ".vsto", ".appcontent-ms", ".accdb", ".msrcincident", ".cdxml",
         ".py", ".pyc", ".pyw", ".osd", ".plg", ".udl", ".vsmacros", ".vsw", ".webpnp", ".xnk", ".mcf", ".grp", ".ops", ".its", ".fxp",
     };
     /// <summary>Whole names that Windows reads for instructions when it shows a folder or a drive.</summary>

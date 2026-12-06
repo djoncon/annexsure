@@ -2189,6 +2189,10 @@ Console.WriteLine("--- saved attachments are marked, and Windows is kept from ac
        "the ending is '.attachment', written after the whole of the name it was given, and is not added twice");
     Ok(AttachmentFiles.SafeName("x.lnk::$DATA") == "x.lnk--$DATA" && AttachmentFiles.SafeName("x.lnk:Zone.Identifier") == "x.lnk-Zone.Identifier",
        "a name written to reach a hidden part of a file has its colons taken out, so it is an ordinary name and no longer a shortcut's");
+    // Kinds a second review found were not on the list.
+    string[] added = { "x.rdp", "x.wsb", "x.pyz", "x.pyzw", "x.vsto", "x.appcontent-ms", "x.accdb", "x.msrcincident", "x.cdxml", "Remote desktop.RDP", "report.pdf.wsb" };
+    var notAdded = added.Where(n => !AttachmentFiles.SafeName(n).EndsWith(AttachmentFiles.HarmlessEnding, StringComparison.Ordinal)).ToList();
+    Ok(notAdded.Count == 0, "so is a remote-desktop file, a sandbox's settings, a packed Python program, an Office add-in, an Access database, and the others found since" + (notAdded.Count == 0 ? "" : " - not changed: " + string.Join(", ", notAdded)));
     string[] ordinary = { "Signed contract.pdf", "ledger.xlsx", "letter.docx", "photo.jpg", "notes.txt", "settings.ini", "inner.eml", "page.html", "archive.zip", "lnk", "My lnk file.pdf", "unnamed" };
     Ok(ordinary.All(n => AttachmentFiles.SafeName(n) == n), "an ordinary attachment keeps its name");
     string longName = new string('a', 200) + ".lnk";
