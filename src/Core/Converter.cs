@@ -103,7 +103,7 @@ public static class Converter
         if (files.Any(IsEmail))
         {
             zone = MailTime.Resolve(options.TimeZone, options.TimeZoneChosenBy);
-            log.Add($"Sent times of emails are shown in the time zone '{zone.Name}' ({zone.ChosenBy}), with the time as each email records it beneath.");
+            log.Add($"Where an email records a time zone, its sent time is shown in the time zone '{zone.Name}' ({zone.ChosenBy}; {MailTime.Offsets(zone.Zone, (now ?? DateTime.Now).Year)}), with the time as the email records it beneath.");
             log.Add("");
         }
 
@@ -330,7 +330,9 @@ public static class Converter
             }
         }
 
-        notes.Add($"The page was drawn from the email's {(fromHtml ? "HTML" : "plain-text")} body. The sent time is shown in the time zone '{zone.Name}'.");
+        // Only a time that was converted is said to be shown in the zone. One written without a zone is shown as written, and the email's own notes say so.
+        notes.Add($"The page was drawn from the email's {(fromHtml ? "HTML" : "plain-text")} body."
+            + (mail.Sent is DateTimeOffset sent && mail.SentHasZone ? $" The sent time is shown in the time zone '{zone.Name}' ({MailTime.OffsetAt(zone.Zone, sent)} on that date)." : ""));
         notes.Add(check.Passed
             ? $"Text check: all {check.Words:N0} words given to the page ({check.Characters:N0} characters) were read back from the finished PDF, in order."
             : $"CHECK THIS FILE: the text check failed: {check.Problem}. Text that the PDF places beyond the edges of a page is not counted as read back. Compare the PDF with the original email.");
@@ -377,6 +379,9 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {madeHarmless.Count} attachment(s) are of a kind that Windows acts on when the file is opened, or when its folder is merely looked at (a shortcut, a script, a program, and the like). "
                 + $"Each was saved with '{AttachmentFiles.HarmlessEnding}' added to the end of its name, so that Windows does nothing with it: " + string.Join(", ", madeHarmless.Select(n => $"'{n}'"))
                 + ". The file's contents are unchanged. Do not take the ending off unless the file is known to be safe.");
+        for (int i = 0; i < savedAs.Count; i++)
+            if (toSave[i].ContentType.Equals("message/rfc822", StringComparison.OrdinalIgnoreCase) || IsEmail(savedAs[i]))
+                notes.Add($"Attachment '{savedAs[i]}' is itself an email. It was saved as it is. To convert it in its turn, drag it onto the program.");
         foreach (var a in attachments.Where(a => a.Note.Length > 0)) notes.Add($"Attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}': {a.Note}");
         foreach (var a in attachments.Where(a => a.Data.Length == 0 && a.Note.Length == 0)) notes.Add($"CHECK THIS FILE: the attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}' is empty, so there was nothing to save.");
         notes.AddRange(mail.Notes);

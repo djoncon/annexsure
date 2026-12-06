@@ -111,6 +111,19 @@ public static class EmlReader
     /// <summary>What a part adds to the body: plain text, HTML, both (two versions of the same thing) or neither (an attachment).</summary>
     sealed record Piece(string? Text, string? Html);
 
+    /// <summary>
+    /// The name for an email attached to the email without a file name of its own: its subject, or 'attached message' if it has none.
+    /// Only its opening lines are read. The name is cleaned when the file is saved, as any attachment's is.
+    /// </summary>
+    static string AttachedName(byte[] attached)
+    {
+        string subject = "";
+        try { subject = Regex.Replace(Words(Entity.Parse(attached, 0, attached.Length, topLevel: true).Header("Subject") ?? ""), @"\s+", " ").Trim(); }
+        catch (ToolException) { }
+        if (subject.Length > 80) subject = subject[..80].Trim();
+        return (subject.Length > 0 ? subject : "attached message") + ".eml";
+    }
+
     static Piece Walk(Entity e, int depth, Mail mail)
     {
         var (type, typeDetails) = Details(e.Header("Content-Type") ?? "text/plain");
@@ -164,7 +177,7 @@ public static class EmlReader
 
         // Everything else travels with the email as a file: nothing is left out without being listed.
         string name = !string.IsNullOrWhiteSpace(fileName) ? fileName!.Trim()
-            : type == "message/rfc822" ? "attached message.eml"
+            : type == "message/rfc822" ? AttachedName(content)
             : contentId.Length > 0 ? $"inline-{contentId}" + type switch
                 { "image/png" => ".png", "image/jpeg" or "image/jpg" => ".jpg", "image/gif" => ".gif", "image/bmp" => ".bmp", "image/webp" => ".webp", "image/tiff" => ".tif", _ => "" }
             : "unnamed attachment";

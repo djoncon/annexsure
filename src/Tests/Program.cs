@@ -1126,7 +1126,7 @@ Console.WriteLine("--- reading emails (.eml) ---");
        && htmlAndText.TextBody == "Plain version." && htmlAndText.HtmlBody == "<p>HTML version.</p>" && htmlAndText.Attachments.Single().Name == "Quote.pdf",
        "an ordinary email, with two versions of one body and an attachment, has no such mark: the two versions are one text, not two");
     Ok(parts.HtmlBody.Contains("https://example.org/track.gif"), "the HTML is handed on exactly as written, remote picture and all: making it safe is the next step's job, and nothing is fetched here");
-    Ok(parts.Attachments.Select(a => a.Name).SequenceEqual(new[] { "inline-logo@example.org.png", "Devis r\u00E9vis\u00E9.pdf", "A very long name for the notes that the sender's mail program split in two.txt", "attached message.eml", "unnamed attachment" }),
+    Ok(parts.Attachments.Select(a => a.Name).SequenceEqual(new[] { "inline-logo@example.org.png", "Devis r\u00E9vis\u00E9.pdf", "A very long name for the notes that the sender's mail program split in two.txt", "An earlier message.eml", "unnamed attachment" }),
        "every attachment is listed, with a name in another alphabet or split over several pieces put back together; a picture with no name is given one that says what kind it is");
     Ok(parts.Attachments[0].Data.SequenceEqual(png) && parts.Attachments[0].Inline && parts.Attachments[0].ContentId == "logo@example.org" && parts.Attachments[0].ContentType == "image/png"
        && parts.Attachments[1].Data.SequenceEqual(pdf) && !parts.Attachments[1].Inline && System.Text.Encoding.ASCII.GetString(parts.Attachments[2].Data) == "Notes kept as a file.",
@@ -1665,7 +1665,7 @@ Console.WriteLine("--- converting emails ---");
        "nothing of the email's script, style sheet or frame reaches the page");
     int sentLine = mail.Lines(0).IndexOf("Sent: 4 December 2026, 12:15 pm (UTC+11:00)");
     Ok(sentLine > 0 && mail.Lines(0)[sentLine + 1] == "As recorded in the email: Fri, 4 Dec 2026 09:15:00 +0800" && mail.Lines(1).Contains("Sent: 3 December 2026, 5:05 pm (UTC+11:00)")
-       && log.Contains("Sent times of emails are shown in the time zone 'Australia/Sydney' (given with --timezone), with the time as each email records it beneath."),
+       && log.Contains("Where an email records a time zone, its sent time is shown in the time zone 'Australia/Sydney' (given with --timezone; UTC+10:00, and UTC+11:00 during daylight saving), with the time as the email records it beneath."),
        "the Sent line shows the time in the chosen zone with the Date header as recorded beneath it, and the log names the zone and who chose it");
     Ok(Directory.GetFiles(attDir).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "Quote- locksmith.pdf", "notes (2).txt", "notes.txt" })
        && File.ReadAllBytes(Path.Combine(attDir, "Quote- locksmith.pdf")).SequenceEqual(quote) && File.ReadAllText(Path.Combine(attDir, "notes (2).txt")).Trim() == "Second notes."
@@ -1716,7 +1716,7 @@ Console.WriteLine("--- converting emails ---");
        && LoneLog(partWay, dir) && Directory.GetDirectories(dir).Length == mailFolders && Besides(dir) == mailFiles,
        "an email that fails part-way leaves no half-made PDF, no attachments, no folder, and no working files behind: only the log, as one file beside the sources");
     Ok(string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, now: when.AddMinutes(4)).Log).Contains("emails can be turned into PDFs only by the Windows program")
-       && string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "2 Reply from the agent.msg") }, engine, null, now: when.AddMinutes(5), mail: new FakeMail()).Log).Contains("(this computer's time zone)"),
+       && string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "2 Reply from the agent.msg") }, engine, null, now: when.AddMinutes(5), mail: new FakeMail()).Log).Contains("(this computer's time zone; UTC"),
        "without the Windows program to draw the page the message says so plainly; with no zone chosen, the log says the computer's own was used");
     string notMail = Path.Combine(root, "not an email");
     Directory.CreateDirectory(notMail);
@@ -1739,7 +1739,7 @@ Console.WriteLine("--- converting emails ---");
     string opened = "";
     var dragged = new FakeMail();
     int code = Cli.Run(new[] { one }, engine, sw, f => opened = f, prog, null, dragged);
-    Ok(code == 0 && Directory.GetFiles(opened, "2 Reply from the agent (from msg).pdf").Length == 1 && sw.ToString().Contains("time zone 'Australia/Perth' (set in your service's defaults spreadsheet)")
+    Ok(code == 0 && Directory.GetFiles(opened, "2 Reply from the agent (from msg).pdf").Length == 1 && sw.ToString().Contains("time zone 'Australia/Perth' (set in your service's defaults spreadsheet; UTC+08:00)")
        && dragged.Lines(0).Contains("Sent: 3 December 2026, 2:05 pm (UTC+08:00)") && dragged.Lines(0).Contains("As recorded in the email: Thu, 3 Dec 2026 17:05:00 +1100"),
        "dragging an email converts it, with its sent time in the zone set in the service's defaults spreadsheet");
     sw = new StringWriter();
@@ -1747,7 +1747,7 @@ Console.WriteLine("--- converting emails ---");
     code = Cli.Run(new[] { "convert", one, "--timezone", "+10:30" }, engine, sw, null, prog, null, typed);
     var typed2 = new FakeMail();
     int code2 = Cli.Run(new[] { "convert", "--TimeZone=utc", one }, engine, new StringWriter(), null, prog, null, typed2);
-    Ok(code == 0 && sw.ToString().Contains("(given with --timezone)") && typed.Lines(0).Contains("Sent: 3 December 2026, 4:35 pm (UTC+10:30)") && code2 == 0 && typed2.Lines(0).Contains("Sent: 3 December 2026, 6:05 am (UTC+00:00)"),
+    Ok(code == 0 && sw.ToString().Contains("(given with --timezone; UTC") && typed.Lines(0).Contains("Sent: 3 December 2026, 4:35 pm (UTC+10:30)") && code2 == 0 && typed2.Lines(0).Contains("Sent: 3 December 2026, 6:05 am (UTC+00:00)"),
        "'convert --timezone' takes the place of the zone in the defaults spreadsheet");
     sw = new StringWriter();
     Cli.Run(new[] { "convert" }, engine, sw, null, prog, null, new FakeMail());
@@ -2370,6 +2370,96 @@ Console.WriteLine("--- smaller points: an unexpected stop, leftovers, and bodies
            .SequenceEqual(new[] { "Annexsure selftest 20261201 090000 copy", "Annexsure selftest 20261203 090000", "Annexsure selftest 20261204 090000", "Annexsure selftest notes", "Other folder" }),
        "the self-test removes the folders earlier self-tests left, and nothing else: not its own, not a folder merely named alike, not a file");
     Ok(SelfTestFolder.RemoveEarlier(Path.Combine(temp, "no such folder"), current) == 0, "and a temporary folder that is not there is no trouble");
+}
+
+Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, an attached email's name, a folder with nothing to list ---");
+{
+    string dir = Path.Combine(root, "trial findings");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    string Email(string name, string date, params string[] rest)
+    {
+        string path = Path.Combine(dir, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, string.Join("\r\n", new[] { "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The fence" }.Concat(date == "" ? Array.Empty<string>() : new[] { "Date: " + date })
+            .Concat(rest.Length > 0 ? rest : new[] { "Content-Type: text/plain; charset=utf-8", "", "An invented email about a fence." })) + "\r\n");
+        return path;
+    }
+    string LogOf(string path, string zone) => string.Join("\n", Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: zone), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail()).Log);
+
+    // 1. The zone's name as Windows gives it says 'Standard Time' the year round, so the offset is given beside it.
+    string summer = LogOf(Email("zone/Summer.eml", "Fri, 4 Dec 2026 09:15:00 +0800"), "AUS Eastern Standard Time");
+    Ok(summer.Split('\n').Any(l => l.Contains("in the time zone 'AUS Eastern Standard Time'") && l.Contains("UTC+10:00") && l.Contains("UTC+11:00") && l.Contains("daylight saving")),
+       "the log's opening line gives the zone's offset beside its name, and its offset during daylight saving where it has one");
+    Ok(summer.Split('\n').Any(l => l.Contains("The sent time is shown in the time zone 'AUS Eastern Standard Time'") && l.Contains("UTC+11:00 on that date")),
+       "the note for an email sent in December says the zone was at UTC+11:00 on that date, whatever the zone's name suggests");
+    string winter = LogOf(Email("zone/Winter.eml", "Sat, 4 Jul 2026 09:15:00 +0800"), "AUS Eastern Standard Time");
+    string perth = LogOf(Email("zone/Perth.eml", "Fri, 4 Dec 2026 09:15:00 +1100"), "Australia/Perth");
+    Ok(winter.Split('\n').Any(l => l.Contains("The sent time is shown in the time zone") && l.Contains("UTC+10:00 on that date"))
+       && perth.Split('\n').Any(l => l.Contains("in the time zone 'Australia/Perth'") && l.Contains("UTC+08:00") && !l.Contains("daylight saving") && !l.Contains("UTC+09:00")),
+       "one sent in July is at UTC+10:00, and a zone without daylight saving is given its one offset");
+    Ok(MailTime.Offsets(MailTime.Resolve("+05:30").Zone, 2026) == "UTC+05:30" && MailTime.Offsets(MailTime.Resolve("UTC").Zone, 2026) == "UTC+00:00"
+       && MailTime.Offsets(MailTime.Resolve("Europe/London").Zone, 2026) == "UTC+00:00, and UTC+01:00 during daylight saving",
+       "the offsets are given the same way for a fixed offset, for UTC, and for a zone north of the equator");
+
+    // 2. An email whose date has no zone is shown as written, so the log does not also say its time is shown in a zone.
+    string unzoned = LogOf(Email("no zone/No zone.eml", "Fri, 4 Dec 2026 09:15:00"), "");
+    Ok(!unzoned.Contains("The sent time is shown in the time zone") && unzoned.Split('\n').Count(l => l.Contains("The Date header has no time zone; it is shown as written.")) == 1,
+       "for an email whose date has no time zone, the log says once that the time is shown as written, and does not also say it is shown in a zone");
+    Ok(unzoned.Split('\n').Any(l => l.StartsWith("Where an email records a time zone, its sent time is shown in the time zone '")) && !unzoned.Contains("Sent times of emails are shown"),
+       "and the opening line speaks only of emails that record a zone");
+    string undated = LogOf(Email("no zone/No date.eml", ""), "UTC");
+    Ok(!undated.Contains("The sent time is shown in the time zone") && undated.Contains("The email has no Date header"), "nor is it said of an email with no date at all");
+
+    // 3. An email attached to an email, with no file name of its own, is named from its subject.
+    string[] Carrying(string innerSubject) => new[]
+    {
+        "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "An email is attached.",
+        "--mix", "Content-Type: message/rfc822", "", "From: Sam Example <sam@example.net>", innerSubject, "Date: Thu, 3 Dec 2026 10:00:00 +1100", "", "The words of the attached email.",
+        "--mix--",
+    };
+    var carried = Converter.Run(new[] { Email("attached/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("Subject: =?utf-8?Q?Re:_The_fence_/_gate=3F?=")) }, engine, null, new ConvertOptions(TimeZone: "UTC"),
+        new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
+    string carriedLog = string.Join("\n", carried.Log);
+    string carriedFolder = Path.Combine(carried.OutputFolder ?? dir, "Carrier (from eml) - attachments");
+    var carriedFiles = Directory.Exists(carriedFolder) ? Directory.GetFiles(carriedFolder).Select(f => Path.GetFileName(f)!).ToList() : new List<string>();
+    Ok(carriedFiles.Count == 1 && carriedFiles[0] == AttachmentFiles.SafeName("Re: The fence / gate?.eml") && carriedFiles[0].StartsWith("Re") && carriedFiles[0].Contains("The fence") && carriedFiles[0].EndsWith(".eml")
+       && !carriedFiles[0].Contains('/') && !carriedFiles[0].Contains('?') && !carriedFiles[0].Contains("attached message"),
+       "an email attached to an email is saved under its own subject, cleaned as any attachment's name is - saved as: " + string.Join(", ", carriedFiles));
+    Ok(carriedLog.Split('\n').Any(l => l.Contains(carriedFiles.FirstOrDefault() ?? "(none)") && l.Contains("is itself an email") && l.Contains("drag it onto the program")),
+       "the log says that the attachment is itself an email, and that it can be converted in its turn");
+    var bare = Converter.Run(new[] { Email("attached bare/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("X-Invented: nothing")) }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
+    Ok(File.Exists(Path.Combine(bare.OutputFolder ?? dir, "Carrier (from eml) - attachments", "attached message.eml")), "one with no subject keeps the name 'attached message.eml'");
+    string plainLog = LogOf(Email("attached none/Plain.eml", "Fri, 4 Dec 2026 09:15:00 +1100"), "UTC");
+    Ok(!plainLog.Contains("is itself an email"), "an email with no email attached gets no such note");
+
+    // 4. A folder with nothing to list makes no list.
+    string Drag(string folder, out int code, params string[] verb)
+    {
+        var said = new StringWriter();
+        code = Cli.Run(verb.Append(folder).ToArray(), engine, said, null, null, null, new FakeMail());
+        return said.ToString();
+    }
+    string empty = Path.Combine(dir, "empty folder");
+    Directory.CreateDirectory(empty);
+    File.WriteAllText(Path.Combine(empty, "notes.txt"), "not a document");
+    string emptySaid = Drag(empty, out int emptyCode);
+    Ok(Directory.GetFiles(empty).Length == 1 && emptySaid.Contains("There is nothing to list") && !emptySaid.Contains("Made:") && !emptySaid.Contains("drag them onto the program") && emptyCode == 0,
+       "a folder with no PDFs or pictures makes no list, and the program says there is nothing to list");
+    string only = Path.Combine(dir, "only to convert");
+    Directory.CreateDirectory(only);
+    MakeDocx(Path.Combine(only, "Letter.docx"));
+    File.Copy(Email("zone/Summer.eml", "Fri, 4 Dec 2026 09:15:00 +0800"), Path.Combine(only, "A reply.eml"));
+    string onlySaid = Drag(only, out int onlyCode);
+    Ok(Directory.GetFiles(only).Length == 2 && onlySaid.Contains("There is nothing to list") && !onlySaid.Contains("Made:") && onlySaid.Contains("  A reply.eml") && onlySaid.Contains("  Letter.docx")
+       && onlySaid.Contains("Drag those files onto the program to convert them") && onlyCode == 0,
+       "a folder with only Word documents and emails makes no list either: it says so, names them, and says to drag them onto the program to convert them");
+    string blankSaid = Drag(empty, out int blankCode, "template");
+    Ok(blankCode == 0 && blankSaid.Contains("Made:") && File.Exists(Path.Combine(empty, "Bundle list (blank).xlsx")), "the 'template' command still makes a blank list in a folder with nothing to list");
+    File.WriteAllText(Path.Combine(only, "1 Lease.pdf"), "pages: 595x842");
+    string someSaid = Drag(only, out int someCode);
+    Ok(someCode == 0 && File.Exists(Path.Combine(only, "Bundle list.xlsx")) && someSaid.Contains("Made:") && !someSaid.Contains("There is nothing to list") && someSaid.Contains("  Letter.docx"),
+       "and a folder with one PDF among them gets its list as before, with the others named as still to be converted");
 }
 
 Console.WriteLine("--- emoji ---");

@@ -140,13 +140,30 @@ public static class Cli
                 }
                 case "new-list":
                 {
+                    if (!Directory.Exists(target)) { output.WriteLine($"Folder not found: {target}"); return 2; }
+                    var unlisted = Directory.GetFiles(target).Where(Converter.NeedsConverting).Select(f => Path.GetFileName(f)!).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+                    if (!Directory.GetFiles(target).Any(ListMaker.IsDocument))
+                    {
+                        // A list of nothing helps no one, and looks as if the program had found something. None is made.
+                        output.WriteLine($"There is nothing to list: the folder holds no PDFs or pictures, so no list was made. ({target})");
+                        if (unlisted.Count > 0)
+                        {
+                            output.WriteLine();
+                            output.WriteLine("It does hold these, which have to be turned into PDFs first:");
+                            foreach (var f in unlisted) output.WriteLine("  " + f);
+                            output.WriteLine("Drag those files onto the program to convert them. Check each PDF against its original, then move it");
+                            output.WriteLine("into this folder and drag the folder onto the program again.");
+                            if (unlisted.Any(Converter.IsOlderWordType))
+                                output.WriteLine("A .doc or .rtf file has to be opened in Word and saved as a Word Document (.docx) before it can be converted.");
+                        }
+                        return 0;
+                    }
                     var defaults = LoadDefaults(programFolder, output);
                     string path = ListMaker.FromFolder(target, defaults);
                     output.WriteLine($"Made: {path}");
                     SayDefaults(defaults, output);
                     output.WriteLine("Open it, check the order and the descriptions, fill in the Settings sheet, save and close it,");
                     output.WriteLine("then drag it onto the program to build the bundle.");
-                    var unlisted = Directory.GetFiles(target).Where(Converter.NeedsConverting).Select(f => Path.GetFileName(f)!).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
                     if (unlisted.Count > 0)
                     {
                         output.WriteLine();

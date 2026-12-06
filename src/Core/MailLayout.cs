@@ -90,6 +90,21 @@ public static class MailTime
 
     static readonly string[] Months = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
 
+    /// <summary>
+    /// The zone's distance from UTC in the year given: 'UTC+08:00', or 'UTC+10:00, and UTC+11:00 during daylight saving'.
+    /// The name Windows gives a zone says 'Standard Time' the year round, so the name alone does not tell.
+    /// </summary>
+    public static string Offsets(TimeZoneInfo zone, int year)
+    {
+        var january = zone.GetUtcOffset(new DateTime(year, 1, 1, 12, 0, 0, DateTimeKind.Utc));
+        var july = zone.GetUtcOffset(new DateTime(year, 7, 1, 12, 0, 0, DateTimeKind.Utc));
+        if (january == july) return "UTC" + Offset(january);
+        return $"UTC{Offset(january < july ? january : july)}, and UTC{Offset(january < july ? july : january)} during daylight saving";
+    }
+
+    /// <summary>'UTC+11:00': the zone's distance from UTC at the moment given.</summary>
+    public static string OffsetAt(TimeZoneInfo zone, DateTimeOffset when) => "UTC" + Offset(zone.GetUtcOffset(when));
+
     public static string Offset(TimeSpan offset) => $"{(offset < TimeSpan.Zero ? "-" : "+")}{Math.Abs(offset.Hours):00}:{Math.Abs(offset.Minutes):00}";
 
     /// <summary>'4 December 2026, 4:39 pm': the date and time as the clock read, whatever language the computer is set to.</summary>
