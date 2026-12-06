@@ -172,6 +172,8 @@ public static class Converter
             string name = Path.GetFileName(source), ext = Path.GetExtension(source).ToLowerInvariant();
             string outPdf = Builder.Unique(Path.Combine(outDir, $"{Text.SafeFileName(Path.GetFileNameWithoutExtension(name))} (from {ext.TrimStart('.')}).pdf"));
             log.Add(name);
+            // Saved at once, before the conversion: if the program is ended part-way, the log on disk says which file was in hand.
+            Save();
             // What this file's conversion puts beside the PDF, so that all of it can be taken away again if the conversion fails later.
             var placed = new List<string>();
             // A working folder that could not be deleted when the conversion ended, whichever way it ended.

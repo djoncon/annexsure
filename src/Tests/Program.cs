@@ -2071,13 +2071,22 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
     Sound(stepDir, "1 First.eml", "The first message");
     Sound(stepDir, "2 Second.eml", "The second message");
     string stepLogFile = Path.Combine(stepDir, "Converted to PDF 2026-12-04 1700", "Conversion log.txt");
-    string seenAtSecond = "";
+    string seenAtSecond = "", seenAtFirst = "";
     var stepMail = new FakeMail();
-    stepMail.BeforeDrawing = title => { if (title.Contains("second")) seenAtSecond = File.Exists(stepLogFile) ? File.ReadAllText(stepLogFile) : "(no log yet)"; };
+    stepMail.BeforeDrawing = title =>
+    {
+        string onDisk = File.Exists(stepLogFile) ? File.ReadAllText(stepLogFile) : "(no log yet)";
+        if (title.Contains("second")) seenAtSecond = onDisk; else seenAtFirst = onDisk;
+    };
     var stepRes = Converter.Run(new[] { stepDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, stepMail);
     Ok(seenAtSecond.Contains("1 First.eml") && seenAtSecond.Contains("-> 1 First (from eml).pdf") && !seenAtSecond.Contains("2 Second (from eml).pdf"),
        "while the second file is being converted, the log on disk already records the first - found: " + seenAtSecond.Split('\n')[0].Trim());
-    Ok(File.ReadAllLines(stepLogFile).SequenceEqual(stepRes.Log) && stepRes.Log.Contains("Converted: 2.  Not converted: 0."), "and at the end the log on disk is the whole log");
+    // If the program is ended in the middle of a file, the log on disk must say which file was in hand.
+    string[] LastLines(string text) => text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+    Ok(LastLines(seenAtFirst)[^1] == "1 First.eml" && !seenAtFirst.Contains("2 Second.eml") && LastLines(seenAtSecond)[^1] == "2 Second.eml",
+       "and it already names the file in hand, as its last line, before that file's conversion has begun - last line at the first: '" + LastLines(seenAtFirst)[^1] + "', at the second: '" + LastLines(seenAtSecond)[^1] + "'");
+    Ok(File.ReadAllLines(stepLogFile).SequenceEqual(stepRes.Log) && stepRes.Log.Contains("Converted: 2.  Not converted: 0.") && stepRes.Log.Count(l => l == "2 Second.eml") == 1,
+       "and at the end the log on disk is the whole log, with each file named once");
 
     // Two runs in the same folder in the same minute. The second is started in the middle of the first, before the first has put anything in place.
     string twoDir = Path.Combine(root, "two runs, same file");
