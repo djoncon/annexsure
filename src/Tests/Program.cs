@@ -1164,13 +1164,13 @@ Console.WriteLine("--- reading emails (.eml) ---");
        "the details on a header are read: quoted, with a semicolon or a quote mark inside, and in another character set");
 
     // Saving attachments: a name from an email is whatever the sender wrote, and must never decide where a file goes.
-    Ok(AttachmentFiles.SafeName("..\\..\\..\\Windows\\System32\\evil.dll") == "Windows-System32-evil.dll" && AttachmentFiles.SafeName("../../etc/passwd") == "etc-passwd" && AttachmentFiles.SafeName("C:\\Users\\Public\\x.pdf") == "C--Users-Public-x.pdf"
+    Ok(AttachmentFiles.SafeName("..\\..\\..\\Windows\\System32\\evil.dll") == "Windows-System32-evil.dll.attachment" && AttachmentFiles.SafeName("../../etc/passwd") == "etc-passwd" && AttachmentFiles.SafeName("C:\\Users\\Public\\x.pdf") == "C--Users-Public-x.pdf"
        && AttachmentFiles.SafeName("\\\\server\\share\\x.pdf") == "server-share-x.pdf" && AttachmentFiles.SafeName("..") == "unnamed attachment" && AttachmentFiles.SafeName("./.\\..") == "unnamed attachment" && AttachmentFiles.SafeName("a/../b.txt") == "a-b.txt",
        "folder separators and '..' in an attachment's name cannot survive: what is left is a plain file name");
     Ok(AttachmentFiles.SafeName("CON") == "_CON" && AttachmentFiles.SafeName("nul.txt") == "_nul.txt" && AttachmentFiles.SafeName("Com1.tar.gz") == "_Com1.tar.gz" && AttachmentFiles.SafeName("LPT9 .pdf") == "_LPT9 .pdf"
        && AttachmentFiles.SafeName("aux") == "_aux" && AttachmentFiles.SafeName("console.txt") == "console.txt" && AttachmentFiles.SafeName("Contract.pdf") == "Contract.pdf",
        "a name Windows keeps for a device (CON, NUL, COM1 ...) is changed, whatever its ending; names that merely begin the same way are left alone");
-    Ok(AttachmentFiles.SafeName("Quote\r\n\t\0\u0007.pdf") == "Quote.pdf" && AttachmentFiles.SafeName("invoice\u202Efdp.exe") == "invoicefdp.exe" && AttachmentFiles.SafeName("a\u200Bb\uFEFF.txt") == "ab.txt"
+    Ok(AttachmentFiles.SafeName("Quote\r\n\t\0\u0007.pdf") == "Quote.pdf" && AttachmentFiles.SafeName("invoice\u202Efdp.exe") == "invoicefdp.exe.attachment" && AttachmentFiles.SafeName("a\u200Bb\uFEFF.txt") == "ab.txt"
        && AttachmentFiles.SafeName("what? \"this\" <is> a|b*c:d.txt") == "what- -this- -is- a-b-c-d.txt" && AttachmentFiles.SafeName("  report.pdf. . ") == "report.pdf" && AttachmentFiles.SafeName("...") == "unnamed attachment"
        && AttachmentFiles.SafeName("") == "unnamed attachment" && AttachmentFiles.SafeName(null) == "unnamed attachment" && AttachmentFiles.SafeName("\u8CC3\u8CB8\u5951\u7D04.pdf") == "\u8CC3\u8CB8\u5951\u7D04.pdf",
        "control characters and invisible characters (including the one that makes a name read backwards) are removed, characters Windows forbids are replaced, and names in other alphabets are kept");
@@ -2021,6 +2021,70 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
     Ok(secondRun.OutputFolder == firstRun.OutputFolder + " (2)" && prints.Count == 2 && prints.All(p => File.Exists(p.Key) && Builder.Sha256(p.Key) == p.Value)
        && Directory.GetFiles(firstRun.OutputFolder!).Length == 2 && Directory.GetFiles(secondRun.OutputFolder!).Length == 2,
        "a second run in the same minute makes a new folder, and every file of the first run is byte for byte as it was");
+}
+
+Console.WriteLine("--- saved attachments are marked, and Windows is kept from acting on them ---");
+{
+    string dir = Path.Combine(root, "emails attachments marked");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    string Mark(string file) { try { return File.ReadAllText(file + ":Zone.Identifier"); } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is NotSupportedException || e is ArgumentException) { return ""; } }
+
+    // Kinds of file that Windows acts on when one is opened, or merely when the folder holding it is looked at.
+    string[] actedOn =
+    {
+        "x.lnk", "x.url", "x.scf", "x.library-ms", "x.searchConnector-ms", "x.search-ms", "x.website", "x.pif", "x.theme", "desktop.ini", "Desktop.INI", "autorun.inf",
+        "x.exe", "x.com", "x.scr", "x.bat", "x.cmd", "x.ps1", "x.vbs", "x.vbe", "x.js", "x.jse", "x.wsf", "x.wsh", "x.hta", "x.msi", "x.msc", "x.cpl", "x.jar", "x.reg", "x.dll",
+        "x.appref-ms", "x.application", "x.settingcontent-ms", "x.chm", "x.iso", "x.img", "x.vhd", "x.LNK", "x.lnk.", "x.lnk ", "report.pdf.lnk",
+    };
+    var left = actedOn.Where(n => !AttachmentFiles.SafeName(n).EndsWith(AttachmentFiles.HarmlessEnding, StringComparison.Ordinal)).ToList();
+    Ok(left.Count == 0, "an attachment of a kind Windows acts on (a shortcut, a script, a program, a folder's settings) is saved under a name with a harmless ending added" + (left.Count == 0 ? "" : " - not changed: " + string.Join(", ", left)));
+    Ok(AttachmentFiles.SafeName("x.lnk") == "x.lnk.attachment" && AttachmentFiles.SafeName("desktop.ini") == "desktop.ini.attachment" && AttachmentFiles.SafeName("x.lnk.attachment") == "x.lnk.attachment",
+       "the ending is '.attachment', written after the whole of the name it was given, and is not added twice");
+    Ok(AttachmentFiles.SafeName("x.lnk::$DATA") == "x.lnk--$DATA" && AttachmentFiles.SafeName("x.lnk:Zone.Identifier") == "x.lnk-Zone.Identifier",
+       "a name written to reach a hidden part of a file has its colons taken out, so it is an ordinary name and no longer a shortcut's");
+    string[] ordinary = { "Signed contract.pdf", "ledger.xlsx", "letter.docx", "photo.jpg", "notes.txt", "settings.ini", "inner.eml", "page.html", "archive.zip", "lnk", "My lnk file.pdf", "unnamed" };
+    Ok(ordinary.All(n => AttachmentFiles.SafeName(n) == n), "an ordinary attachment keeps its name");
+    string longName = new string('a', 200) + ".lnk";
+    Ok(AttachmentFiles.SafeName(longName).Length <= AttachmentFiles.MaxLength && AttachmentFiles.SafeName(longName).EndsWith(".lnk.attachment"), "a long name is still kept within the longest length written, ending and all");
+
+    // Saved by itself, each file carries the mark Windows puts on a file that came from the internet.
+    string folder = Path.Combine(dir, "saved");
+    var saved = AttachmentFiles.Save(new[]
+    {
+        new MailAttachment("Signed contract.pdf", System.Text.Encoding.ASCII.GetBytes("An invented contract.")),
+        new MailAttachment("open me.lnk", System.Text.Encoding.ASCII.GetBytes("An invented shortcut.")),
+        new MailAttachment("", System.Text.Encoding.ASCII.GetBytes("No name.")),
+    }, folder);
+    Ok(saved.SequenceEqual(new[] { "Signed contract.pdf", "open me.lnk.attachment", "unnamed attachment" }) && saved.All(n => Mark(Path.Combine(folder, n)).Contains("[ZoneTransfer]") && Mark(Path.Combine(folder, n)).Contains("ZoneId=3")),
+       "every attachment saved carries the mark of a file that came from the internet (zone 3), whatever its kind");
+    Ok(File.ReadAllText(Path.Combine(folder, "Signed contract.pdf")) == "An invented contract." && AttachmentFiles.IsMarked(Path.Combine(folder, "Signed contract.pdf")) && !AttachmentFiles.IsMarked(Path.Combine(folder, "no such file.pdf"))
+       && !AttachmentFiles.Mark(Path.Combine(folder, "no such folder", "x.pdf")),
+       "the mark is kept beside the file's contents and does not change them; a file that cannot be marked is reported as such and does not stop the program");
+
+    // Through a whole conversion: the mark is still there once the attachments are in their place, and the log records each name as the email gave it.
+    string eml = Path.Combine(dir, "Shortcut.eml");
+    File.WriteAllText(eml, string.Join("\r\n",
+        "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: Two files", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+        "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "Two files are attached.",
+        "--mix", "Content-Type: application/octet-stream", "Content-Disposition: attachment; filename=\"Invoice.pdf.lnk\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("An invented shortcut.")),
+        "--mix", "Content-Type: application/pdf", "Content-Disposition: attachment; filename=\"Signed contract.pdf\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("An invented contract.")),
+        "--mix--", ""));
+    var mail = new FakeMail();
+    var res = Converter.Run(new[] { eml }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), mail);
+    string log = string.Join("\n", res.Log);
+    string kept = Path.Combine(res.OutputFolder ?? dir, "Shortcut (from eml) - attachments");
+    Ok(Directory.Exists(kept) && Directory.GetFiles(kept).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "Invoice.pdf.lnk.attachment", "Signed contract.pdf" })
+       && Directory.GetFiles(kept).All(f => Mark(f).Contains("ZoneId=3")),
+       "after a conversion, the shortcut sits beside the PDF under its harmless name, and both attachments still carry the mark in their final place");
+    Ok(log.Contains("1. Invoice.pdf.lnk.attachment") && log.Contains("[named 'Invoice.pdf.lnk' in the email]") && log.Contains("2. Signed contract.pdf") && !log.Contains("[named 'Signed contract.pdf'"),
+       "the log gives each attachment's name as saved, and beside it the name the email gave wherever the two differ");
+    Ok(log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && l.Contains("'.attachment'") && l.Contains("Invoice.pdf.lnk")) && log.Contains("marked as having come from the internet") && !log.Contains("could not be marked")
+       && mail.Lines(0).Any(l => l.Contains("Invoice.pdf.lnk.attachment")),
+       "the log marks the file, says which attachment was given the ending and why, and says that the attachments were marked; the page lists the name as saved");
+    var plain = Converter.Run(new[] { Path.Combine(dir, "Plain.eml") }.Select(p => { File.WriteAllText(p, File.ReadAllText(eml).Replace("Invoice.pdf.lnk", "Invoice.pdf")); return p; }).ToArray(), engine, null,
+        new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 1, 0), new FakeMail());
+    Ok(!string.Join("\n", plain.Log).Contains("'.attachment'") && string.Join("\n", plain.Log).Contains("marked as having come from the internet"), "an email with only ordinary attachments gets no such warning, and the mark all the same");
 }
 
 Console.WriteLine("--- emoji ---");

@@ -279,6 +279,7 @@ public static class Converter
         Directory.CreateDirectory(Path.GetDirectoryName(outPdf)!);
         File.Move(made, outPdf);
         string folder = "";
+        var unmarked = new List<string>();
         if (savedAs.Count > 0)
         {
             folder = Builder.Unique(Path.Combine(Path.GetDirectoryName(outPdf)!, Path.GetFileNameWithoutExtension(outPdf) + " - attachments"));
@@ -286,7 +287,12 @@ public static class Converter
             try
             {
                 Directory.CreateDirectory(folder);
-                foreach (var name in savedAs) File.Move(Path.Combine(staging, name), Path.Combine(folder, name));
+                foreach (var name in savedAs)
+                {
+                    File.Move(Path.Combine(staging, name), Path.Combine(folder, name));
+                    // The mark goes with a file that is moved within one drive. Moved to another drive it may not, so it is looked for, and put on again if need be.
+                    if (!AttachmentFiles.IsMarked(Path.Combine(folder, name)) && !AttachmentFiles.Mark(Path.Combine(folder, name))) unmarked.Add(name);
+                }
             }
             catch
             {
@@ -332,6 +338,17 @@ public static class Converter
                     + (savedAs[i] != toSave[i].Name ? $"  [named '{MailHtml.Clean(toSave[i].Name).Replace('\n', ' ')}' in the email]" : ""));
         }
         else notes.Add(attachments.Count == 0 ? "Attachments: none." : "Attachments: none was saved. The notes below say why.");
+        if (savedAs.Count > unmarked.Count)
+            notes.Add((unmarked.Count == 0 ? "Each saved attachment is" : $"{savedAs.Count - unmarked.Count} of the {savedAs.Count} saved attachments are")
+                + " marked as having come from the internet, as Windows marks a file that is downloaded, so that Windows and other programs take the same care with it.");
+        if (unmarked.Count > 0)
+            notes.Add($"CHECK THIS FILE: {unmarked.Count} saved attachment(s) could not be marked as having come from the internet, most likely because the drive they are on keeps no such marks: "
+                + string.Join(", ", unmarked.Select(n => $"'{n}'")) + ". Windows will give no warning before opening one. Take the care due to any file that came with an email.");
+        var madeHarmless = savedAs.Where(n => n.EndsWith(AttachmentFiles.HarmlessEnding, StringComparison.Ordinal) && AttachmentFiles.ActedOnByWindows(n[..^AttachmentFiles.HarmlessEnding.Length])).ToList();
+        if (madeHarmless.Count > 0)
+            notes.Add($"CHECK THIS FILE: {madeHarmless.Count} attachment(s) are of a kind that Windows acts on when the file is opened, or when its folder is merely looked at (a shortcut, a script, a program, and the like). "
+                + $"Each was saved with '{AttachmentFiles.HarmlessEnding}' added to the end of its name, so that Windows does nothing with it: " + string.Join(", ", madeHarmless.Select(n => $"'{n}'"))
+                + ". The file's contents are unchanged. Do not take the ending off unless the file is known to be safe.");
         foreach (var a in attachments.Where(a => a.Note.Length > 0)) notes.Add($"Attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}': {a.Note}");
         foreach (var a in attachments.Where(a => a.Data.Length == 0 && a.Note.Length == 0)) notes.Add($"CHECK THIS FILE: the attachment '{MailHtml.Clean(a.Name).Replace('\n', ' ')}' is empty, so there was nothing to save.");
         notes.AddRange(mail.Notes);

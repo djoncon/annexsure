@@ -25,6 +25,60 @@ public static class AttachmentFiles
     /// Makes a name from an email into a file name with no folder in it. Folder separators and '..' cannot survive,
     /// nor can characters Windows does not allow, characters that cannot be seen, or a name Windows keeps for a device.
     /// </summary>
+    /// <summary>Added to the name of an attachment of a kind Windows acts on. Windows knows no program for a file that ends this way, so it does nothing with one.</summary>
+    public const string HarmlessEnding = ".attachment";
+
+    /// <summary>
+    /// Endings of files that Windows acts on: a program or script that runs when the file is opened, a package that installs or
+    /// mounts, or a file Windows reads when the folder holding it is merely looked at (a shortcut or a search connector, whose
+    /// picture can be asked of another computer). A document, a picture or an archive is not among them: those are opened by a
+    /// program that takes its own care with a file marked as having come from the internet.
+    /// </summary>
+    static readonly HashSet<string> ActedOn = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".lnk", ".url", ".scf", ".library-ms", ".searchconnector-ms", ".search-ms", ".website", ".pif", ".theme", ".themepack", ".deskthemepack", ".contact", ".group", ".job",
+        ".exe", ".com", ".scr", ".bat", ".cmd", ".ps1", ".ps1xml", ".ps2", ".ps2xml", ".psc1", ".psc2", ".psm1", ".psd1", ".vb", ".vbs", ".vbe", ".js", ".jse", ".ws", ".wsf", ".wsc", ".wsh", ".sct", ".shb", ".shs",
+        ".hta", ".msi", ".msp", ".mst", ".msu", ".msc", ".cpl", ".jar", ".jnlp", ".reg", ".inf", ".ins", ".isp", ".dll", ".ocx", ".sys", ".drv", ".gadget", ".application", ".appref-ms", ".appx", ".appxbundle",
+        ".msix", ".msixbundle", ".appinstaller", ".settingcontent-ms", ".chm", ".hlp", ".iso", ".img", ".vhd", ".vhdx", ".diagcab", ".diagpkg", ".cab", ".xll", ".wll", ".xbap", ".mad", ".maf", ".mag", ".mam",
+        ".maq", ".mar", ".mas", ".mat", ".mau", ".mav", ".maw", ".mda", ".mdb", ".mde", ".mdt", ".mdw", ".mdz", ".ade", ".adp", ".accde", ".bas", ".pcd", ".prf", ".prg",
+        ".py", ".pyc", ".pyw", ".osd", ".plg", ".udl", ".vsmacros", ".vsw", ".webpnp", ".xnk", ".mcf", ".grp", ".ops", ".its", ".fxp",
+    };
+    /// <summary>Whole names that Windows reads for instructions when it shows a folder or a drive.</summary>
+    static readonly HashSet<string> ActedOnByName = new(StringComparer.OrdinalIgnoreCase) { "desktop.ini", "autorun.inf", "thumbs.db" };
+
+    /// <summary>Whether a file of this name is of a kind Windows acts on, going by the name alone.</summary>
+    public static bool ActedOnByWindows(string name) => ActedOnByName.Contains(name) || ActedOn.Contains(Path.GetExtension(name));
+
+    /// <summary>
+    /// Puts on a file the mark Windows puts on one that was downloaded: that it came from the internet. Windows, Office and other
+    /// programs then treat it with the care they give such a file (a warning before it is run; a document opened for reading only).
+    /// The mark is kept beside the file's contents and does not change them. False if it could not be put there: a drive that is
+    /// not of Windows' own kind (a memory stick, some network drives) keeps no such marks.
+    /// </summary>
+    public static bool Mark(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            File.WriteAllText(path + MarkName, "[ZoneTransfer]\r\nZoneId=3\r\n", Encoding.ASCII);
+            return IsMarked(path);
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is NotSupportedException || e is ArgumentException) { return false; }
+    }
+
+    /// <summary>Whether the file carries the mark of one that came from the internet, or from somewhere trusted less still.</summary>
+    public static bool IsMarked(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            var zone = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(path + MarkName), @"^\s*ZoneId\s*=\s*(\d+)\s*$", System.Text.RegularExpressions.RegexOptions.Multiline);
+            return zone.Success && zone.Groups[1].Value is "3" or "4";
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is NotSupportedException || e is ArgumentException) { return false; }
+    }
+    const string MarkName = ":Zone.Identifier";
+
     public static string SafeName(string? name)
     {
         var kept = new StringBuilder();
@@ -52,6 +106,19 @@ public static class AttachmentFiles
             if (char.IsHighSurrogate(safe[keep - 1])) keep--;                   // never half of a two-part character
             safe = safe[..keep].TrimEnd(' ', '.') + ext;
         }
+        // A file of a kind Windows acts on is given an ending Windows does nothing with. The whole of its name stays in front, to be read.
+        if (ActedOnByWindows(safe))
+        {
+            int room = MaxLength - HarmlessEnding.Length;
+            if (safe.Length > room)
+            {
+                string ext = Path.GetExtension(safe);
+                int keep = Math.Max(1, room - ext.Length);
+                if (char.IsHighSurrogate(safe[keep - 1])) keep--;
+                safe = safe[..keep].TrimEnd(' ', '.') + ext;
+            }
+            safe += HarmlessEnding;
+        }
         return safe;
     }
 
@@ -72,6 +139,7 @@ public static class AttachmentFiles
                 throw new ToolException($"an attachment's name would have been written outside its folder, so it was not saved ({SafeName(attachment.Name)})");
             using (var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
                 fs.Write(attachment.Data, 0, attachment.Data.Length);
+            Mark(path);
             saved.Add(Path.GetFileName(path));
         }
         return saved;
