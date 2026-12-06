@@ -95,6 +95,32 @@ public static class SelfTest
                 var present = new[] { "PdfSharp.WPFonts", "PdfSharp.Snippets", "PdfSharp.Quality" }.Where(CanLoad).ToList();
                 Ok(present.Count == 0, "the three unused libraries from PDFsharp's package are not in the program" + (present.Count == 0 ? "" : " - found " + string.Join(", ", present)));
 
+                // An email's page, drawn with the real PDF library. A table cell taller than a page, drawn as a table, runs off the foot of the page.
+                {
+                    static List<MailRun> Cell(string text) => new() { new MailRun(text) };
+                    string many = string.Join("\n", Enumerable.Range(1, 400).Select(i => $"Line {i} of the schedule sets out an invented item."));
+                    MailBlock Table(string detail) => new MailTable(new() { new() { Cell("Item"), Cell("Detail") }, new() { Cell("Schedule"), Cell(detail) } });
+                    var tall = new List<MailBlock> { new MailParagraph(Cell("The schedule follows.")), Table(many), new MailParagraph(Cell("That is all.")) };
+                    var small = new List<MailBlock> { new MailParagraph(Cell("The schedule follows.")), Table("Rent, $400"), new MailParagraph(Cell("That is all.")) };
+                    var tallCheck = MailLayout.Check(tall, new MailRenderer().Render(tall, "Tall cell", Path.Combine(dir, "tall cell drawn as a table.pdf")));
+                    var smallCheck = MailLayout.Check(small, new MailRenderer().Render(small, "Small table", Path.Combine(dir, "small table.pdf")));
+                    Ok(!tallCheck.Passed, "text that a PDF places outside its page is not counted as read back: a table cell taller than a page, drawn as a table, fails the text check"
+                        + (tallCheck.Passed ? $" - the check passed, with all {tallCheck.Words:N0} words counted" : ""));
+                    Ok(smallCheck.Passed, "the text of an ordinary table, all of it on the page, is read back in full");
+
+                    string mailDir = Path.Combine(dir, "email");
+                    Directory.CreateDirectory(mailDir);
+                    File.WriteAllText(Path.Combine(mailDir, "Schedule.eml"), string.Join("\r\n",
+                        "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The schedule", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+                        "Content-Type: text/html; charset=utf-8", "",
+                        "<p>The schedule follows.</p><table><tr><td>Item</td><td>Detail</td></tr><tr><td>Schedule</td><td>" + many.Replace("\n", "<br>") + "</td></tr></table><p>That is all.</p>", ""));
+                    var converted = Converter.Run(new[] { mailDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), null, new MailRenderer());
+                    string convertLog = string.Join("\n", converted.Log);
+                    string schedule = converted.OutputFolder == null ? "" : Path.Combine(converted.OutputFolder, "Schedule (from eml).pdf");
+                    Ok(converted.ExitCode == 0 && convertLog.Contains("Text check: all") && convertLog.Contains("ordinary paragraphs") && File.Exists(schedule) && engine.Inspect(schedule).Pages.Count >= 5,
+                       "an email whose table has a cell taller than a page is converted with every line on a page: the cell is set out as paragraphs over several pages, and the text check passes");
+                }
+
                 output.WriteLine();
                 output.WriteLine("Now open the bundle and look at it: " + bundle);
                 output.WriteLine("  - Page 1 is the index. Its title should show Chinese and Korean characters, and clicking an entry should jump to it.");

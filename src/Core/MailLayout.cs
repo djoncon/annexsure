@@ -37,7 +37,8 @@ public interface IMailRenderer
 
     /// <summary>
     /// Writes the blocks to a new PDF, top to bottom. Returns the text of the finished PDF, read back from the
-    /// file itself piece by piece in the order it is drawn, so that Core can check nothing was dropped.
+    /// file itself piece by piece in the order it is drawn, so that Core can check nothing was dropped. Text
+    /// that the PDF places beyond the edges of its page is not on the paper, and is not given back.
     /// </summary>
     List<string> Render(IReadOnlyList<MailBlock> blocks, string title, string outPdf);
 }
@@ -247,6 +248,52 @@ public static class MailLayout
         if (MailSymbols.Characters(all).Any(c => c >= 0x1F000 && (canWrite == null || canWrite(c))))
             notes.Add("The email has emoji. Each is drawn in one colour, in the shape Windows' own emoji font gives it, which may differ from the picture the sender saw.");
         return new Page(blocks, subject.Length > 0 ? subject : "Email", body, fromHtml, listed.ToList(), notes);
+    }
+
+    /// <summary>How many lines of a table's cell are sure to fit on one page. The page holds about sixty; the count of lines is only an estimate, so room is left.</summary>
+    public const int MostLinesInACell = 40;
+
+    /// <summary>
+    /// A row of a table is drawn whole on one page, so a cell with more text than a page holds would run off the
+    /// foot of the page. A table with such a cell is not drawn as a table: its cells are set out as ordinary
+    /// paragraphs, in order, with a line between one row and the next. Paragraphs run on from page to page.
+    /// </summary>
+    /// <param name="setOut">How many tables were set out this way.</param>
+    public static List<MailBlock> WithoutOversizeTables(IReadOnlyList<MailBlock> blocks, out int setOut)
+    {
+        var made = new List<MailBlock>();
+        setOut = 0;
+        foreach (var block in blocks)
+        {
+            if (block is not MailTable table || !table.Rows.Any(row => row.Any(cell => Lines(cell, Math.Max(1, table.Rows.Max(r => r.Count))) > MostLinesInACell)))
+            {
+                made.Add(block);
+                continue;
+            }
+            setOut++;
+            made.Add(new MailRule());
+            foreach (var row in table.Rows)
+            {
+                foreach (var cell in row.Where(c => c.Any(r => r.Text.Trim().Length > 0))) made.Add(new MailParagraph(cell.ToList()));
+                made.Add(new MailRule());
+            }
+        }
+        return made;
+    }
+
+    /// <summary>About how many lines a cell's text takes in a table of so many columns, counted generously: letters are taken as wide ones.</summary>
+    static int Lines(List<MailRun> cell, int columns)
+    {
+        // The page is 17 cm across (482 points) and a cell's text is 9 points high. A letter is taken as six tenths of that
+        // across, and a letter of Chinese, Japanese or Korean, or an emoji, as twice a letter.
+        double across = Math.Max(4, (482.0 / columns - 6) / (9 * 0.6));
+        int lines = 0;
+        foreach (string line in string.Concat(cell.Select(r => r.Text)).Split('\n'))
+        {
+            double letters = line.Sum(c => c >= 0x1100 ? 2.0 : 1.0);
+            lines += Math.Max(1, (int)Math.Ceiling(letters / across));
+        }
+        return lines;
     }
 
     public static string Size(long bytes) => bytes < 1024 ? $"{bytes} bytes" : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.#} KB" : $"{bytes / (1024.0 * 1024.0):0.#} MB";

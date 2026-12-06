@@ -299,6 +299,8 @@ public sealed class MailRenderer : IMailRenderer
     /// <summary>
     /// The text of a PDF this class has just written, read from the file itself: each piece of text the pages
     /// draw, in the order they draw it. A letter the PDF cannot account for comes back as U+FFFD.
+    /// Only text that begins on its page is given back. A piece the PDF places beyond the page's edges is in the
+    /// file but is not on the paper, so it does not count as read back, and the check of the text then fails.
     /// </summary>
     public static List<string> ReadBack(string pdf)
     {
@@ -332,19 +334,52 @@ public sealed class MailRenderer : IMailRenderer
                 return text.ToString();
             }
             Dictionary<int, string>? current = null;
+            // Where the next piece of text begins is followed through the page's instructions: the page's own
+            // frame of reference (set by 'cm', kept and restored by 'q' and 'Q') and, within it, the place of the line of text.
+            var box = page.Elements.ContainsKey("/CropBox") ? page.CropBox : page.MediaBox;
+            double left = Math.Min(box.X1, box.X2), right = Math.Max(box.X1, box.X2), foot = Math.Min(box.Y1, box.Y2), head = Math.Max(box.Y1, box.Y2);
+            double[] frame = { 1, 0, 0, 1, 0, 0 }, line = { 1, 0, 0, 1, 0, 0 };
+            var kept = new Stack<double[]>();
+            double leading = 0;
+            static double[] Times(double[] m, double[] n) => new[]
+            {
+                m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3],
+                m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5],
+            };
+            static double Number(CObject o) => o is CReal r ? r.Value : o is CInteger n ? n.Value : 0;
+            static double[]? Six(CSequence operands) => operands.Count >= 6 ? Enumerable.Range(0, 6).Select(k => Number(operands[k])).ToArray() : null;
+            void Down(double x, double y) => line = Times(new[] { 1, 0, 0, 1, x, y }, line);
+            bool OnThePage()
+            {
+                var at = Times(line, frame);
+                return at[4] >= left - 0.5 && at[4] <= right + 0.5 && at[5] >= foot - 0.5 && at[5] <= head + 0.5;
+            }
             foreach (var item in ContentReader.ReadContent(page))
             {
                 if (item is not COperator op) continue;
                 switch (op.OpCode.Name)
                 {
+                    case "q": kept.Push(frame); break;
+                    case "Q": if (kept.Count > 0) frame = kept.Pop(); break;
+                    case "cm": if (Six(op.Operands) is { } change) frame = Times(change, frame); break;
+                    case "BT": line = new double[] { 1, 0, 0, 1, 0, 0 }; break;
+                    case "Tm": if (Six(op.Operands) is { } set) line = set; break;
+                    case "TL": if (op.Operands.Count > 0) leading = Number(op.Operands[0]); break;
+                    case "Td": case "TD":
+                        if (op.Operands.Count < 2) break;
+                        if (op.OpCode.Name == "TD") leading = -Number(op.Operands[1]);
+                        Down(Number(op.Operands[0]), Number(op.Operands[1]));
+                        break;
+                    case "T*": Down(0, -leading); break;
                     case "Tf":
                         if (op.Operands.Count > 0 && op.Operands[0] is CName name) current = MapOf(name.Name);
                         break;
                     case "Tj": case "'": case "\"":
-                        if (op.Operands.OfType<CString>().LastOrDefault() is CString shown) pieces.Add(Decode(shown.Value, current));
+                        if (op.OpCode.Name != "Tj") Down(0, -leading);
+                        if (OnThePage() && op.Operands.OfType<CString>().LastOrDefault() is CString shown) pieces.Add(Decode(shown.Value, current));
                         break;
                     case "TJ":
-                        if (op.Operands.Count > 0 && op.Operands[0] is CArray array)
+                        if (OnThePage() && op.Operands.Count > 0 && op.Operands[0] is CArray array)
                             pieces.Add(string.Concat(array.OfType<CString>().Select(s => Decode(s.Value, current))));
                         break;
                 }

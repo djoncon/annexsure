@@ -209,9 +209,10 @@ public static class Converter
         var savedAs = AttachmentFiles.Save(toSave, staging);
         var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml, attachments.Where(a => a.AttachedEmail).ToList(), renderer.CanWrite);
         string made = Path.Combine(work.Folder, "made.pdf");
-        var readBack = renderer.Render(page.Blocks, page.Title, made);
+        var blocks = MailLayout.WithoutOversizeTables(page.Blocks, out int tablesSetOut);
+        var readBack = renderer.Render(blocks, page.Title, made);
         if (!File.Exists(made)) throw new ToolException("the PDF was not written");
-        var check = MailLayout.Check(page.Blocks, readBack);
+        var check = MailLayout.Check(blocks, readBack);
 
         Directory.CreateDirectory(Path.GetDirectoryName(outPdf)!);
         File.Move(made, outPdf);
@@ -236,7 +237,10 @@ public static class Converter
         notes.Add($"The page was drawn from the email's {(fromHtml ? "HTML" : "plain-text")} body. The sent time is shown in the time zone '{zone.Name}'.");
         notes.Add(check.Passed
             ? $"Text check: all {check.Words:N0} words given to the page ({check.Characters:N0} characters) were read back from the finished PDF, in order."
-            : $"CHECK THIS FILE: the text check failed: {check.Problem}. Compare the PDF with the original email.");
+            : $"CHECK THIS FILE: the text check failed: {check.Problem}. Text that the PDF places beyond the edges of a page is not counted as read back. Compare the PDF with the original email.");
+        if (tablesSetOut > 0)
+            notes.Add($"{tablesSetOut} table(s) in the email had a cell too long to fit on a page as a table. The words of each such table were set out as ordinary paragraphs instead, cell by cell in order, "
+                + "with a line across the page between one row and the next, so that they run on from page to page and none is lost off the foot of a page.");
         if (body.PicturesShown > 0) notes.Add($"Pictures drawn: {body.PicturesShown}, each from bytes inside the email.");
         if (body.FirstFrameOnly.Count > 0)
             notes.Add($"Pictures of which only the first frame is drawn: {body.FirstFrameOnly.Count} ({string.Join(", ", body.FirstFrameOnly.Select(n => n.StartsWith("a picture") ? n : $"'{n}'"))}). "

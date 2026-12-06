@@ -1811,6 +1811,41 @@ Console.WriteLine("--- attachments that must not vanish ---");
     Ok(body.Attachments.Count == 1 && body.Attachments[0].Data.Length == 12, "all twelve bytes are read, not the first four");
 }
 
+Console.WriteLine("--- a table cell too long for a page ---");
+{
+    string dir = Path.Combine(root, "emails long cell");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    string Eml(string name, string html)
+    {
+        string path = Path.Combine(dir, name);
+        File.WriteAllText(path, string.Join("\r\n",
+            "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The schedule", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+            "Content-Type: text/html; charset=utf-8", "", html, ""));
+        return path;
+    }
+    string lines = string.Concat(Enumerable.Range(1, 400).Select(i => $"Line {i} of the schedule sets out an invented item.<br>"));
+    var longCell = new FakeMail();
+    var longRes = Converter.Run(new[] { Eml("Long cell.eml", $"<p>The schedule follows.</p><table><tr><td>Item</td><td>Detail</td></tr><tr><td>Schedule</td><td>{lines}</td></tr></table><p>That is all.</p>") }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 18, 0, 0), longCell);
+    string longLog = string.Join("\n", longRes.Log);
+    string CellText(List<MailRun> cell) => string.Concat(cell.Select(r => r.Text));
+    Ok(longCell.Pages.Count == 1 && !longCell.Pages[0].OfType<MailTable>().Any(t => t.Rows.Any(r => r.Any(c => CellText(c).Contains("Line 400 of the schedule"))))
+       && longCell.Lines(0).Any(l => l.Contains("Line 1 of the schedule")) && longCell.Lines(0).Any(l => l.Contains("Line 400 of the schedule")),
+       "a table with a cell too long to fit on a page is not handed over as a table: its words are set out as ordinary paragraphs, which can run on to the next page");
+    Ok(MailLayout.Text(longCell.Pages[0]).Split("of the schedule").Length - 1 == 400 && longCell.Lines(0).Any(l => l == "That is all.") && longLog.Contains("Text check: all"),
+       "every line of the cell is still there, once each, with what follows it");
+    Ok(longLog.Contains("too long to fit on a page as a table") && longLog.Contains("ordinary paragraphs"), "and the log says the table was set out as paragraphs, and why");
+    var small = new FakeMail();
+    string smallLog = string.Join("\n", Converter.Run(new[] { Eml("Small table.eml", "<table><tr><td>Rent</td><td>$400</td></tr><tr><td>Bond</td><td>$1,600</td></tr></table>") }, engine, null,
+        new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 18, 1, 0), small).Log);
+    Ok(small.Pages[0].OfType<MailTable>().Single().Rows.Count == 2 && !smallLog.Contains("ordinary paragraphs"), "an ordinary table is still drawn as a table, with no such note");
+    MailBlock Grid(int linesInACell, string line) => new MailTable(new() { new() { new() { new MailRun("Item") }, new() { new MailRun("Detail") } },
+        new() { new() { new MailRun("Schedule") }, new() { new MailRun(string.Join("\n", Enumerable.Repeat(line, linesInACell))) } } });
+    bool SetOut(MailBlock table) { var made = MailLayout.WithoutOversizeTables(new[] { table }, out int count); return count == 1 && !made.OfType<MailTable>().Any() && MailLayout.Text(made).Replace("\n", "") == MailLayout.Text(new[] { table }).Replace("\n", ""); }
+    Ok(!SetOut(Grid(MailLayout.MostLinesInACell, "Short.")) && SetOut(Grid(MailLayout.MostLinesInACell + 1, "Short.")) && SetOut(Grid(1, string.Concat(Enumerable.Repeat("word ", 400)))) && SetOut(Grid(1, new string('你', 900))),
+       "a table is set out as paragraphs once a cell is reckoned at more lines than are sure to fit a page, whether those are many short lines, one long passage that wraps, or writing without spaces; the words are the same either way");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
