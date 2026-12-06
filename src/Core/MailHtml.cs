@@ -25,6 +25,10 @@ public sealed class MailBody
     public int HiddenPassages;
     /// <summary>Of those, the ones that held words. The words are in the email, though a reader of it does not see them.</summary>
     public int HiddenWithWords;
+    /// <summary>How many words the hidden passages held in all, and the first few of them as written, for the log.</summary>
+    public int HiddenWordCount;
+    public List<string> FirstHiddenWords = new();
+    public const int HiddenWordsKept = 12;
     /// <summary>
     /// Empty, or why the reading of the HTML stopped before its end, in words that follow 'the email's HTML': it opens
     /// an element (a script, say) or a comment and never closes it, or it holds more elements than are read. The rest
@@ -140,6 +144,7 @@ public static class MailHtml
     }
 
     sealed class HiddenPassage { public bool HoldsWords; }
+    static readonly Regex HiddenWord = new(@"[\p{L}\p{N}]+(?:[.,'\u2019][\p{L}\p{N}]+)*", RegexOptions.CultureInvariant);
 
     sealed class TableInProgress
     {
@@ -195,7 +200,13 @@ public static class MailHtml
             if (text.Length == 0) return;
             if (now.Hidden)
             {
-                if (now.Passage is { HoldsWords: false } passage && text.Any(char.IsLetterOrDigit)) { passage.HoldsWords = true; body.HiddenWithWords++; }
+                if (!text.Any(char.IsLetterOrDigit)) return;
+                if (now.Passage is { HoldsWords: false } passage) { passage.HoldsWords = true; body.HiddenWithWords++; }
+                foreach (Match word in HiddenWord.Matches(text))
+                {
+                    body.HiddenWordCount++;
+                    if (body.FirstHiddenWords.Count < MailBody.HiddenWordsKept) body.FirstHiddenWords.Add(Clean(word.Value));
+                }
                 return;
             }
             text = Clean(text);

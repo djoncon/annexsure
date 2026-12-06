@@ -400,10 +400,11 @@ public static class Converter
         if (body.ForOneProgramOnly > 0)
             notes.Add($"CHECK THIS FILE: {body.ForOneProgramOnly} passage(s) that the email wrote for one mail program only (inside a conditional comment) were left out of the page. "
                 + "A mail program of that kind may show them. Compare the PDF with the original email.");
-        // A hidden passage that holds words is marked: the words are in the email, and this program's reading of what is hidden is not a mail program's in every case.
+        // A hidden passage that holds words is said to, with the first of its words: the words are in the email, though a reader of it does not ordinarily see them.
         if (body.HiddenWithWords > 0)
-            notes.Add($"CHECK THIS FILE: {body.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
-                + "The words are in the email, though a reader of it does not ordinarily see them. Compare the PDF with the original email.");
+            notes.Add($"{body.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
+                + $"They hold {body.HiddenWordCount:N0} word(s): " + string.Join(", ", body.FirstHiddenWords.Select(w => $"'{w}'"))
+                + (body.HiddenWordCount > body.FirstHiddenWords.Count ? $" (the first {body.FirstHiddenWords.Count})" : "") + ".");
         if (body.HiddenPassages > body.HiddenWithWords)
             notes.Add($"{body.HiddenPassages - body.HiddenWithWords} passage(s) that the email marks as not to be displayed, and that hold no words, were left out, as a mail program leaves them out.");
         if (prints.Count > 0)

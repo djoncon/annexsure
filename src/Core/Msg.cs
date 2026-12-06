@@ -197,11 +197,12 @@ public static class MsgReader
     static string PlainWords(string plain) =>
         System.Text.RegularExpressions.Regex.Replace(plain, @"\[cid:[^\]\s]*\]|mailto:", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
-    static void NoteDifference(Mail mail, List<string> missing, string other, string drawn, string advice)
+    /// <param name="mark">True: the file is marked for checking. False: a plain note.</param>
+    static void NoteDifference(Mail mail, List<string> missing, string other, string drawn, string advice, bool mark = true)
     {
         if (missing.Count == 0) return;
         const int shown = 12;
-        mail.Notes.Add($"CHECK THIS FILE: the message holds its body as {other} as well as {drawn}, and the page was drawn from the {drawn}. {missing.Count:N0} word(s) of the {other} are not in the {drawn}, or not in the same order: "
+        mail.Notes.Add($"{(mark ? "CHECK THIS FILE: the" : "The")} message holds its body as {other} as well as {drawn}, and the page was drawn from the {drawn}. {missing.Count:N0} word(s) of the {other} are not in the {drawn}, or not in the same order: "
             + string.Join(", ", missing.Take(shown).Select(w => $"'{w}'")) + (missing.Count > shown ? $" (the first {shown})" : "") + ". " + advice);
     }
 
@@ -224,7 +225,7 @@ public static class MsgReader
     static void ComparePlain(Mail mail)
     {
         if (mail.HtmlBody.Trim().Length == 0 || mail.TextBody.Trim().Length == 0) return;
-        NoteDifference(mail, NotInOrder(HtmlWords(mail.HtmlBody), PlainWords(mail.TextBody)), "plain text", "HTML", "A mail program set to show plain text shows the plain text. " + SeeInOutlook);
+        NoteDifference(mail, NotInOrder(HtmlWords(mail.HtmlBody), PlainWords(mail.TextBody)), "plain text", "HTML", "A mail program set to show plain text shows the plain text. " + SeeInOutlook, mark: false);
     }
 
     static void Body(Mail mail, Properties p)

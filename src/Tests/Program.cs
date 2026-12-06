@@ -1887,7 +1887,7 @@ Console.WriteLine("--- an email's words: on the page, or named in the log ---");
     Ok(Kept(lastWins) && lastWins.Body.HiddenPassages == 0 && Kept(otherName), "where a style sets 'display' twice the last setting counts, as in a mail program, and a property that merely ends in 'display' is not it");
     var hidden = Draw(Letter($"<p style=\"color:red; DISPLAY : none\">{promise}</p>"));
     var hidden2 = Draw(Letter($"<p style=\"display:block;display:none !important\">{promise}</p>"));
-    Ok(!Kept(hidden) && hidden.Body.HiddenPassages == 1 && hidden.Body.HiddenWithWords == 1 && hidden.Log.Contains("CHECK THIS FILE: 1 passage(s) holding words are marked in the email as not to be displayed, and were left out of the page") && !Kept(hidden2),
+    Ok(!Kept(hidden) && hidden.Body.HiddenPassages == 1 && hidden.Body.HiddenWithWords == 1 && hidden.Log.Split('\n').Any(l => l.StartsWith("  note: 1 passage(s) holding words are marked in the email as not to be displayed, and were left out of the page") && l.Contains("5 word(s): 'I', 'agree', 'to', 'pay', '5,000'.")) && !hidden.Log.Contains("CHECK THIS FILE") && !Kept(hidden2),
        "words the email really does mark as not to be displayed are still left out, and the log marks the file and counts them");
 
     // ---- The second review, finding F: six more ways a sentence was dropped with no note. Each has the reviewer's trigger and others beside it.
@@ -1948,8 +1948,12 @@ Console.WriteLine("--- an email's words: on the page, or named in the log ---");
     }.Select(Draw).ToList();
     Ok(stillHidden.All(d => !Kept(d) && d.Page.Contains("Regards, Alex")),
        "what a browser does not show is still left out: 'hidden' alone, a child of an element that is not displayed whatever the child's own style says, and visibility that is only inherited");
-    Ok(stillHidden.All(d => d.Log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && l.Contains("1 passage(s) holding words") && l.Contains("not to be displayed") && l.Contains("left out"))),
-       "and because it held words, the log marks the file and says a passage holding words was left out");
+    Ok(stillHidden.All(d => !d.Log.Contains("CHECK THIS FILE") && d.Log.Split('\n').Any(l => l.Contains("1 passage(s) holding words") && l.Contains("not to be displayed") && l.Contains("left out") && l.Contains("'agree'") && l.Contains("'5,000'"))),
+       "and because it held words, the log says in a plain note that a passage holding words was left out, and gives the words; the file is not marked for it");
+    var manyHidden = Draw(Letter("<div style=\"display:none\">" + string.Join(" ", Enumerable.Range(1, 15).Select(i => $"word{i}")) + "</div><p hidden>and <b>five</b> more words, here.</p>"));
+    Ok(manyHidden.Body.HiddenWithWords == 2 && manyHidden.Log.Split('\n').Any(l => l.Contains("2 passage(s) holding words") && l.Contains("20 word(s): 'word1', 'word2',") && l.Contains("'word12' (the first 12).") && !l.Contains("word13") && !l.Contains("five"))
+       && !manyHidden.Log.Contains("CHECK THIS FILE"),
+       "the note counts every hidden word and gives the first 12 of them, in order");
     var hiddenEmpty = Draw(Letter("<div style=\"display:none\"><img src=\"cid:nothing\"> &nbsp; </div><p hidden></p>"));
     Ok(hiddenEmpty.Body.HiddenPassages == 2 && hiddenEmpty.Body.HiddenWithWords == 0 && !hiddenEmpty.Log.Contains("CHECK THIS FILE") && hiddenEmpty.Log.Contains("2 passage(s) that the email marks as not to be displayed, and that hold no words, were left out"),
        "a hidden passage with no words in it is counted in the log as before, and the file is not marked");
@@ -2716,7 +2720,8 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
         reading = watch.Elapsed.TotalSeconds;
         return read;
     }
-    bool Says(Mail mail, string which, params string[] words) => mail.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains(which) && n.Contains("not in the same order") && words.All(n.Contains));
+    // A difference in the rich text marks the file. One in the plain text is a plain note.
+    bool Says(Mail mail, string which, params string[] words) => mail.Notes.Any(n => n.StartsWith("CHECK THIS FILE") == (which == "of the rich text") && n.Contains(which) && n.Contains("not in the same order") && words.All(n.Contains));
     bool Silent(Mail mail) => !mail.Notes.Any(n => n.Contains("not in the same order"));
 
     // The same words in another order say another thing.
@@ -2729,7 +2734,8 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
     // The plain-text body is a third telling of the email, which a mail program set to plain text shows.
     var plainDiffers = Message("<p>Sam owes Alex $5,000.</p>", @"{\rtf1\ansi Sam owes Alex $5,000.}", "Sam owes Alex nothing at all.");
     Ok(Says(plainDiffers, "of the plain text", "'nothing'") && !plainDiffers.Notes.Any(n => n.Contains("of the rich text")),
-       "a plain-text body that says something the HTML does not is noted, and the file marked, where the rich text agrees with the HTML and is not remarked on");
+       "a plain-text body that says something the HTML does not is noted, in a plain note that does not mark the file, where the rich text agrees with the HTML and is not remarked on");
+    Ok(!plainDiffers.Notes.Any(n => n.StartsWith("CHECK THIS FILE")) && swapped.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) == 1, "the file is marked for rich text in another order, and not for the plain text");
     var plainOnly = Message("<p>Sam owes Alex $5,000.</p>", null, "Alex owes Sam $5,000.");
     var plainExtra = Message("<p>Dear Sam,</p><p>Regards, Alex</p>", null, "Dear Sam,\r\nI agree to pay $5,000.\r\nRegards, Alex");
     Ok(Says(plainOnly, "of the plain text") && Says(plainExtra, "of the plain text", "'agree'", "'5,000'"), "that holds where the message has no rich text at all, for words in another order and for words the HTML lacks");
