@@ -2872,6 +2872,78 @@ Console.WriteLine("--- the third review: nothing in an email can write a line of
        "the one function every line of the log passes through turns each such character into a space; a string quoted from an email is also trimmed, kept to 200 characters, and set in quotation marks");
 }
 
+Console.WriteLine("--- the third review: two runs at once and the working folder ---");
+{
+    string workRoot = Path.Combine(root, "third work root");
+    // Six hands at once, each making a working folder, putting a file in it and looking for the file again, while another hand sweeps all the while.
+    int Lost(int hands, int rounds, bool sweeper)
+    {
+        int lost = 0;
+        bool stop = false;
+        var sweeping = new Thread(() => { while (!Volatile.Read(ref stop)) WorkFolder.Sweep(workRoot); });
+        if (sweeper) sweeping.Start();
+        var threads = Enumerable.Range(0, hands).Select(h => new Thread(() =>
+        {
+            for (int r = 0; r < rounds; r++)
+            {
+                try
+                {
+                    WorkFolder.Sweep(workRoot);
+                    using var work = new WorkFolder(workRoot);
+                    string file = Path.Combine(work.Folder, "made.pdf");
+                    File.WriteAllText(file, "pages: 595x842");
+                    Thread.Yield();
+                    Directory.CreateDirectory(Path.Combine(work.Folder, "attachments"));
+                    File.WriteAllText(Path.Combine(work.Folder, "attachments", "a.txt"), "An invented note.");
+                    if (File.ReadAllText(file) != "pages: 595x842") Interlocked.Increment(ref lost);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Interlocked.Increment(ref lost); }
+            }
+        })).ToList();
+        threads.ForEach(t => t.Start());
+        threads.ForEach(t => t.Join());
+        Volatile.Write(ref stop, true);
+        if (sweeper) sweeping.Join();
+        return lost;
+    }
+    int lostTogether = Lost(6, 200, sweeper: false), lostSwept = Lost(6, 200, sweeper: true);
+    Ok(lostTogether == 0 && lostSwept == 0, $"six runs at once, each sweeping as it starts, never lose a working folder to one another: {lostTogether} of 1,200 lost; with another hand sweeping all the while, {lostSwept} of 1,200");
+    WorkFolder.Sweep(workRoot);
+    Ok(!Directory.Exists(workRoot), "and when all are done nothing is left of the place they worked in");
+
+    // Whole conversions at once, against one working root.
+    string dir = Path.Combine(root, "third together");
+    var failures = new System.Collections.Concurrent.ConcurrentBag<string>();
+    var runs = Enumerable.Range(1, 6).Select(k => new Thread(() =>
+    {
+        for (int r = 0; r < 10; r++)
+        {
+            string own = Path.Combine(dir, $"run {k}", $"round {r}");
+            Directory.CreateDirectory(own);
+            var res = Converter.Run(new[] { MakeEmail(Path.Combine(own, "The gate.eml"), "The gate") }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 5, 16, 0, 0), new FakeMail());
+            if (res.ExitCode != 0) failures.Add(string.Join(" ", res.Log.Where(l => l.Contains("NOT CONVERTED") || l.Contains("CHECK"))));
+        }
+    })).ToList();
+    runs.ForEach(t => t.Start());
+    runs.ForEach(t => t.Join());
+    Ok(failures.IsEmpty && !Directory.Exists(workRoot), "six conversions at once, ten rounds each, against one working root: every email is converted, and the root is gone at the end" + (failures.IsEmpty ? "" : $" - {failures.Count} failed: " + failures.First()));
+
+    // What a sweep takes and what it leaves.
+    Directory.CreateDirectory(workRoot);
+    using (var live = new WorkFolder(workRoot))
+    {
+        File.WriteAllText(Path.Combine(live.Folder, "made.pdf"), "pages: 595x842");
+        string dead = Path.Combine(workRoot, "0123456789abcdef0123456789abcdef"), orphan = Path.Combine(workRoot, "fedcba9876543210fedcba9876543210");
+        Directory.CreateDirectory(dead); File.WriteAllText(Path.Combine(dead, "made.pdf"), "left"); File.WriteAllText(dead + ".lock", "");
+        Directory.CreateDirectory(orphan); File.WriteAllText(Path.Combine(orphan, "made.pdf"), "left");
+        File.WriteAllText(Path.Combine(workRoot, "00000000000000000000000000000000.lock"), "");
+        for (int k = 0; k < 3; k++) WorkFolder.Sweep(workRoot);
+        Ok(File.Exists(Path.Combine(live.Folder, "made.pdf")) && Directory.GetFileSystemEntries(workRoot).Length == 2 && !Directory.Exists(dead) && !Directory.Exists(orphan),
+           "a sweep takes away the folder of a run that is over, with its lock, a folder with no lock at all, and a lock with no folder; the folder of a run still going is left whole, however often it is swept");
+    }
+    Ok(!Directory.Exists(workRoot), "and when that run ends, its folder, its lock and the root all go");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
