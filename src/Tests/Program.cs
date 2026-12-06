@@ -1949,6 +1949,41 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
     Ok(Directory.GetFiles(within.OutputFolder!, "*.pdf").Select(Path.GetFileName).SequenceEqual(new[] { "Two (from eml).pdf" }) && Directory.GetFiles(aroundRes.OutputFolder!, "*.pdf").Select(Path.GetFileName).SequenceEqual(new[] { "One (from eml).pdf" }),
        "and each output folder holds only what its own run made");
 
+    // A source folder in which nothing may be made: Windows is told to refuse new files and folders there, and told to allow them again afterwards.
+    string lockedDir = Path.Combine(root, "read-only folder");
+    Directory.CreateDirectory(lockedDir);
+    Sound(lockedDir, "Gate.eml", "The gate is fixed");
+    string lockedWork = Path.Combine(root, "read-only folder work");
+    string icaclsSaid = "";
+    int Icacls(string arguments)
+    {
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("icacls", $"\"{lockedDir}\" {arguments}") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true })!;
+        icaclsSaid = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd(); p.WaitForExit();
+        return p.ExitCode;
+    }
+    bool refusedByWindows = Icacls("/deny *S-1-1-0:(OI)(CI)(AD,WD)") == 0;
+    try
+    {
+        bool cannotMake = false;
+        // The rule is handed down to anything made inside the folder, and the probe is a file: a program run with a backup operator's privilege can
+        // still make a folder there, though no file in it. Then the output folder is made and its log refused, and that must end the same way.
+        try { File.WriteAllText(Path.Combine(lockedDir, "probe.txt"), "x"); } catch (UnauthorizedAccessException) { cannotMake = true; }
+        var lockedMail = new FakeMail();
+        ConvertResult? lockedRes = null;
+        string lockedThrew = "";
+        try { lockedRes = Converter.Run(new[] { lockedDir }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: lockedWork), when, lockedMail); } catch (Exception e) { lockedThrew = e.GetType().Name; }
+        string lockedLog = lockedRes == null ? "" : string.Join("\n", lockedRes.Log);
+        Ok(refusedByWindows && cannotMake, "the test's folder really does refuse new files" + (refusedByWindows && cannotMake ? "" : $" - rule set: {refusedByWindows}, file refused: {cannotMake}: {icaclsSaid.Trim()}"));
+        Ok(lockedThrew == "" && lockedRes != null && lockedRes.ExitCode == 1 && lockedRes.OutputFolder == null && lockedLog.Contains("Converted: 0.  Not converted: 1."),
+           "a source folder in which the output folder cannot be made does not stop the program: the run ends in the ordinary way, with nothing converted" + (lockedThrew == "" ? "" : " - it lockedThrew " + lockedThrew));
+        Ok(lockedLog.Contains("the output folder could not be made") && lockedLog.Contains("Gate.eml") && !lockedLog.Contains("open in another program") && lockedMail.Pages.Count == 0,
+           "the log says that the output folder could not be made, names the file, does not blame the file, and no conversion is begun" + (lockedLog.Contains("the output folder could not be made") ? "" : " - log: " + string.Join(" / ", lockedRes?.Log ?? new List<string>())));
+        Ok(lockedLog.Contains("This log could not be saved as a file beside the sources") && Directory.GetFileSystemEntries(lockedDir).Select(Path.GetFileName).SequenceEqual(new[] { "Gate.eml" })
+           && (!Directory.Exists(lockedWork) || Directory.GetFileSystemEntries(lockedWork).Length == 0),
+           "the log says it could not be saved and is shown on the screen only; nothing is left in the folder or among the working copies");
+    }
+    finally { Icacls("/remove:d *S-1-1-0"); }
+
     // A second run after the first: nothing of the first is changed (the earlier test counted files only).
     string againDir = Path.Combine(root, "second run after first");
     Directory.CreateDirectory(againDir);

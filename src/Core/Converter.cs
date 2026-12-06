@@ -110,7 +110,7 @@ public static class Converter
         // The output folder is this run's own from the start. A name is taken by making the folder and then the log inside it, and the
         // log is made only if no file of that name is there: of two runs starting in the same moment, one gets it and the other moves
         // on to the next name. So no run puts a file in, or takes a file out of, a folder that another run is using.
-        string outDir = "", logFile = "";
+        string outDir = "", logFile = "", folderFault = "";
         bool ownFolder = false;
         for (int n = 1; n < 10_000 && !ownFolder; n++)
         {
@@ -124,8 +124,15 @@ public static class Converter
                 ownFolder = true;
             }
             catch (IOException) when (File.Exists(logFile)) { }                                  // another run took this name in the same moment
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { break; }   // nothing can be made here: each file will say so
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                // Nothing can be made here (the folder may not be written to, say). If the folder itself was made, it is empty, and is taken away again.
+                folderFault = e.Message;
+                try { Directory.Delete(outDir); } catch { }
+                break;
+            }
         }
+        if (!ownFolder && folderFault.Length == 0) folderFault = "no unused name was found for it";
         // The log is added to on disk as each file finishes, so that a run that is cut off leaves a record of what it had done.
         int saved = 0;
         string logFault = "";
@@ -144,6 +151,20 @@ public static class Converter
         }
         Save();
         int done = 0, failed = 0;
+        if (!ownFolder)
+        {
+            // With nowhere to put a PDF, no conversion is begun: Word is not started and no email is drawn.
+            log.Add($"The output folder could not be made in '{baseFolder}' ({folderFault}). Nothing was converted. Copy the files to a folder that can be written to, and convert them there.");
+            log.Add("");
+            foreach (var source in files)
+            {
+                log.Add(Path.GetFileName(source));
+                log.Add("  NOT CONVERTED: the output folder could not be made.");
+                log.Add("");
+                failed++;
+            }
+            files = new List<string>();
+        }
         foreach (var source in files)
         {
             string name = Path.GetFileName(source), ext = Path.GetExtension(source).ToLowerInvariant();
@@ -209,16 +230,6 @@ public static class Converter
                 log.Add($"This log could not be saved as a file beside the sources ({e.Message}). It is shown here only.");
                 return new ConvertResult(1, null, log);
             }
-        }
-        if (!ownFolder)
-        {
-            // The folder could not be taken at the start, yet something was converted into it since. The log is saved now, and never over a file.
-            try
-            {
-                using var file = new StreamWriter(new FileStream(logFile, FileMode.CreateNew, FileAccess.Write, FileShare.None));
-                foreach (var line in log) file.WriteLine(line);
-            }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { logFault = e.Message; }
         }
         if (logFault.Length > 0)
         {
