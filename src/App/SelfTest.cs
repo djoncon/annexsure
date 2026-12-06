@@ -11,7 +11,7 @@ namespace AnnexureTools.App;
 /// </summary>
 public static class SelfTest
 {
-    public static int Run(PdfSharpEngine engine, TextWriter output, bool withWord = true)
+    public static int Run(PdfSharpEngine engine, TextWriter output)
     {
         int failed = 0;
         void Ok(bool cond, string what) { output.WriteLine((cond ? "PASS  " : "FAIL  ") + what); if (!cond) failed++; }
@@ -120,7 +120,7 @@ public static class SelfTest
                         File.WriteAllText(Path.Combine(wideDir, "Wide letters.eml"), string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: Wide letters",
                             "Date: Fri, 4 Dec 2026 09:15:00 +1100", "MIME-Version: 1.0", "Content-Type: text/html; charset=utf-8", "",
                             $"<p>The schedule follows.</p><table><tr><td>Item</td><td>Detail</td></tr><tr><td>Schedule</td><td>{wide}</td></tr></table><p>That is all.</p>", ""));
-                        var wideRun = Converter.Run(new[] { wideDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), null, new MailRenderer());
+                        var wideRun = Converter.Run(new[] { wideDir }, engine, new ConvertOptions(TimeZone: "UTC"), null, new MailRenderer());
                         string wideLog = string.Join("\n", wideRun.Log);
                         string widePdf = wideRun.OutputFolder == null ? "" : Path.Combine(wideRun.OutputFolder, "Wide letters (from eml).pdf");
                         bool again = wideLog.Contains("drawn again");
@@ -162,7 +162,7 @@ public static class SelfTest
                         "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The schedule", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
                         "Content-Type: text/html; charset=utf-8", "",
                         "<p>The schedule follows.</p><table><tr><td>Item</td><td>Detail</td></tr><tr><td>Schedule</td><td>" + many.Replace("\n", "<br>") + "</td></tr></table><p>That is all.</p>", ""));
-                    var converted = Converter.Run(new[] { mailDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), null, new MailRenderer());
+                    var converted = Converter.Run(new[] { mailDir }, engine, new ConvertOptions(TimeZone: "UTC"), null, new MailRenderer());
                     string convertLog = string.Join("\n", converted.Log);
                     string schedule = converted.OutputFolder == null ? "" : Path.Combine(converted.OutputFolder, "Schedule (from eml).pdf");
                     Ok(converted.ExitCode == 0 && convertLog.Contains("Text check: all") && convertLog.Contains("ordinary paragraphs") && File.Exists(schedule) && engine.Inspect(schedule).Pages.Count >= 5,
@@ -216,67 +216,19 @@ public static class SelfTest
                     Ok(manyCheck.Passed && engine.Inspect(longPdf).Pages.Count >= 5, "an email of 400 paragraphs runs on over several pages, and every word of it is read back from a place on a page");
                 }
 
-                // A Word document, converted by the Word on this computer if it has one. Word's own saved settings are read before and after.
+                // A Word document is declined by name alone. It is held open here so that no other hand can open it: if the program tried to read it, the run would say so.
                 {
-                    var word = new WordConverter();
-                    if (!withWord) output.WriteLine("SKIP  The conversion of a Word document was left out, as asked with '--no-word'. Word was not started and its settings were not read.");
-                    else if (!word.Installed) output.WriteLine("SKIP  Word is not installed on this computer, so the conversion of a Word document was not tried.");
-                    else
-                    {
-                        output.WriteLine();
-                        output.WriteLine("The next part starts Microsoft Word, hidden, to convert an invented letter, and closes it again.");
-                        output.WriteLine("It reads the values Word keeps in the registry under its Options and Security keys, before and after, to see");
-                        output.WriteLine("that none has changed. It changes none of them. It does not look at Word's other settings.");
-                        output.WriteLine("To leave this part out, run: Annexsure selftest --no-word");
-                        string wordDir = Path.Combine(dir, "word");
-                        Directory.CreateDirectory(wordDir);
-                        string letter = Path.Combine(wordDir, "Invented letter.docx");
-                        using (var zip = new System.IO.Compression.ZipArchive(new FileStream(letter, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create))
-                        {
-                            void Put(string name, string xml) { using var s = new StreamWriter(zip.CreateEntry(name).Open()); s.Write(xml); }
-                            const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-                            Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
-                                + "<Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");
-                            Put("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" "
-                                + "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
-                            Put("word/document.xml", $"<w:document {w}><w:body><w:p><w:r><w:t>An invented letter about a fence.</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">Dated: </w:t></w:r>"
-                                + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> DATE \\@ \"d MMMM yyyy\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
-                                + "<w:r><w:t>1 January 2020</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p></w:body></w:document>");
-                        }
-                        string printBefore = Builder.Sha256(letter);
-                        int wordsBefore = System.Diagnostics.Process.GetProcessesByName("WINWORD").Length;
-                        var settingsBefore = WordSettings();
-                        var dataBefore = WordSettings("Data");
-                        string normal = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "Templates", "Normal.dotm");
-                        DateTime? normalBefore = File.Exists(normal) ? File.GetLastWriteTimeUtc(normal) : null;
-                        var wordRun = Converter.Run(new[] { wordDir }, engine, word, new ConvertOptions(), null, null);
-                        var settingsAfter = WordSettings();
-                        string wordLog = string.Join("\n", wordRun.Log);
-                        string letterPdf = wordRun.OutputFolder == null ? "" : Path.Combine(wordRun.OutputFolder, "Invented letter (from docx).pdf");
-                        Ok(wordRun.ExitCode == 0 && File.Exists(letterPdf) && engine.Inspect(letterPdf).Pages.Count == 1 && Builder.Sha256(letter) == printBefore,
-                           "the Word on this computer converts an invented letter to a PDF of one page, and the letter itself is unchanged" + (wordRun.ExitCode == 0 ? "" : " - " + wordLog.Split('\n').FirstOrDefault(l => l.Contains("NOT CONVERTED"))));
-                        string letterText = File.Exists(letterPdf) ? string.Concat(MailRenderer.ReadBack(letterPdf)).Replace(" ", "") : "";
-                        Ok(letterText.Contains("1January2020") && !letterText.Contains(DateTime.Now.ToString("yyyy")) || letterText.Length == 0 && File.Exists(letterPdf),
-                           letterText.Length == 0 ? "the letter's PDF was made (its text is stored in a way this check does not read, so the date in it was not checked)"
-                               : "the date field shows the date last saved (1 January 2020), not today's: the field was locked before Word opened the copy");
-                        var differing = settingsBefore.Keys.Union(settingsAfter.Keys).Where(k => settingsBefore.GetValueOrDefault(k) != settingsAfter.GetValueOrDefault(k)).OrderBy(k => k, StringComparer.Ordinal).ToList();
-                        // The message says what was compared and no more. Word keeps settings in other places too, and those are not part of this check.
-                        Ok(differing.Count == 0, $"the {settingsBefore.Count} values Word keeps for this user in the registry under its Options and Security keys "
-                            + @"(HKEY_CURRENT_USER\Software\Microsoft\Office\<version>\Word\Options and ...\Word\Security) are each the same after the conversion as before it. "
-                            + "Nothing else was compared: not Word's other keys, not settings shared by all of Office, not settings made by policy, and not the Normal template"
-                            + (differing.Count == 0 ? "" : " - changed: " + string.Join(", ", differing.Take(8))));
-                        // Two more places, looked at and reported but not made a condition: Word writes to both of its own accord on closing.
-                        var dataAfter = WordSettings("Data");
-                        int dataChanged = dataBefore.Keys.Union(dataAfter.Keys).Count(k => dataBefore.GetValueOrDefault(k) != dataAfter.GetValueOrDefault(k));
-                        output.WriteLine(dataBefore.Count + dataAfter.Count == 0 ? "NOTE  Word keeps nothing under its Data key for this user, so there was nothing there to look at."
-                            : dataChanged == 0 ? $"NOTE  For information, not part of the check: the {dataBefore.Count} value(s) under Word's Data key, where Word keeps many options as one value, are also the same as before."
-                            : $"NOTE  For information, not part of the check: {dataChanged} value(s) under Word's Data key differ from before. Word writes there of its own accord when it closes (the size and place of its window, among other things), so this alone does not show that a setting was changed.");
-                        DateTime? normalAfter = File.Exists(normal) ? File.GetLastWriteTimeUtc(normal) : null;
-                        output.WriteLine(normalBefore == null && normalAfter == null ? "NOTE  For information, not part of the check: there is no Normal template where Word ordinarily keeps it, before or after."
-                            : normalBefore == normalAfter ? "NOTE  For information, not part of the check: the Normal template was not written to during the conversion."
-                            : "NOTE  For information, not part of the check: the Normal template was written to, or made, during the conversion. Compare it with a copy if that matters.");
-                        Ok(System.Diagnostics.Process.GetProcessesByName("WINWORD").Length == wordsBefore, "the copy of Word that was started for the conversion is closed again");
-                    }
+                    string wordDir = Path.Combine(dir, "word");
+                    Directory.CreateDirectory(wordDir);
+                    string letter = Path.Combine(wordDir, "Invented letter.docx");
+                    File.WriteAllText(letter, "An invented letter. This is not a real Word document, and nothing reads it.");
+                    ConvertResult declined;
+                    using (new FileStream(letter, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                        declined = Converter.Run(new[] { letter }, engine, new ConvertOptions(TimeZone: "UTC"), null, new MailRenderer());
+                    string declinedLog = string.Join("\n", declined.Log);
+                    Ok(declined.ExitCode == 1 && declined.OutputFolder == null && declinedLog.Contains("NOT CONVERTED: " + Converter.WordAdvice) && !declinedLog.Contains("could not be read")
+                       && Directory.GetFiles(wordDir).Length == 2 && Directory.GetDirectories(wordDir).Length == 0,
+                       "a Word document is not opened or converted: the log says to save it as a PDF in Word and to check every date, and nothing is made but that log");
                 }
 
                 output.WriteLine();
@@ -299,42 +251,6 @@ public static class SelfTest
         output.WriteLine(failed == 0 ? "SELF-TEST PASSED (now check the pages by eye)" : $"{failed} SELF-TEST CHECK(S) FAILED");
         output.WriteLine($"Test folder (safe to delete): {dir}");
         return failed == 0 ? 0 : 1;
-    }
-
-    /// <summary>
-    /// Every value Word keeps in the registry for this user under the keys named (its Options and Security keys where none is named),
-    /// for every version of Office the user has, each reduced to a fingerprint. Read only: nothing is written.
-    /// </summary>
-    static Dictionary<string, string> WordSettings(params string[] keys)
-    {
-        var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        void Walk(Microsoft.Win32.RegistryKey key, string path)
-        {
-            foreach (string name in key.GetValueNames())
-            {
-                object? value = key.GetValue(name, null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
-                byte[] bytes = value switch { byte[] b => b, string[] many => System.Text.Encoding.UTF8.GetBytes(string.Join("\n", many)), null => Array.Empty<byte>(), _ => System.Text.Encoding.UTF8.GetBytes(value.ToString() ?? "") };
-                found[path + "\\" + name] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
-            }
-            foreach (string sub in key.GetSubKeyNames())
-            {
-                using var child = key.OpenSubKey(sub, false);
-                if (child != null) Walk(child, path + "\\" + sub);
-            }
-        }
-        try
-        {
-            using var office = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office", false);
-            if (office == null) return found;
-            foreach (string version in office.GetSubKeyNames())
-                foreach (string part in keys.Length > 0 ? keys : new[] { "Options", "Security" })
-                {
-                    using var key = office.OpenSubKey(version + @"\Word\" + part, false);
-                    if (key != null) Walk(key, version + @"\Word\" + part);
-                }
-        }
-        catch (Exception e) when (e is System.Security.SecurityException || e is UnauthorizedAccessException || e is IOException) { }
-        return found;
     }
 
     /// <summary>Asks the page drawer about so many separate copies of a picture, as so many emails would, and lets every copy go. Kept apart so that none is still held on return.</summary>

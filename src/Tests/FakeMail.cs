@@ -51,9 +51,15 @@ public sealed class FakeMail : IMailRenderer
             if (Unreadable) return MailLayout.Text(blocks).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
         }
         File.WriteAllText(outPdf, FailPartWay ? "half" : "pages: 595x842");
+        if (KeepHold) _held = new FileStream(outPdf, FileMode.Open, FileAccess.Read, FileShare.None);
         if (FailPartWay) throw new ToolException("the email's page could not be drawn (test)");
         return MailLayout.Text(blocks).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(w => w != Drop && !(w == DropWhereTabled && blocks.OfType<MailTable>().Any())).ToList();
     }
+
+    /// <summary>Keeps the PDF open after drawing, as another program might, so that its working folder cannot be removed until LetGo.</summary>
+    public bool KeepHold;
+    FileStream? _held;
+    public void LetGo() { _held?.Dispose(); _held = null; }
 
     /// <summary>The lines of text on a page handed over.</summary>
     public List<string> Lines(int page) => Pages[page].OfType<MailParagraph>().Select(p => string.Concat(p.Runs.Select(r => r.Text))).ToList();

@@ -1,8 +1,8 @@
 namespace AnnexureTools;
 
 /// <summary>
-/// A folder of its own, in the computer's temporary folder, for the working copy of one document while Word has
-/// it open. It is removed as soon as Word has finished. Should the program be stopped before it can do that, the
+/// A folder of its own, in the computer's temporary folder, in which one email's PDF and attachments are made before they
+/// are moved into place. It is removed as soon as that email is done. Should the program be stopped before it can do that, the
 /// folder is found and removed the next time the program runs: every such folder lives under one known place, and
 /// each holds a marker file that stays locked for as long as the run that made it is alive.
 /// </summary>
@@ -26,7 +26,7 @@ public sealed class WorkFolder : IDisposable
         _marker = new FileStream(Path.Combine(Folder, Marker), FileMode.CreateNew, FileAccess.Write, FileShare.None);
     }
 
-    /// <summary>True if the folder is still there after Dispose, which means something still had the working copy open.</summary>
+    /// <summary>True if the folder is still there after Dispose, which means something still had a file in it open.</summary>
     public bool Left => Directory.Exists(Folder);
 
     public void Dispose()
@@ -35,7 +35,7 @@ public sealed class WorkFolder : IDisposable
         {
             _marker?.Dispose();
             _marker = null;
-            // A Word that has just been closed can take a moment to let go of the file.
+            // Another program that has just looked at a file in it (security software, say) can take a moment to let go.
             for (int attempt = 0; attempt < 10 && Directory.Exists(Folder); attempt++)
             {
                 try { Directory.Delete(Folder, true); }

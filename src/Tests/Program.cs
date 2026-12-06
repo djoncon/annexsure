@@ -21,7 +21,7 @@ if (args.Length == 2 && args[0] == "deep-container")
     }
     File.WriteAllBytes(Path.Combine(deepDir, "2 Deep.msg"), deep);
     try { CompoundFile.Read(deep); } catch (ToolException) { }
-    Converter.Run(new[] { deepDir }, new FakeEngine(), null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 17, 0, 0), new FakeMail());
+    Converter.Run(new[] { deepDir }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 17, 0, 0), new FakeMail());
     return 0;
 }
 
@@ -527,449 +527,214 @@ Console.WriteLine("--- a service's defaults and its own wording ---");
        "a misspelt placeholder on a list's Wording sheet stops the build, and a misspelt part name is warned about");
 }
 
-// ------------------------------------------------------------------ Word documents: checked before Word sees them
-Console.WriteLine("--- Word documents: checked before they are opened ---");
-// An invented .docx: a zip holding the named parts. 'body' is the inside of the document's body.
+// ------------------------------------------------------------------ Word documents are left alone; the convert command's own work
+Console.WriteLine("--- Word documents are not converted, opened or read ---");
 // A run that converts nothing leaves one thing: its log, as a single file beside the sources. These say that it is there and is the whole log,
 // and count what else lies in the folder.
 bool LoneLog(ConvertResult r, string folder) => r.OutputFolder == null && r.LogFile != null && Path.GetDirectoryName(r.LogFile) == folder
     && Path.GetFileName(r.LogFile).StartsWith("Conversion log 2026-12-04 ") && Path.GetFileName(r.LogFile).Contains(" (nothing converted)") && r.LogFile.EndsWith(".txt")
     && File.ReadAllLines(r.LogFile).SequenceEqual(r.Log);
 int Besides(string folder) => Directory.GetFiles(folder).Count(f => !f.Contains(" (nothing converted)"));
-
-string MakeDocx(string path, string body = "<w:p><w:r><w:t>An invented letter.</w:t></w:r></w:p>", params (string Name, string Xml)[] parts)
+// A file with a Word document's name. Nothing reads it, so it need not be one.
+string MakeLetter(string path) { File.WriteAllText(path, "An invented letter. Nothing reads this file, so it is not a real Word document."); return path; }
+string MakeEmail(string path, string subject)
 {
-    const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-    using var zip = new System.IO.Compression.ZipArchive(new FileStream(path, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create);
-    void Put(string name, string xml) { using var s = new StreamWriter(zip.CreateEntry(name).Open()); s.Write(xml); }
-    // As Word writes one: the list of parts says what each is, and the file's own relationships say which part is the document.
-    Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
-        + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/>"
-        + "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");
-    Put("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" "
-        + "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
-    Put("word/document.xml", $"<w:document {w}><w:body>{body}</w:body></w:document>");
-    Put("word/media/image1.png", "an invented picture");
-    foreach (var part in parts) Put(part.Name, part.Xml);
+    File.WriteAllText(path, string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: " + subject, "Date: Fri, 4 Dec 2026 09:15:00 +0800",
+        "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "", "An invented email: " + subject + ".", ""));
     return path;
 }
-string Rels(string kind, string target, bool external = true) =>
-    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" "
-    + $"Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{target}\"{(external ? " TargetMode=\"External\"" : "")}/></Relationships>";
-// A picture as a document holds it, with the given references: r:embed for a copy kept in the document, r:link for a file outside it.
-string Blip(string references) =>
-    $"<a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" {references}/>";
-// rId1 leads outside the document, to the target given; rId2 is a picture kept inside it.
-string TwoRels(string kind, string target) =>
-    Rels(kind, target).Replace("</Relationships>", "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/></Relationships>");
-string FieldRuns(params string[] pieces) =>
-    "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" + string.Concat(pieces.Select(p => $"<w:r><w:instrText>{p}</w:instrText></w:r>"))
-    + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>shown</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
 {
-    string dir = Path.Combine(root, "wordcheck");
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 4, 9, 30, 0);
+    string Entry(IEnumerable<string> lines, string name) => string.Join("\n", lines.SkipWhile(l => l != name).TakeWhile(l => l.Length > 0));
+    const string advice = "This version does not convert Word documents. Open it in Word and save it as a PDF. "
+        + "Word fills in an automatic date with today's date when it opens a document, so check every date in the PDF against the original.";
+
+    // Only Word documents. Each is held open so that no other hand can open it: were the program to read one, the log would say it could not.
+    string dir = Path.Combine(root, "word only");
     Directory.CreateDirectory(dir);
-    string D(string name) => Path.Combine(dir, name);
-    WordFindings Check(string name, string? body = null, params (string, string)[] parts) =>
-        WordCheck.Inspect(body == null ? MakeDocx(D(name), parts: parts) : MakeDocx(D(name), body, parts));
-    string Refused(string path) { try { WordCheck.Inspect(path); return ""; } catch (ToolException e) { return e.Message; } }
+    string[] kinds = { "1 Statement draft.docm", "2 Letter to the agent.docx", "3 Old letter.doc", "4 Old note.rtf", "5 SHOUTED.DOCX" };
+    foreach (var k in kinds) MakeLetter(Path.Combine(dir, k));
+    File.WriteAllText(Path.Combine(dir, "~$Letter to the agent.docx"), "lock");
+    File.WriteAllText(Path.Combine(dir, "6 Receipt.pdf"), "pages: 595x842");
+    var before = Hashes(dir);
+    string workRoot = Path.Combine(root, "word only work");
+    var mail = new FakeMail();
+    ConvertResult res;
+    var held = kinds.Select(k => new FileStream(Path.Combine(dir, k), FileMode.Open, FileAccess.ReadWrite, FileShare.None)).ToList();
+    try { res = Converter.Run(new[] { dir }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when, mail); }
+    finally { foreach (var h in held) h.Dispose(); }
+    string log = string.Join("\n", res.Log);
+    Ok(Converter.WordAdvice == advice && res.ExitCode == 1 && kinds.All(k => Entry(res.Log, k) == k + "\n  NOT CONVERTED: " + advice) && log.Contains("Converted: 0.  Not converted: 5."),
+       "a Word document (.docx, .docm, .doc, .rtf) is not converted: the log says this version does not convert them, to open it in Word and save it as a PDF, and to check every date in the PDF, since Word fills in an automatic date with today's");
+    Ok(!log.Contains("fingerprint") && !log.Contains("could not be read") && !log.Contains("open in another program") && mail.Titles.Count == 0 && engine.Inspected.Count == 0,
+       "none of them was opened, though each was held so that it could not be: nothing was read, fingerprinted or drawn");
+    Ok(LoneLog(res, dir) && Besides(dir) == 7 && Directory.GetDirectories(dir).Length == 0 && !Directory.Exists(workRoot) && before.All(b => Builder.Sha256(b.Key) == b.Value) && !log.Contains("~$"),
+       "a run of only Word documents writes the 'nothing converted' log beside the sources and makes nothing else: no folder, no working folder, no change to any file; Word's own lock file is passed over");
 
-    var plain = Check("plain.docx", FieldRuns(" PAGE ") + "<w:p><w:fldSimple w:instr=\" DATE \\@ &quot;d MMMM yyyy&quot; \"><w:r><w:t>1 December 2026</w:t></w:r></w:fldSimple></w:p>",
-        ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/page")), ("word/_rels/header1.xml.rels", Rels("image", "media/image1.png", external: false)));
-    Ok(plain.Refusals.Count == 0 && plain.Notes.Count == 0, "an ordinary document passes: a link to click, a picture inside the file, and page and date fields are all fine");
-    var template = Check("template.docx", null, ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "https://example.org/letterhead.dotx")));
-    Ok(template.Refusals.Count == 1 && template.Refusals[0].Contains("a template") && template.Refusals[0].Contains("example.org"), "a template kept on the internet is refused, and the address is given");
-    Ok(Check("unc.docx", null, ("word/_rels/document.xml.rels", Rels("image", "\\\\fileserver\\share\\logo.png"))).Refusals.Count == 1
-       && Check("unc2.docx", null, ("word/_rels/document.xml.rels", Rels("oleObject", "file://fileserver/share/book.xlsx"))).Refusals.Count == 1,
-       "so is a picture or a linked object on a network share, however the address is written");
-    var local = Check("local.docx", null, ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "file:///C:\\Templates\\Letter.dotx")));
-    Ok(local.Refusals.Count == 0 && local.Notes.Count == 1 && local.Notes[0].Contains("on this computer") && !local.Notes[0].Contains("CHECK"), "a template on the computer itself is allowed, and noted for the log");
-    var localPicture = Check("localpicture.docx", null, ("word/_rels/document.xml.rels", Rels("image", "file:///C:\\Pictures\\seal.png")));
-    var localField = Check("localfield.docx", FieldRuns(" INCLUDEPICTURE &quot;C:\\\\Pictures\\\\seal.png&quot; "));
-    Ok(localPicture.Refusals.Count == 0 && localPicture.Notes.Single().StartsWith("CHECK THIS FILE") && localField.Refusals.Count == 0 && localField.Notes.Single().StartsWith("CHECK THIS FILE"),
-       "a linked picture on the computer itself is allowed but marked 'CHECK THIS FILE', since the PDF then depends on what is at that place");
-    var linkField = Check("linkfield.docx", FieldRuns(" LINK Excel.Sheet.12 &quot;C:\\\\Books\\\\ledger.xlsx&quot; &quot;Sheet1!R1C1&quot; \\a \\t "));
-    Ok(linkField.Refusals.Count == 0 && linkField.Notes.Count(n => n.StartsWith("CHECK THIS FILE")) >= 1 && linkField.Notes.Any(n => n.Contains("ledger.xlsx")) && !linkField.Notes.Any(n => n.Contains("(Excel.Sheet.12)")),
-       "a field linking to a spreadsheet on the computer is marked to be checked, naming the file and not the kind of object");
-    var keptPicture = Check("keptpicture.docx", "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "file:///C:\\Pictures\\seal.png")));
-    var bareLink = Check("barelink.docx", "<w:p><w:r>" + Blip("r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "file:///C:\\Pictures\\seal.png")));
-    var bothWays = Check("bothways.docx", "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + Blip("r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "file:///C:\\Pictures\\seal.png")));
-    Ok(keptPicture.Refusals.Count == 0 && keptPicture.Notes.Single().Contains("also holds its own copy of that picture") && keptPicture.Notes.Single().Contains("shows the picture as it was saved") && !keptPicture.Notes.Single().Contains("CHECK"),
-       "a linked picture that the document also holds a copy of is noted for the log, without 'CHECK THIS FILE': the copy is what the PDF will show");
-    Ok(bareLink.Notes.Single().StartsWith("CHECK THIS FILE") && bothWays.Notes.Single().StartsWith("CHECK THIS FILE"),
-       "a linked picture with no saved copy, anywhere it is used, keeps 'CHECK THIS FILE'");
-    const string objectSpaces = "xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
-    var linkedObject = Check("linkedobject.docx", $"<w:p><w:r><w:object {objectSpaces}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId1\" UpdateMode=\"Always\"/></w:object></w:r></w:p>",
-        ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx!Sheet1!R1C1")));
-    var unusedObject = Check("unusedobject.docx", null, ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx")));
-    var oddObject = Check("oddobject.docx", $"<w:p><w:r><w:object {objectSpaces}><o:OLEObject Type=\"Embed\" ProgID=\"Excel.Sheet.12\" r:id=\"rId1\"/></w:object></w:r></w:p>",
-        ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx")));
-    Ok(unusedObject.Refusals.Count == 0 && unusedObject.Notes.Single().StartsWith("CHECK THIS FILE") && !unusedObject.Notes.Single().Contains("locked") && oddObject.Refusals.Count == 1,
-       "the log says an object was locked only where the working copy does lock it: a source nothing uses is marked to be checked without that claim, and an object that could not be locked is refused");
-    Ok(linkedObject.Refusals.Count == 0 && linkedObject.Notes.Single().StartsWith("CHECK THIS FILE: the document holds an object linked to another file") && linkedObject.Notes.Single().Contains("locked in the working copy"),
-       "an object linked to a file on the computer is allowed, marked to be checked, and the log says it was locked");
-    Ok(Check("remotekept.docx", "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", TwoRels("image", "https://example.org/seal.png"))).Refusals.Count == 1,
-       "a picture linked to the internet is refused even when the document holds a copy of it");
-    Func<char, bool> mapped = letter => char.ToUpperInvariant(letter) == 'S';
-    var onMapped = WordCheck.Inspect(MakeDocx(D("mapped.docx"), parts: ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "file:///S:\\Templates\\Letter.dotx"))), mapped);
-    Ok(onMapped.Refusals.Count == 1 && onMapped.Refusals[0].Contains("network share") && WordCheck.IsRemote("s:\\Templates\\Letter.dotx", mapped) && WordCheck.IsRemote("file://localhost/S:/a.dotx", mapped)
-       && !WordCheck.IsRemote("T:\\Templates\\Letter.dotx", mapped) && WordCheck.Inspect(MakeDocx(D("mapped2.docx"), FieldRuns(" INCLUDETEXT &quot;S:\\\\Shared\\\\terms.docx&quot; ")), mapped).Refusals.Count == 1,
-       "a drive letter that is a mapped network drive counts as a network location and is refused, template included");
-    Ok(Check("field.docx", FieldRuns(" INCLUDE", "PICTURE  &quot;https://exam", "ple.org/pixel.png&quot; \\d ")).Refusals.Count == 1,
-       "a field that brings in a picture from the internet is refused, even with its instruction split into pieces");
-    Ok(Check("field2.docx", "<w:p><w:fldSimple w:instr=\"INCLUDETEXT &quot;\\\\\\\\fileserver\\\\share\\\\terms.docx&quot;\"/></w:p>").Refusals.Count == 1
-       && Check("field3.docx", FieldRuns(" INCLUDEPICTURE &quot;C:\\\\Pictures\\\\seal.png&quot; ")).Refusals.Count == 0,
-       "a field naming a network share is refused; one naming a file on the computer is not");
-    // A field that is only a bookmark's name shows what the bookmark holds. It is allowed where the document has that bookmark, and not otherwise.
-    string Marked(string bookmark, string text = "The gate is to be kept shut.") => $"<w:p><w:bookmarkStart w:id=\"1\" w:name=\"{bookmark}\"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
-    const string wSpace = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-    Ok(Check("bookmark1.docx", Marked("GateClause") + FieldRuns(" GateClause ")).Refusals.Count == 0
-       && Check("bookmark2.docx", FieldRuns(" gateclause \\* MERGEFORMAT ") + Marked("GateClause")).Refusals.Count == 0
-       && Check("bookmark3.docx", Marked("_Ref4021") + FieldRuns(" _Ref4021 \\h ")).Refusals.Count == 0
-       && Check("bookmark4.docx", Marked("Clause2") + "<w:p><w:fldSimple w:instr=\" Clause2 \"><w:r><w:t>shown</w:t></w:r></w:fldSimple></w:p>").Refusals.Count == 0,
-       "a field that is only the name of a bookmark the document holds is allowed: before or after the bookmark, in either case of letters, with a switch, begun with an underscore, or holding a figure");
-    Ok(Check("bookmark5.docx", Marked("GateClause"), ("word/header1.xml", $"<w:hdr {wSpace}>{FieldRuns(" GateClause ")}</w:hdr>"), ("word/_rels/document.xml.rels", Rels("header", "header1.xml", external: false))).Refusals.Count == 0,
-       "and so is one in a header that names a bookmark in the body");
-    Ok(Check("nobookmark1.docx", FieldRuns(" GateClause ")).Refusals.Single().Contains("a field of a kind this program does not know ('GATECLAUSE')")
-       && Check("nobookmark2.docx", Marked("GateClause") + FieldRuns(" GateClause2 ")).Refusals.Count == 1
-       && Check("nobookmark3.docx", Marked("Gate") + FieldRuns(" Gate.Clause ")).Refusals.Count == 1
-       && Check("nobookmark4.docx", Marked("Gate") + FieldRuns(" Gate&quot;C:\\\\x&quot; ")).Refusals.Count == 1
-       && Check("nobookmark5.docx", FieldRuns(" _Ref4021 \\h ")).Refusals.Count == 1,
-       "a name the document has no bookmark for is refused as before, and so is one that only begins with a bookmark's name");
-    Ok(Check("bookmark6.docx", Marked("DDEAUTO") + FieldRuns(" DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe &quot;/k&quot; ")).Refusals.Single().Contains("DDEAUTO")
-       && Check("bookmark7.docx", Marked("INCLUDEPICTURE") + FieldRuns(" INCLUDEPICTURE &quot;https://example.org/pixel.png&quot; ")).Refusals.Count == 1
-       && Check("bookmark8.docx", Marked("DATABASE") + FieldRuns(" DATABASE \\d &quot;C:\\\\Books\\\\ledger.mdb&quot; ")).Refusals.Count == 1
-       && Check("bookmark9.docx", Marked("CONTROL1") + FieldRuns(" CONTROL Forms.CommandButton.1 \\s ")).Refusals.Count == 1
-       && Check("bookmark10.docx", Marked("CONTROL") + FieldRuns(" CONTROL Forms.CommandButton.1 \\s ")).Refusals.Count == 1
-       && Check("bookmark11.docx", Marked("Data") + FieldRuns(" DATA C:\\\\Books\\\\names.doc ")).Refusals.Count == 1
-       && Check("bookmark12.docx", Marked("HTMLControl") + FieldRuns(" HTMLCONTROL Forms.HTML:Text.1 ")).Refusals.Count == 1,
-       "a bookmark that borrows the name of a refused kind of field does not let that field through, and a field for a control is still refused");
-    Ok(Check("ftnref.docx", FieldRuns(" FTNREF _Ref4021 \\h ")).Refusals.Count == 0 && Check("data.docx", FieldRuns(" DATA C:\\\\Books\\\\names.doc ")).Refusals.Count == 1,
-       "FTNREF, the older spelling of NOTEREF, is allowed; the obsolete DATA field, which names a file, is not");
+    // Among emails, the emails are converted and the Word document is named.
+    string mixed = Path.Combine(root, "word mixed");
+    Directory.CreateDirectory(mixed);
+    MakeEmail(Path.Combine(mixed, "1 The gate.eml"), "The gate");
+    MakeLetter(Path.Combine(mixed, "2 Letter.docx"));
+    res = Converter.Run(new[] { mixed }, engine, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+    Ok(res.ExitCode == 1 && res.OutputFolder != null && Directory.GetFiles(res.OutputFolder).Select(Path.GetFileName).OrderBy(f => f).SequenceEqual(new[] { "1 The gate (from eml).pdf", "Conversion log.txt" })
+       && Entry(res.Log, "2 Letter.docx").EndsWith("NOT CONVERTED: " + advice) && res.Log.Contains("Converted: 1.  Not converted: 1."),
+       "among emails, the emails are converted and the Word document is named in the log with the same advice; the program ends with code 1");
 
-    Ok(Check("dde.docx", FieldRuns(" DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe &quot;/k&quot; ")).Refusals.Single().Contains("DDEAUTO")
-       && Check("nested.docx", "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> INCLUDEPICTURE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
-           + "<w:r><w:instrText> QUOTE &quot;x&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>").Refusals.Count == 1,
-       "a field that starts another program is refused, and so is one whose source is hidden inside another field");
-    Ok(WordCheck.IsRemote("HTTPS://example.org/a") && WordCheck.IsRemote("ftp://example.org/a") && WordCheck.IsRemote("//server/share") && WordCheck.IsRemote("file:////server/share/a.dotx")
-       && WordCheck.IsRemote("file:%5C%5Cserver%5Cshare") && !WordCheck.IsRemote("C:\\a\\b.dotx") && !WordCheck.IsRemote("file:///C:/a/b.dotx") && !WordCheck.IsRemote("file://localhost/C:/a.dotx") && !WordCheck.IsRemote("media/image1.png"),
-       "an address counts as on this computer only when it plainly is: a drive letter, file:///, or a path beside the document");
-    File.WriteAllText(D("text.docx"), "not a real document");
-    File.WriteAllBytes(D("old.docx"), new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0 });
-    Ok(Refused(D("text.docx")).Contains("not a Word document") && Refused(D("old.docx")).Contains("password-protected")
-       && Refused(MakeDocx(D("broken.docx"), "<w:p><w:r>")).Contains("could not be checked"),
-       "a file that is not a .docx, one locked with a password, and a damaged one each get a plain message and are not opened");
+    // The command line.
+    string drag = Path.Combine(root, "word drag");
+    Directory.CreateDirectory(drag);
+    MakeLetter(Path.Combine(drag, "Letter.docx"));
+    MakeLetter(Path.Combine(drag, "Old letter.doc"));
+    var sw = new StringWriter();
+    string opened = "";
+    int code = Cli.Run(new[] { Path.Combine(drag, "Letter.docx") }, engine, sw, f => opened = f, null, new FakeMail());
+    Ok(code == 1 && opened == "" && sw.ToString().Contains("  NOT CONVERTED: " + advice) && Directory.GetDirectories(drag).Length == 0 && Directory.GetFiles(drag, "Conversion log*(nothing converted).txt").Length == 1,
+       "dragging a Word document onto the program converts nothing: it gives the advice, writes the log beside the document, opens no folder, and ends with code 1");
+    foreach (var f in Directory.GetFiles(drag, "Conversion log*")) File.Delete(f);
+    File.WriteAllText(Path.Combine(drag, "1 Lease.pdf"), "pages: 595x842");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { drag }, engine, sw, null, null, new FakeMail());
+    var listed = JobReader.Read(Path.Combine(drag, "Bundle list.xlsx"));
+    string said = sw.ToString();
+    Ok(code == 0 && listed.Annexures.Select(a => a.File).SequenceEqual(new[] { "1 Lease.pdf" }) && Directory.GetDirectories(drag).Length == 0
+       && said.Contains("Not on the list, because they have to be turned into PDFs first:") && said.Contains("  Letter.docx") && said.Contains("  Old letter.doc")
+       && said.Contains("This version does not convert Word documents. Open each in Word and save it as a PDF.") && said.Contains("so check every date in the PDF against the original.")
+       && said.Contains("Then move the PDF into this folder and add it to the list.") && !said.Contains("onto the program to convert them"),
+       "dragging a folder makes the list and names its Word documents as not on it, with the same advice; it does not say to drag them onto the program");
+    MakeEmail(Path.Combine(drag, "A reply.eml"), "A reply");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { "new-list", drag }, engine, sw, null, null, new FakeMail());
+    said = sw.ToString();
+    Ok(code == 0 && said.Contains("  A reply.eml") && said.Contains("Emails (.eml, .msg): drag them onto the program to convert them.") && said.Contains("Word documents (.docx, .docm, .doc, .rtf): This version does not convert Word documents."),
+       "where the folder holds emails as well, each kind is given its own advice: emails are dragged onto the program, Word documents are saved as PDFs by hand");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { "convert", drag, "--word-markup-as-final" }, engine, sw, null, null, new FakeMail());
+    Ok(code == 2 && sw.ToString().Contains("Annexsure convert") && Directory.GetDirectories(drag).Length == 0 && !Cli.Usage.Contains("Word") && !Cli.Usage.Contains("docx"),
+       "the option for a Word document's tracked changes is gone: 'convert' given it shows the instructions and converts nothing, and the instructions make no mention of Word");
+    sw = new StringWriter();
+    code = Cli.Run(new[] { "convert", drag }, engine, sw, null, null, new FakeMail());
+    Ok(code == 1 && sw.ToString().Contains("Converted: 1.  Not converted: 2.") && Directory.GetDirectories(drag).Length == 1, "'convert' takes a folder: its emails are converted and its Word documents named");
+    Ok(Cli.Run(new[] { "convert", drag, "--no-such-option" }, engine, new StringWriter()) == 2 && Cli.Run(new[] { "convert" }, engine, new StringWriter()) == 2, "'convert' with nothing to convert, or an option it does not know, shows the instructions");
 }
 
-// ------------------------------------------------------------------ Word documents: ways round the check
-Console.WriteLine("--- Word documents: ways round the check ---");
-// An invented .docx made as Word makes one: the content types name each part's kind, and the package's own relationships say which part
-// is the document. 'main' is where that part is kept, which need not be word/document.xml.
-string MakePackage(string path, string main, string body, params (string Name, string Text)[] parts)
+Console.WriteLine("--- the program starts no other program, and reaches for nothing of Word's ---");
 {
-    const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-    const string kinds = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
-    using var zip = new System.IO.Compression.ZipArchive(new FileStream(path, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create);
-    void Put(string name, string text) { using var s = new StreamWriter(zip.CreateEntry(name).Open()); s.Write(text); }
-    string Kind(string name) => Path.GetFileName(name) switch
+    // The program's own source is read, line by line. The one thing allowed is asking Windows to show the output folder, which the released program has always done.
+    var forbidden = new (string What, System.Text.RegularExpressions.Regex Looks)[]
     {
-        "settings.xml" => kinds + "settings+xml", "styles.xml" => kinds + "styles+xml",
-        var n when n.StartsWith("header") => kinds + "header+xml", var n when n.StartsWith("footer") => kinds + "footer+xml", _ => "",
+        ("starts a program", new(@"\bProcess(StartInfo)?\b|\bShellExecute|CreateProcess")),
+        ("reaches a program through COM", new(@"GetTypeFromProgID|GetTypeFromCLSID|Activator\s*\.\s*CreateInstance|\bMarshal\s*\.|InteropServices|DllImport|LibraryImport|COMReference|\bdynamic\b|BindToMoniker|GetActiveObject")),
+        ("names Word's own machinery", new(@"Word\.Application|WINWORD|Microsoft\.Office|Office\.Interop", System.Text.RegularExpressions.RegexOptions.IgnoreCase)),
+        ("reads the registry", new(@"Microsoft\.Win32|\bRegistry(Key|Hive|View)?\b|HKEY_|\bHKCU\b|\bHKLM\b")),
     };
-    Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
-        + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"html\" ContentType=\"text/html\"/><Default Extension=\"png\" ContentType=\"image/png\"/>"
-        + $"<Override PartName=\"/{main}\" ContentType=\"{kinds}document.main+xml\"/>"
-        + string.Concat(parts.Where(p => Kind(p.Name).Length > 0).Select(p => $"<Override PartName=\"/{p.Name}\" ContentType=\"{Kind(p.Name)}\"/>")) + "</Types>");
-    Put("_rels/.rels", Rels("officeDocument", main, external: false));
-    Put(main, $"<w:document {w}><w:body>{body}</w:body></w:document>");
-    foreach (var part in parts) Put(part.Name, part.Text);
-    return path;
-}
-// One part of a document, as text.
-string PartOf(string docx, string name)
-{
-    using var zip = System.IO.Compression.ZipFile.OpenRead(docx);
-    var entry = zip.GetEntry(name);
-    if (entry == null) return "";
-    using var reader = new StreamReader(entry.Open());
-    return reader.ReadToEnd();
-}
-{
-    string dir = Path.Combine(root, "wordcheck ways round");
-    Directory.CreateDirectory(dir);
-    string D(string name) => Path.Combine(dir, name);
-    const string wSpace = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-    const string rSpace = "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
-    // True if the document would not be handed to Word: the check names a reason, or will not have the file at all.
-    bool Stops(string path) { try { return WordCheck.Inspect(path).Refusals.Count > 0; } catch (ToolException) { return true; } }
-    bool Passes(string path) { try { return WordCheck.Inspect(path).Refusals.Count == 0; } catch (ToolException) { return false; } }
-    string Copy(string path) { string copy = path + ".copy.docx"; WordCheck.LockedCopy(path, copy); return copy; }
-    string styles = $"<w:styles {wSpace}/>";
-    string remotePicture = FieldRuns(" INCLUDEPICTURE &quot;https://example.org/pixel.png&quot; \\d ");
-    string startsProgram = FieldRuns(" DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe &quot;/k&quot; ");
-    string dateField = FieldRuns(" DATE \\@ &quot;d MMMM yyyy&quot; ");
+    const string showFolder = "Process.Start(new ProcessStartInfo(\"explorer.exe\", $\"\\\"{";
+    List<string> Offences(IEnumerable<(string File, string Line)> lines) => lines
+        .Where(l => !l.Line.Replace("System.Diagnostics.", "").Contains(showFolder))
+        .SelectMany(l => forbidden.Where(f => f.Looks.IsMatch(l.Line)).Select(f => $"{l.File}: {f.What}: {l.Line.Trim()}")).ToList();
 
-    // The document part kept somewhere other than word/document.xml.
-    foreach (var main in new[] { "docs/main.xml", "word/document.main" })
+    string? top = AppContext.BaseDirectory;
+    while (top != null && !Directory.Exists(Path.Combine(top, "src", "Core"))) top = Path.GetDirectoryName(top.TrimEnd('\\', '/'));
+    var source = new List<(string File, string Line)>();
+    int files = 0, shows = 0;
+    if (top != null)
+        foreach (var part in new[] { "Core", "App" })
+            foreach (var file in Directory.EnumerateFiles(Path.Combine(top, "src", part), "*", SearchOption.AllDirectories)
+                .Where(f => (f.EndsWith(".cs") || f.EndsWith(".csproj")) && !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar)))
+            {
+                files++;
+                foreach (var line in File.ReadLines(file))
+                {
+                    source.Add((Path.GetFileName(file), line));
+                    if (line.Replace("System.Diagnostics.", "").Contains(showFolder)) shows++;
+                }
+            }
+    var found = Offences(source);
+    Ok(top != null && files >= 20 && source.Count > 5000, $"the program's own source was found and read ({files} files, {source.Count:N0} lines)");
+    Ok(found.Count == 0, "nothing in the program starts another program, reaches one through COM, names Word's own machinery, or reads the registry" + (found.Count == 0 ? "" : " - " + string.Join(" | ", found.Take(6))));
+    Ok(shows == 2 && source.Count(l => l.Line.Contains("explorer.exe")) == 2, "the one exception is asking Windows to show the output folder, in the two places it has always been (after a build or conversion, and after the self-test)");
+    Ok(!Directory.Exists(Path.Combine(top ?? "", "src", "Core")) || new[] { "WordCheck.cs", "WordConverter.cs" }.All(n => !File.Exists(Path.Combine(top!, "src", "Core", n)) && !File.Exists(Path.Combine(top!, "src", "App", n))),
+       "the files that checked a Word document and drove Word are gone");
+    // The check itself is checked: each of these, were it written into the program, would be found.
+    string[] wouldBeCaught =
     {
-        string tag = main.Replace('/', '-');
-        Ok(Stops(MakePackage(D($"elsewhere picture {tag}.docx"), main, remotePicture, ("word/styles.xml", styles)))
-           && Stops(MakePackage(D($"elsewhere program {tag}.docx"), main, startsProgram, ("word/styles.xml", styles))),
-           $"a field that fetches a picture, or starts a program, is refused wherever the document part is kept ({main})");
-        string harmless = MakePackage(D($"elsewhere date {tag}.docx"), main, dateField, ("word/styles.xml", styles));
-        Ok(Passes(harmless) && PartOf(Copy(harmless), main).Contains("w:fldCharType=\"begin\" w:fldLock=\"true\""),
-           $"and the fields of an ordinary document are locked in the working copy wherever the document part is kept ({main})");
-    }
-
-    // The same, in a part other than the document part: a header, found through the document's relationships.
-    string header = MakePackage(D("header.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>",
-        ("word/_rels/document.xml.rels", Rels("header", "parts/top.xml", external: false)), ("word/parts/top.xml", $"<w:hdr {wSpace}>{dateField}</w:hdr>"));
-    string headerRemote = MakePackage(D("header remote.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>",
-        ("word/_rels/document.xml.rels", Rels("header", "parts/top.hdr", external: false)), ("word/parts/top.hdr", $"<w:hdr {wSpace}>{remotePicture}</w:hdr>"));
-    Ok(Passes(header) && PartOf(Copy(header), "word/parts/top.xml").Contains("w:fldCharType=\"begin\" w:fldLock=\"true\"") && Stops(headerRemote),
-       "a field in a header is locked in the working copy and checked, wherever the header is kept");
-    // Every kind of part that can hold a field, each with one, all in one document.
-    var kinds = new[] { ("header", "hdr"), ("footer", "ftr"), ("footnotes", "footnotes"), ("endnotes", "endnotes"), ("comments", "comments"), ("glossaryDocument", "glossaryDocument") };
-    string Many(string field) => "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + string.Concat(kinds.Select((k, i) =>
-        $"<Relationship Id=\"rId{i + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{k.Item1}\" Target=\"kept/{k.Item1}.xml\"/>")) + "</Relationships>";
-    (string, string)[] PartsWith(string field, string inOnly = "") => kinds.Select(k => ($"word/kept/{k.Item1}.xml", $"<w:{k.Item2} {wSpace}>{(inOnly == "" || inOnly == k.Item1 ? field : "")}</w:{k.Item2}>"))
-        .Append(("word/_rels/document.xml.rels", Many(field))).ToArray();
-    string everyPart = MakePackage(D("every part.docx"), "word/document.xml", dateField, PartsWith(dateField));
-    string everyCopy = Passes(everyPart) ? Copy(everyPart) : "";
-    var unlocked = everyCopy == "" ? new List<string> { "(the document was refused)" }
-        : kinds.Select(k => $"word/kept/{k.Item1}.xml").Append("word/document.xml").Where(part => !PartOf(everyCopy, part).Contains("w:fldCharType=\"begin\" w:fldLock=\"true\"")).ToList();
-    Ok(unlocked.Count == 0, "every field is locked in every part the document is made of: its body, a header, a footer, the footnotes, the endnotes, the comments and the building blocks"
-        + (unlocked.Count == 0 ? "" : " - not locked in: " + string.Join(", ", unlocked)));
-    var passedOver = kinds.Where(k => !Stops(MakePackage(D($"remote in {k.Item1}.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>", PartsWith(remotePicture, k.Item1)))).Select(k => k.Item1).ToList();
-    Ok(passedOver.Count == 0, "and a field that fetches a picture is refused in each of those parts" + (passedOver.Count == 0 ? "" : " - passed in: " + string.Join(", ", passedOver)));
-
-    // An instruction split into pieces within one run, and one with a switch written hard against the field's name.
-    string OneRun(params string[] pieces) => "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>" + string.Concat(pieces.Select(p => $"<w:instrText>{p}</w:instrText>"))
-        + "</w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
-    Ok(Stops(MakePackage(D("split.docx"), "word/document.xml", OneRun(" INCLUDE", "PICTURE &quot;http://example.org/pixel.png&quot;")))
-       && Stops(MakePackage(D("split3.docx"), "word/document.xml", OneRun(" INC", "LUDEPIC", "TURE &quot;http://exam", "ple.org/pixel.png&quot;"))),
-       "a field's instruction is read whole, however many pieces it is in and wherever they lie");
-    Ok(Stops(MakePackage(D("glued.docx"), "word/document.xml", FieldRuns(" INCLUDEPICTURE\\d &quot;http://example.org/pixel.png&quot; ")))
-       && Stops(MakePackage(D("glued2.docx"), "word/document.xml", "<w:p><w:fldSimple w:instr=\"INCLUDETEXT\\! &quot;\\\\\\\\fileserver\\\\share\\\\terms.docx&quot;\"/></w:p>"))
-       && Stops(MakePackage(D("glued3.docx"), "word/document.xml", FieldRuns(" DDEAUTO\\x c:\\\\windows\\\\system32\\\\cmd.exe "))),
-       "a switch written hard against a field's name does not hide what the field is");
-
-    // A piece of another document set into this one.
-    Ok(Stops(MakePackage(D("chunk.docx"), "word/document.xml", $"<w:altChunk {rSpace} r:id=\"rId1\"/>",
-           ("word/_rels/document.xml.rels", Rels("aFChunk", "chunk.html", external: false)), ("word/chunk.html", "<html><body><p>Terms.</p><img src=\"https://example.org/pixel.png\"></body></html>"))),
-       "a document that sets in a piece of another document (altChunk), which cannot be checked, is refused");
-
-    // A relationship that calls itself a link to click, but is used as the source of a picture.
-    Ok(Stops(MakePackage(D("mislabelled.docx"), "word/document.xml", "<w:p><w:r>" + Blip("r:link=\"rId1\"") + "</w:r></w:p>", ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/pixel.png"))))
-       && Stops(MakePackage(D("mislabelled2.docx"), "word/document.xml", $"<w:p><w:r><w:pict xmlns:v=\"urn:schemas-microsoft-com:vml\" {rSpace}><v:imagedata r:href=\"rId1\"/></w:pict></w:r></w:p>",
-           ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/pixel.png"))))
-       && Passes(MakePackage(D("clicked.docx"), "word/document.xml", $"<w:p><w:hyperlink {rSpace} r:id=\"rId1\"><w:r><w:t>the page</w:t></w:r></w:hyperlink></w:p>",
-           ("word/_rels/document.xml.rels", Rels("hyperlink", "https://example.org/page")))),
-       "an address outside the document is judged by how it is used, not by what it calls itself: a 'link to click' used as a picture's source is refused, and a real link to click is not");
-
-    // Addresses that are not plainly a file on this computer.
-    var notPlain = new[]
-    {
-        "file://localhost/\\\\fileserver\\share\\a.dotx", "file:/\\\\fileserver\\share\\a.dotx", "\\??\\UNC\\fileserver\\share\\a.dotx", "file://localhost//fileserver/share/a.dotx", "h\tttp://example.org/a.dotx",
-        "\\\\?\\UNC\\fileserver\\share\\a.dotx", "\\\\.\\C:\\a.dotx", "file://127.0.0.1/C:/a.dotx", "C:a.dotx", "ht\ntp://example.org/a", " \u00A0https://example.org/a", "file:///%5C%5Cfileserver/share/a.dotx", "mailto:someone@example.org",
+        "Type type = Type.GetTypeFromProgID(\"Word.Application\");", "foreach (var p in Process.GetProcessesByName(\"WINWORD\")) p.Kill();", "Process.Start(\"winword.exe\", path);",
+        "Process.Start(new ProcessStartInfo(\"soffice.exe\", path));", "System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });",
+        "using var office = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key);", "dynamic doc = app.Documents.Open(path);", "[DllImport(\"kernel32.dll\")]", "<COMReference Include=\"Microsoft.Office.Interop.Word\" />",
+        "var word = Activator.CreateInstance(type);", "using System.Runtime.InteropServices;",
     };
-    var stillRead = notPlain.Where(a => !WordCheck.IsRemote(a, _ => false)).ToList();
-    Ok(stillRead.Count == 0, "an address is taken to be on this computer only when it is a plain path or a plain file:/// address" + (stillRead.Count == 0 ? "" : " - taken as local: " + string.Join(" | ", stillRead.Select(a => a.Replace("\t", "<tab>").Replace("\n", "<newline>")))));
-    Ok(!WordCheck.IsRemote("C:\\Templates\\Letter.dotx", _ => false) && !WordCheck.IsRemote("file:///C:/Templates/Letter.dotx", _ => false) && !WordCheck.IsRemote("file:///C:\\Templates\\Letter%20two.dotx", _ => false)
-       && !WordCheck.IsRemote("media/image1.png", _ => false) && !WordCheck.IsRemote("..\\Pictures\\seal.png", _ => false),
-       "and the plain ones are still allowed: a drive letter, file:///, and a path beside the document");
-
-    // An object linked to another file, written the newer way.
-    string linkedNew = MakePackage(D("objectlink.docx"), "word/document.xml",
-        $"<w:p><w:r><w:object {rSpace}><w:objectLink w:drawAspect=\"content\" r:id=\"rId1\" w:progId=\"Excel.Sheet.12\" w:shapeId=\"_x0000_i1025\" w:updateMode=\"always\"/></w:object></w:r></w:p>",
-        ("word/_rels/document.xml.rels", Rels("oleObject", "file:///C:\\Books\\ledger.xlsx")));
-    bool saysLocked; try { saysLocked = WordCheck.Inspect(linkedNew).Notes.Any(n => n.Contains("locked in the working copy")); } catch (ToolException) { saysLocked = false; }
-    string linkedBody = Stops(linkedNew) ? "" : PartOf(Copy(linkedNew), "word/document.xml");
-    Ok(Stops(linkedNew) || (!linkedBody.Contains("w:updateMode=\"always\"") && linkedBody.Contains("w:updateMode=\"onCall\"") && linkedBody.Contains("w:lockedField=\"true\"")),
-       "an object linked to another file, written the newer way (objectLink), is either refused or truly locked in the working copy");
-    Ok(Stops(linkedNew) || !saysLocked || (!linkedBody.Contains("w:updateMode=\"always\"") && linkedBody.Contains("w:lockedField=\"true\"")),
-       "and the log says such an object was locked only when it was");
-
-    // Requests to bring fields up to date that the document itself carries.
-    string asks = MakePackage(D("asks.docx"), "word/document.xml",
-        "<w:p><w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText> DATE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1 December 2026</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
-        + "<w:p><w:fldSimple w:instr=\" TIME \" w:dirty=\"1\"><w:r><w:t>9:30</w:t></w:r></w:fldSimple></w:p>",
-        ("word/_rels/document.xml.rels", Rels("settings", "settings.xml", external: false)),
-        ("word/settings.xml", $"<w:settings {wSpace}><w:zoom w:percent=\"100\"/><w:updateFields w:val=\"true\"/><w:defaultTabStop w:val=\"720\"/></w:settings>"));
-    string asksCopy = Stops(asks) ? "" : Copy(asks);
-    Ok(asksCopy.Length > 0 && !PartOf(asksCopy, "word/settings.xml").Contains("updateFields") && PartOf(asksCopy, "word/settings.xml").Contains("w:defaultTabStop") && PartOf(asksCopy, "word/settings.xml").Contains("w:zoom"),
-       "a request in the document's settings to bring every field up to date on opening is left out of the working copy, and the other settings are kept");
-    Ok(asksCopy.Length > 0 && !PartOf(asksCopy, "word/document.xml").Contains("w:dirty") && PartOf(asksCopy, "word/document.xml").Contains("w:instr=\" TIME \" w:fldLock=\"true\""),
-       "a mark on a field asking for it to be brought up to date is left out of the working copy too");
-
-    // Anything the check does not understand is refused, not passed.
-    string bare = D("no kinds.docx");
-    using (var zip = new System.IO.Compression.ZipArchive(new FileStream(bare, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create))
-    {
-        using (var s = new StreamWriter(zip.CreateEntry("[Content_Types].xml").Open())) s.Write("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>");
-        using (var s = new StreamWriter(zip.CreateEntry("word/document.xml").Open())) s.Write($"<w:document {wSpace}><w:body><w:p/></w:body></w:document>");
-    }
-    Ok(Stops(bare) && Stops(MakePackage(D("unknown part.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>",
-           ("word/_rels/document.xml.rels", Rels("mystery", "mystery.bin", external: false)), ("word/mystery.bin", "x"))),
-       "a document whose document part cannot be found through its own list of parts, or which uses a kind of part the check does not know, is refused");
+    var missed = wouldBeCaught.Where(l => Offences(new[] { ("invented.cs", l) }).Count == 0).ToList();
+    Ok(missed.Count == 0, "the check would catch each of eleven invented lines that start a program, drive Word, or read the registry" + (missed.Count == 0 ? "" : " - missed: " + string.Join(" | ", missed)));
 }
 
-// ------------------------------------------------------------------ converting Word documents
-Console.WriteLine("--- converting Word documents to PDF ---");
+Console.WriteLine("--- the convert command's own work: folders, logs, and what a stopped run leaves ---");
 {
     var engine = new FakeEngine();
     string dir = Path.Combine(root, "convert");
     Directory.CreateDirectory(dir);
     Directory.CreateDirectory(Path.Combine(dir, "older"));
-    MakeDocx(Path.Combine(dir, "2 Letter to the agent.docx"));
-    MakeDocx(Path.Combine(dir, "1 Statement draft.docm"));
-    MakeDocx(Path.Combine(dir, "older", "3 Notice.docx"));
+    MakeEmail(Path.Combine(dir, "2 Letter to the agent.eml"), "Letter to the agent");
+    MakeEmail(Path.Combine(dir, "1 Statement draft.eml"), "Statement draft");
+    MakeEmail(Path.Combine(dir, "older", "3 Notice.eml"), "Notice");
     File.WriteAllText(Path.Combine(dir, "~$Letter to the agent.docx"), "lock");
     File.WriteAllText(Path.Combine(dir, "4 Receipt.pdf"), "pages: 595x842");
     var before = Hashes(dir);
-    var word = new FakeWord();
+    var mail = new FakeMail();
     var when = new DateTime(2026, 12, 4, 9, 30, 0);
-    var res = Converter.Run(new[] { dir }, engine, word, now: when);
+    var options = new ConvertOptions(TimeZone: "UTC");
+    var res = Converter.Run(new[] { dir }, engine, options, when, mail);
     string outDir = Path.Combine(dir, "Converted to PDF 2026-12-04 0930");
     string log = string.Join("\n", res.Log);
-    Ok(res.ExitCode == 0 && res.OutputFolder == outDir && File.Exists(Path.Combine(outDir, "2 Letter to the agent (from docx).pdf")) && File.Exists(Path.Combine(outDir, "1 Statement draft (from docm).pdf")),
-       "the Word documents in a folder are converted into a new 'Converted to PDF' folder, each PDF named for where it came from");
-    Ok(word.Opened.SequenceEqual(new[] { "1 Statement draft.docm", "2 Letter to the agent.docx" }), "other files, Word's lock files and folders inside are left alone");
-    Ok(File.ReadAllLines(Path.Combine(outDir, "Conversion log.txt")).SequenceEqual(res.Log) && log.Contains("source fingerprint (SHA-256): " + before[Path.Combine(dir, "2 Letter to the agent.docx")])
-       && log.Contains("-> 2 Letter to the agent (from docx).pdf (2 page(s))  " + Builder.Sha256(Path.Combine(outDir, "2 Letter to the agent (from docx).pdf"))) && log.Contains("with macros off. None of Word's own settings was changed."),
-       "a conversion log records each source's fingerprint, the PDF's page count and fingerprint, and how Word was used");
+    Ok(res.ExitCode == 0 && res.OutputFolder == outDir && File.Exists(Path.Combine(outDir, "2 Letter to the agent (from eml).pdf")) && File.Exists(Path.Combine(outDir, "1 Statement draft (from eml).pdf")),
+       "the emails in a folder are converted into a new 'Converted to PDF' folder, each PDF named for where it came from");
+    Ok(mail.Titles.SequenceEqual(new[] { "Statement draft", "Letter to the agent" }), "other files, Word's lock files and folders inside are left alone");
+    Ok(File.ReadAllLines(Path.Combine(outDir, "Conversion log.txt")).SequenceEqual(res.Log) && log.Contains("source fingerprint (SHA-256): " + before[Path.Combine(dir, "2 Letter to the agent.eml")])
+       && log.Contains("-> 2 Letter to the agent (from eml).pdf (1 page(s))  " + Builder.Sha256(Path.Combine(outDir, "2 Letter to the agent (from eml).pdf"))),
+       "a conversion log records each source's fingerprint, and the PDF's page count and fingerprint");
     Ok(before.SequenceEqual(Hashes(dir)) && log.Contains("Converted: 2.  Not converted: 0."), "no source file was changed");
     var firstConversion = Directory.GetFiles(outDir).ToDictionary(f => f, Builder.Sha256);
-    var again = Converter.Run(new[] { dir }, engine, word, now: when);
+    var again = Converter.Run(new[] { dir }, engine, options, when, mail);
     Ok(again.OutputFolder == outDir + " (2)" && firstConversion.Count == 3 && Directory.GetFiles(outDir).Length == 3 && firstConversion.All(f => File.Exists(f.Key) && Builder.Sha256(f.Key) == f.Value)
        && Directory.GetFiles(again.OutputFolder!).Length == 3,
        "a second run makes a new folder, and every file of the first run is byte for byte as it was");
-    word.Opened.Clear();
-    Ok(Converter.Run(new[] { dir }, engine, word, new ConvertOptions(Recursive: true), when).ExitCode == 0 && word.Opened.SequenceEqual(new[] { "1 Statement draft.docm", "2 Letter to the agent.docx", "3 Notice.docx" }),
-       "folders inside are included when asked, but never an earlier 'Converted to PDF' folder");
-
-    string odd = Path.Combine(root, "convert odd");
-    Directory.CreateDirectory(odd);
-    File.WriteAllText(Path.Combine(odd, "Old letter.doc"), "x");
-    File.WriteAllText(Path.Combine(odd, "Old note.rtf"), "x");
-    res = Converter.Run(new[] { odd }, engine, word, now: when);
-    log = string.Join("\n", res.Log);
-    Ok(res.ExitCode == 1 && LoneLog(res, odd) && Besides(odd) == 2 && !Directory.GetDirectories(odd).Any() && log.Contains("'.doc' files are not converted") && log.Contains("'.rtf' files are not converted") && log.Contains("save it as a Word Document (.docx)"),
-       "a .doc or .rtf file is not converted: the message says to save it as .docx first, and nothing is left but the log, as one file beside the sources");
-    MakeDocx(Path.Combine(odd, "Linked.docx"), parts: ("word/_rels/settings.xml.rels", Rels("attachedTemplate", "https://example.org/letterhead.dotx")));
-    MakeDocx(Path.Combine(odd, "Plain.docx"));
-    word.Opened.Clear();
-    res = Converter.Run(new[] { odd }, engine, word, now: when);
-    log = string.Join("\n", res.Log);
-    Ok(res.ExitCode == 1 && res.OutputFolder != null && word.Opened.SequenceEqual(new[] { "Plain.docx" }) && log.Contains("NOT CONVERTED: the document links to a template kept on the internet")
-       && Directory.GetFiles(res.OutputFolder).Select(Path.GetFileName).OrderBy(f => f).SequenceEqual(new[] { "Conversion log.txt", "Plain (from docx).pdf" }),
-       "a document that would make Word fetch something is never handed to Word; the others are still converted, and the log says which was not");
-
-    // Word is never given the source itself, but a copy in which every field is locked, so that a date stays as it was saved.
-    string linkedDir = Path.Combine(root, "convert linked");
-    Directory.CreateDirectory(linkedDir);
-    const string office = "xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
-    string linkedDoc = MakeDocx(Path.Combine(linkedDir, "Linked.docx"),
-        "<w:p><w:r>" + Blip("r:embed=\"rId2\" r:link=\"rId1\"") + Blip("r:link=\"rId3\"") + "</w:r>"
-        + $"<w:r><w:pict {office}><v:imagedata r:id=\"rId4\" r:href=\"rId5\"/></w:pict></w:r>"
-        + $"<w:r><w:object {office}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId6\" UpdateMode=\"Always\"><o:LinkType>Picture</o:LinkType><o:LockedField>false</o:LockedField><o:FieldCodes>\\a</o:FieldCodes></o:OLEObject></w:object></w:r>"
-        + $"<w:r><w:object {office}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId7\"><o:LinkType>Picture</o:LinkType><o:FieldCodes>\\a</o:FieldCodes></o:OLEObject></w:object></w:r>"
-        + $"<w:r><w:object {office}><o:OLEObject Type=\"Link\" ProgID=\"Excel.Sheet.12\" r:id=\"rId8\" UpdateMode=\"Always\"/></w:object></w:r>"
-        + $"<w:r><w:object {office}><o:OLEObject Type=\"Embed\" ProgID=\"Excel.Sheet.12\" r:id=\"rId9\"><o:LockedField>false</o:LockedField></o:OLEObject></w:object></w:r></w:p>");
-    string linkedPrint = Builder.Sha256(linkedDoc);
-    var linkedWord = new FakeWord();
-    var linkedRes = Converter.Run(new[] { linkedDoc }, engine, linkedWord, new ConvertOptions(WorkRoot: Path.Combine(root, "working copies linked")), when);
-    string lb = linkedWord.LastBody;
-    Ok(linkedRes.ExitCode == 0 && !lb.Contains("r:link=\"rId1\"") && lb.Contains("r:embed=\"rId2\"") && !lb.Contains("r:href") && lb.Contains("r:id=\"rId4\"") && lb.Contains("r:link=\"rId3\""),
-       "in the working copy a picture that is both kept and linked loses its link, so the kept copy is shown; a picture that is only linked is left as it is");
-    Ok(lb.Split("UpdateMode=\"OnCall\"").Length == 4 && !lb.Contains("UpdateMode=\"Always\"") && lb.Split("<o:LockedField>true</o:LockedField>").Length == 4
-       && lb.Contains("<o:LinkType>Picture</o:LinkType><o:LockedField>true</o:LockedField><o:FieldCodes>\\a</o:FieldCodes></o:OLEObject>")
-       && lb.Contains("r:id=\"rId8\" UpdateMode=\"OnCall\"><o:LockedField>true</o:LockedField></o:OLEObject>"),
-       "in the working copy every object linked to another file is locked and set to be brought up to date only when asked, whether or not it said anything on the point before");
-    Ok(lb.Contains("<o:OLEObject Type=\"Embed\" ProgID=\"Excel.Sheet.12\" r:id=\"rId9\"><o:LockedField>false</o:LockedField></o:OLEObject>") && Builder.Sha256(linkedDoc) == linkedPrint,
-       "an object kept inside the document is left exactly as it was, and so is the source");
-    string dated = Path.Combine(root, "convert dated");
-    Directory.CreateDirectory(dated);
-    string datedDoc = MakeDocx(Path.Combine(dated, "Dated letter.docx"), "<w:p><w:r><w:t xml:space=\"preserve\">Written  on </w:t></w:r></w:p>" + FieldRuns(" DATE \\@ &quot;d MMMM yyyy&quot; ")
-        + "<w:p><w:fldSimple w:instr=\" TIME \" w:fldLock=\"false\"><w:r><w:t>9:30 &amp; later</w:t></w:r></w:fldSimple></w:p>");
-    string datedPrint = Builder.Sha256(datedDoc);
-    var datedWord = new FakeWord();
-    string workRoot = Path.Combine(root, "working copies");
-    res = Converter.Run(new[] { datedDoc }, engine, datedWord, new ConvertOptions(WorkRoot: workRoot), when);
-    Ok(res.ExitCode == 0 && datedWord.Opened.SequenceEqual(new[] { "Dated letter.docx" }) && datedWord.LastBody.Contains("<w:fldChar w:fldCharType=\"begin\" w:fldLock=\"true\" />")
-       && datedWord.LastBody.Contains("<w:fldSimple w:instr=\" TIME \" w:fldLock=\"true\">"),
-       "Word is handed a working copy in which every field is locked, so a date shows what was last saved, not the day of conversion");
-    Ok(datedWord.LastBody.Contains("<w:t xml:space=\"preserve\">Written  on </w:t>") && datedWord.LastBody.Contains("9:30 &amp; later") && datedWord.LastBody.Contains(" DATE \\@ \"d MMMM yyyy\" "),
-       "the rest of the copy is the document exactly, spaces included");
-    Ok(Builder.Sha256(datedDoc) == datedPrint && Directory.GetFiles(dated).Length == 1 && Directory.GetFiles(res.OutputFolder!).Length == 2
-       && datedWord.LastPath.StartsWith(workRoot) && !Directory.Exists(workRoot),
-       "the source is untouched; the working copy is kept apart from the documents and is gone, folder and all, once Word has finished");
-    string datedLog = string.Join("\n", res.Log);
-    Ok(datedLog.Contains("made from a working copy of the document, not from the document itself") && datedLog.Contains("Every field in the copy was locked first, because Word otherwise fills in a date field with today's date")
-       && datedLog.Contains("was deleted afterwards") && !datedLog.Contains("CHECK"),
-       "the conversion log says the PDF was made from a copy with its fields locked, why, and that the copy was deleted");
-
-    // A computer without Word, and a Word that never finishes.
-    var noWord = new FakeWord { Installed = false };
-    res = Converter.Run(new[] { datedDoc }, engine, noWord, new ConvertOptions(WorkRoot: workRoot), when);
-    Ok(res.ExitCode == 1 && LoneLog(res, dated) && Besides(dated) == 1 && noWord.Opened.Count == 0 && !Directory.Exists(workRoot) && Directory.GetDirectories(dated).Length == 1
-       && string.Join("\n", res.Log).Contains("NOT CONVERTED: Microsoft Word is not installed on this computer, so Word documents cannot be converted"),
-       "on a computer without Word the message says so plainly, and nothing is made but the log, not even a working copy");
-    var stuck = new FakeWord { Hang = true };
-    res = Converter.Run(new[] { datedDoc }, engine, stuck, new ConvertOptions(WordTimeLimit: TimeSpan.FromMilliseconds(300), WorkRoot: workRoot), when);
-    Ok(res.ExitCode == 1 && stuck.Abandoned == 1 && string.Join("\n", res.Log).Contains("NOT CONVERTED: Word did not finish within 0.3 second(s), so it was closed"),
-       "a Word that does not finish within the time limit is closed, and the message says so");
-    Ok(LoneLog(res, dated) && Besides(dated) == 1 && Directory.GetDirectories(dated).Length == 1 && !Directory.Exists(workRoot) && Builder.Sha256(datedDoc) == datedPrint,
-       "and it leaves nothing behind but the log: no half-made PDF, no working copy, and the source as it was");
+    MakeEmail(Path.Combine(outDir, "9 Left in an earlier output folder.eml"), "Left in an earlier output folder");
+    mail.Titles.Clear();
+    Ok(Converter.Run(new[] { dir }, engine, options with { Recursive = true }, when, mail).ExitCode == 0 && mail.Titles.SequenceEqual(new[] { "Statement draft", "Letter to the agent", "Notice" }),
+       "folders inside are included when asked, but never an earlier 'Converted to PDF' folder, even one that holds an email");
 
     // A run that was stopped before it could tidy up: the next run removes what it left, but never touches a run still going.
+    string workRoot = Path.Combine(root, "working folders");
+    string one = Path.Combine(dir, "1 Statement draft.eml");
+    res = Converter.Run(new[] { one }, engine, options with { WorkRoot = workRoot }, when, new FakeMail());
+    Ok(res.ExitCode == 0 && !Directory.Exists(workRoot), "the working folder an email's PDF is made in is kept apart from the documents and is gone, folder and all, once the email is done");
     string leftBehind = Path.Combine(workRoot, "stopped run"), stillGoing = Path.Combine(workRoot, "live run");
     Directory.CreateDirectory(leftBehind); Directory.CreateDirectory(stillGoing);
-    File.WriteAllText(Path.Combine(leftBehind, "in use"), ""); File.WriteAllText(Path.Combine(leftBehind, "Client letter.docx"), "left behind");
-    File.WriteAllText(Path.Combine(stillGoing, "Other letter.docx"), "in use");
+    File.WriteAllText(Path.Combine(leftBehind, "in use"), ""); File.WriteAllText(Path.Combine(leftBehind, "Client email (from eml).pdf"), "left behind");
+    File.WriteAllText(Path.Combine(stillGoing, "Other email (from eml).pdf"), "in use");
     using (new FileStream(Path.Combine(stillGoing, "in use"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
     {
-        Converter.Run(new[] { datedDoc }, engine, new FakeWord(), new ConvertOptions(WorkRoot: workRoot), when);
-        Ok(!Directory.Exists(leftBehind) && File.Exists(Path.Combine(stillGoing, "Other letter.docx")), "a working copy left by a run that was stopped part-way is removed by the next run; one belonging to a run still going is left alone");
+        Converter.Run(new[] { one }, engine, options with { WorkRoot = workRoot }, when, new FakeMail());
+        Ok(!Directory.Exists(leftBehind) && File.Exists(Path.Combine(stillGoing, "Other email (from eml).pdf")), "a working folder left by a run that was stopped part-way is removed by the next run; one belonging to a run still going is left alone");
     }
     WorkFolder.Sweep(workRoot);
-    Ok(!Directory.Exists(workRoot), "once nothing is in use, the folder for working copies is gone altogether");
+    Ok(!Directory.Exists(workRoot), "once nothing is in use, the place for working folders is gone altogether");
 
-    string marked = Path.Combine(root, "convert marked");
-    Directory.CreateDirectory(marked);
-    MakeDocx(Path.Combine(marked, "Draft.docx"));
-    var tracked = new FakeWord { Revisions = 3, Comments = 1 };
-    res = Converter.Run(new[] { marked }, engine, tracked, now: when);
-    Ok(res.ExitCode == 1 && LoneLog(res, marked) && Besides(marked) == 1 && !Directory.GetDirectories(marked).Any() && string.Join("\n", res.Log).Contains("still has 3 tracked change(s) and 1 comment(s)"), "a document with tracked changes or comments is refused, with the numbers");
-    res = Converter.Run(new[] { marked }, engine, tracked, new ConvertOptions(WordMarkupAsFinal: true), when);
-    Ok(res.ExitCode == 0 && string.Join("\n", res.Log).Contains("CHECK THIS FILE: 3 tracked change(s) and 1 comment(s) were present"), "unless that is asked for, when the log says to check the file");
-    res = Converter.Run(new[] { marked }, engine, new FakeWord { FailPartWay = true }, now: when.AddMinutes(1));
-    Ok(res.ExitCode == 1 && LoneLog(res, marked) && Besides(marked) == 1 && !Directory.Exists(Path.Combine(marked, "Converted to PDF 2026-12-04 0931")) && string.Join("\n", res.Log).Contains("NOT CONVERTED: Word reported"),
+    string failing = Path.Combine(root, "convert failing");
+    Directory.CreateDirectory(failing);
+    MakeEmail(Path.Combine(failing, "Draft.eml"), "Draft");
+    res = Converter.Run(new[] { failing }, engine, options, when.AddMinutes(1), new FakeMail { FailPartWay = true });
+    Ok(res.ExitCode == 1 && LoneLog(res, failing) && Besides(failing) == 1 && !Directory.Exists(Path.Combine(failing, "Converted to PDF 2026-12-04 0931")) && string.Join("\n", res.Log).Contains("NOT CONVERTED: the email's page could not be drawn (test)"),
        "a conversion that fails part-way leaves no half-made PDF and no folder behind: only the log, as one file beside the source");
-    Ok(string.Join("\n", Converter.Run(new[] { marked }, engine, null, now: when.AddMinutes(2)).Log).Contains("only by the Windows program"), "without Word to drive, the message says so plainly");
 
-    // The command line: a dragged document is converted; a dragged folder still only makes a list, and names what needs converting.
-    string drag = Path.Combine(root, "convert drag");
-    Directory.CreateDirectory(drag);
-    MakeDocx(Path.Combine(drag, "Letter.docx"));
-    File.WriteAllText(Path.Combine(drag, "Old letter.doc"), "x");
-    File.WriteAllText(Path.Combine(drag, "1 Lease.pdf"), "pages: 595x842");
+    // The command line: a dragged email is converted and its folder handed to be opened.
     var sw = new StringWriter();
     string opened = "";
-    int code = Cli.Run(new[] { Path.Combine(drag, "Letter.docx") }, engine, sw, f => opened = f, null, new FakeWord());
-    Ok(code == 0 && Directory.Exists(opened) && Directory.GetFiles(opened, "Letter (from docx).pdf").Length == 1 && sw.ToString().Contains("Check each PDF against its original"),
-       "dragging a Word document converts it and hands the new folder to be opened");
-    sw = new StringWriter();
-    code = Cli.Run(new[] { drag }, engine, sw, null, null, new FakeWord());
-    var listed = JobReader.Read(Path.Combine(drag, "Bundle list.xlsx"));
-    Ok(code == 0 && listed.Annexures.Select(a => a.File).SequenceEqual(new[] { "1 Lease.pdf" }) && Directory.GetDirectories(drag).Length == 1
-       && sw.ToString().Contains("  Letter.docx") && sw.ToString().Contains("  Old letter.doc") && sw.ToString().Contains("saved as a Word Document (.docx)"),
-       "dragging a folder converts nothing: it makes the list and names the files that need converting first");
-    sw = new StringWriter();
-    code = Cli.Run(new[] { "convert", drag, "--word-markup-as-final" }, engine, sw, null, null, new FakeWord { Revisions = 1 });
-    Ok(code == 1 && sw.ToString().Contains("CHECK THIS FILE: 1 tracked change(s)") && sw.ToString().Contains("Converted: 1.  Not converted: 1."), "'convert' takes a folder, and the option for tracked changes");
-    Ok(Cli.Run(new[] { "convert", drag, "--no-such-option" }, engine, new StringWriter()) == 2 && Cli.Run(new[] { "convert" }, engine, new StringWriter()) == 2, "'convert' with nothing to convert, or an option it does not know, shows the instructions");
+    int code = Cli.Run(new[] { Path.Combine(failing, "Draft.eml") }, engine, sw, f => opened = f, null, new FakeMail());
+    Ok(code == 0 && Directory.Exists(opened) && Directory.GetFiles(opened, "Draft (from eml).pdf").Length == 1 && sw.ToString().Contains("Check each PDF against its original"),
+       "dragging an email converts it and hands the new folder to be opened");
 
-    // A converted PDF that goes into a bundle is pointed out in the build log.
+    // A converted PDF that goes into a bundle is pointed out in the build log. One made from a Word document by an earlier converter is named the same way.
     string used = MakeJob("converted", annexures: new[] { new object?[] { "A", "Letter", "Letter (from docx).pdf", "", "" }, new object?[] { "B", "Email", "Email to the agent (from eml) (2).pdf", "", "" }, new object?[] { "C", "Quote", "b.pdf", "", "" } });
     foreach (var f in new[] { "Letter (from docx).pdf", "Email to the agent (from eml) (2).pdf" }) File.WriteAllText(Path.Combine(Path.GetDirectoryName(used)!, f), "pages: 595x842");
     var built = Builder.Run(used, engine);
@@ -1641,17 +1406,16 @@ Console.WriteLine("--- converting emails ---");
     File.WriteAllBytes(Path.Combine(dir, "2 Reply from the agent.msg"), new MsgMaker().Text(0x0037, "Re: Repair to the front door").Text(0x0C1A, "Maria Example").Text(0x0C1E, "SMTP").Text(0x0C1F, "maria@example.net")
         .Text(0x1000, "Dear Alex,\r\n\r\nWe will send a locksmith on Monday.\r\n\r\nMaria").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\nSubject: Re: Repair to the front door\r\n")
         .Recipient(1, "Alex Sample", "alex.sample@example.org").Build());
-    MakeDocx(Path.Combine(dir, "3 Letter.docx"));
+    MakeLetter(Path.Combine(dir, "3 Letter.docx"));
     var before = Hashes(dir);
     var when = new DateTime(2026, 12, 4, 9, 30, 0);
     var mail = new FakeMail();
-    var word = new FakeWord();
-    var res = Converter.Run(new[] { dir }, engine, word, new ConvertOptions(TimeZone: "Australia/Sydney"), when, mail);
+    var res = Converter.Run(new[] { dir }, engine, new ConvertOptions(TimeZone: "Australia/Sydney"), when, mail);
     string outDir = Path.Combine(dir, "Converted to PDF 2026-12-04 0930"), log = string.Join("\n", res.Log);
     string attDir = Path.Combine(outDir, "1 Door repair (from eml) - attachments");
-    Ok(res.ExitCode == 0 && File.Exists(Path.Combine(outDir, "1 Door repair (from eml).pdf")) && File.Exists(Path.Combine(outDir, "2 Reply from the agent (from msg).pdf")) && File.Exists(Path.Combine(outDir, "3 Letter (from docx).pdf"))
-       && log.Contains("Converted: 3.  Not converted: 0.") && word.Opened.Count == 1 && mail.Titles.SequenceEqual(new[] { "Repair to the front door", "Re: Repair to the front door" }),
-       "emails (.eml and .msg) in a folder are converted alongside its Word documents, each PDF named for where it came from");
+    Ok(res.ExitCode == 1 && File.Exists(Path.Combine(outDir, "1 Door repair (from eml).pdf")) && File.Exists(Path.Combine(outDir, "2 Reply from the agent (from msg).pdf")) && !Directory.GetFiles(outDir).Any(f => f.Contains("3 Letter"))
+       && log.Contains("Converted: 2.  Not converted: 1.") && log.Contains("3 Letter.docx\n  NOT CONVERTED: " + Converter.WordAdvice) && mail.Titles.SequenceEqual(new[] { "Repair to the front door", "Re: Repair to the front door" }),
+       "emails (.eml and .msg) in a folder are converted, each PDF named for where it came from; a Word document among them is named as not converted, and nothing is made of it");
     Ok(before.SequenceEqual(Hashes(dir)) && log.Contains("source fingerprint (SHA-256): " + before[Path.Combine(dir, "1 Door repair.eml")])
        && log.Contains("-> 1 Door repair (from eml).pdf (1 page(s))  " + Builder.Sha256(Path.Combine(outDir, "1 Door repair (from eml).pdf"))),
        "no email was changed, and the log records each one's fingerprint and its PDF's");
@@ -1669,7 +1433,7 @@ Console.WriteLine("--- converting emails ---");
        "the Sent line shows the time in the chosen zone with the Date header as recorded beneath it, and the log names the zone and who chose it");
     Ok(Directory.GetFiles(attDir).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "Quote- locksmith.pdf", "notes (2).txt", "notes.txt" })
        && File.ReadAllBytes(Path.Combine(attDir, "Quote- locksmith.pdf")).SequenceEqual(quote) && File.ReadAllText(Path.Combine(attDir, "notes (2).txt")).Trim() == "Second notes."
-       && Directory.GetDirectories(outDir).Length == 1 && Directory.GetFiles(outDir).Length == 4 && Directory.GetFileSystemEntries(dir).Length == before.Count + 1,
+       && Directory.GetDirectories(outDir).Length == 1 && Directory.GetFiles(outDir).Length == 3 && Directory.GetFileSystemEntries(dir).Length == before.Count + 1,
        "attachments are saved as they are in a folder beside the PDF, under names made safe, with nothing written anywhere else; the picture drawn in the body is not among them");
     Ok(log.Contains("Attachments, saved as they are (not converted) in '1 Door repair (from eml) - attachments':")
        && log.Contains($"1. Quote- locksmith.pdf  (19 bytes)  {Builder.Sha256(Path.Combine(attDir, "Quote- locksmith.pdf"))}  [named '..\\..\\Quote: locksmith.pdf' in the email]")
@@ -1687,7 +1451,7 @@ Console.WriteLine("--- converting emails ---");
     File.WriteAllBytes(Path.Combine(nested, "Forwarded.msg"), new MsgMaker().Text(0x0037, "Forwarding the earlier email").Text(0x1000, "See attached.").AttachedMessage("Earlier: the bond", kept).Attachment("Lease.pdf", quote, "application/pdf").Build());
     File.WriteAllBytes(Path.Combine(nested, "Only an email inside.msg"), new MsgMaker().Text(0x0037, "Nothing else attached").Text(0x1000, "See attached.").AttachedMessage("Earlier: the bond", kept).Build());
     var nestedMail = new FakeMail();
-    var nestedRes = Converter.Run(new[] { nested }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, nestedMail);
+    var nestedRes = Converter.Run(new[] { nested }, engine, new ConvertOptions(TimeZone: "UTC"), when, nestedMail);
     string nestedLog = string.Join("\n", nestedRes.Log), nestedOut = nestedRes.OutputFolder!;
     Ok(nestedRes.ExitCode == 0 && nestedMail.Lines(0).Contains("Attachments (2):\n1. Lease.pdf (19 bytes)\n2. Earlier: the bond (an attached email, not extracted: it is in the original email only)")
        && nestedMail.Lines(1).Contains("Attachments (1):\n1. Earlier: the bond (an attached email, not extracted: it is in the original email only)"),
@@ -1701,28 +1465,28 @@ Console.WriteLine("--- converting emails ---");
        && Directory.GetFiles(root, "*.msg", SearchOption.AllDirectories).All(f => !f.StartsWith(nestedOut)),
        "nothing of the attached email is written out: no .msg file is made, and an email with only an attached email gets no attachments folder");
 
-    var lossy = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(TimeZone: "+08:00"), when.AddMinutes(1), new FakeMail { Drop = "lock." });
+    var lossy = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, new ConvertOptions(TimeZone: "+08:00"), when.AddMinutes(1), new FakeMail { Drop = "lock." });
     string lossyLog = string.Join("\n", lossy.Log);
     Ok(lossyLog.Contains("  NOT CONVERTED: the text check failed") && lossy.ExitCode == 1 && lossy.OutputFolder == null && !lossyLog.Contains("Text check: all")
        && lossyLog.Contains("the email has 'rontdoorstilldoesnotlock.") && lossyLog.Contains("time zone 'UTC+08:00 (a fixed offset, with no daylight saving)'"),
        "a PDF that does not give back every word is not handed over: the file is listed as not converted, and the log says where the text differs");
-    var none = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(2), new FakeMail { Draws = false });
+    var none = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(2), new FakeMail { Draws = false });
     string noneLog = string.Join("\n", none.Log);
     Ok(noneLog.Contains("CHECK THIS FILE: 1 picture(s) inside the email are of a kind this program cannot draw") && Directory.GetFiles(Path.Combine(none.OutputFolder!, "1 Door repair (from eml) - attachments")).Length == 4,
        "a picture inside the email that cannot be drawn is saved with the attachments, and the log says to check");
     int mailFolders = Directory.GetDirectories(dir).Length, mailFiles = Besides(dir);
-    var partWay = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, new ConvertOptions(WorkRoot: Path.Combine(root, "mail work")), when.AddMinutes(3), new FakeMail { FailPartWay = true });
+    var partWay = Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, new ConvertOptions(WorkRoot: Path.Combine(root, "mail work")), when.AddMinutes(3), new FakeMail { FailPartWay = true });
     Ok(partWay.ExitCode == 1 && string.Join("\n", partWay.Log).Contains("NOT CONVERTED: the email's page could not be drawn (test).") && !Directory.Exists(Path.Combine(root, "mail work"))
        && LoneLog(partWay, dir) && Directory.GetDirectories(dir).Length == mailFolders && Besides(dir) == mailFiles,
        "an email that fails part-way leaves no half-made PDF, no attachments, no folder, and no working files behind: only the log, as one file beside the sources");
-    Ok(string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, null, now: when.AddMinutes(4)).Log).Contains("emails can be turned into PDFs only by the Windows program")
-       && string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "2 Reply from the agent.msg") }, engine, null, now: when.AddMinutes(5), mail: new FakeMail()).Log).Contains("(this computer's time zone; UTC"),
+    Ok(string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "1 Door repair.eml") }, engine, now: when.AddMinutes(4)).Log).Contains("emails can be turned into PDFs only by the Windows program")
+       && string.Join("\n", Converter.Run(new[] { Path.Combine(dir, "2 Reply from the agent.msg") }, engine, now: when.AddMinutes(5), mail: new FakeMail()).Log).Contains("(this computer's time zone; UTC"),
        "without the Windows program to draw the page the message says so plainly; with no zone chosen, the log says the computer's own was used");
     string notMail = Path.Combine(root, "not an email");
     Directory.CreateDirectory(notMail);
     File.WriteAllText(Path.Combine(notMail, "Empty.eml"), "");
     File.WriteAllBytes(Path.Combine(notMail, "Not a message.msg"), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 });
-    var bad = Converter.Run(new[] { notMail }, engine, null, now: when, mail: new FakeMail());
+    var bad = Converter.Run(new[] { notMail }, engine, now: when, mail: new FakeMail());
     Ok(bad.ExitCode == 1 && string.Join("\n", bad.Log).Contains("Converted: 0.  Not converted: 2.") && !string.Join("\n", bad.Log).Contains("unexpected"), "a file that is an email in name only is refused with a plain message");
 
     // The command line, dragging, and the service's defaults.
@@ -1738,23 +1502,23 @@ Console.WriteLine("--- converting emails ---");
     var sw = new StringWriter();
     string opened = "";
     var dragged = new FakeMail();
-    int code = Cli.Run(new[] { one }, engine, sw, f => opened = f, prog, null, dragged);
+    int code = Cli.Run(new[] { one }, engine, sw, f => opened = f, prog, dragged);
     Ok(code == 0 && Directory.GetFiles(opened, "2 Reply from the agent (from msg).pdf").Length == 1 && sw.ToString().Contains("time zone 'Australia/Perth' (set in your service's defaults spreadsheet; UTC+08:00)")
        && dragged.Lines(0).Contains("Sent: 3 December 2026, 2:05 pm (UTC+08:00)") && dragged.Lines(0).Contains("As recorded in the email: Thu, 3 Dec 2026 17:05:00 +1100"),
        "dragging an email converts it, with its sent time in the zone set in the service's defaults spreadsheet");
     sw = new StringWriter();
     var typed = new FakeMail();
-    code = Cli.Run(new[] { "convert", one, "--timezone", "+10:30" }, engine, sw, null, prog, null, typed);
+    code = Cli.Run(new[] { "convert", one, "--timezone", "+10:30" }, engine, sw, null, prog, typed);
     var typed2 = new FakeMail();
-    int code2 = Cli.Run(new[] { "convert", "--TimeZone=utc", one }, engine, new StringWriter(), null, prog, null, typed2);
+    int code2 = Cli.Run(new[] { "convert", "--TimeZone=utc", one }, engine, new StringWriter(), null, prog, typed2);
     Ok(code == 0 && sw.ToString().Contains("(given with --timezone; UTC") && typed.Lines(0).Contains("Sent: 3 December 2026, 4:35 pm (UTC+10:30)") && code2 == 0 && typed2.Lines(0).Contains("Sent: 3 December 2026, 6:05 am (UTC+00:00)"),
        "'convert --timezone' takes the place of the zone in the defaults spreadsheet");
     sw = new StringWriter();
-    Cli.Run(new[] { "convert" }, engine, sw, null, prog, null, new FakeMail());
+    Cli.Run(new[] { "convert" }, engine, sw, null, prog, new FakeMail());
     Ok(sw.ToString().Contains("--timezone \"+10:00\"") && sw.ToString().Contains("a place such as \"Australia/Perth\"") && MailTime.Resolve("+10:00").Name.StartsWith("UTC+10:00"),
        "the usage text shown when 'convert' is given nothing to convert names '--timezone' and the forms it takes");
     sw = new StringWriter();
-    code = Cli.Run(new[] { "convert", one, "--timezone", "Sydney time" }, engine, sw, null, prog, null, new FakeMail());
+    code = Cli.Run(new[] { "convert", one, "--timezone", "Sydney time" }, engine, sw, null, prog, new FakeMail());
     Ok(code != 0 && sw.ToString().Contains("'Sydney time'") && sw.ToString().Contains("is not one this program knows") && !sw.ToString().Contains("Converted:"),
        "a time zone the program does not know stops the run before anything is converted, with a message saying what it accepts");
     string mixed = Path.Combine(root, "folder with an email");
@@ -1762,7 +1526,7 @@ Console.WriteLine("--- converting emails ---");
     File.Copy(one, Path.Combine(mixed, "Reply.msg"));
     File.WriteAllText(Path.Combine(mixed, "1 Lease.pdf"), "pages: 595x842");
     sw = new StringWriter();
-    code = Cli.Run(new[] { mixed }, engine, sw, null, null, null, new FakeMail());
+    code = Cli.Run(new[] { mixed }, engine, sw, null, null, new FakeMail());
     Ok(code == 0 && File.Exists(Path.Combine(mixed, "Bundle list.xlsx")) && sw.ToString().Contains("  Reply.msg") && Directory.GetFiles(mixed).Length == 3 && Directory.GetDirectories(mixed).Length <= 1,
        "dragging a folder converts no email: it makes the list and names the email as needing to be converted first");
 }
@@ -1787,7 +1551,7 @@ Console.WriteLine("--- an email whose HTML is cut short ---");
     var engine = new FakeEngine();
     var when = new DateTime(2026, 12, 4, 11, 0, 0);
     var both = new FakeMail();
-    var bothRes = Converter.Run(new[] { Eml("Both versions.eml", true) }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, both);
+    var bothRes = Converter.Run(new[] { Eml("Both versions.eml", true) }, engine, new ConvertOptions(TimeZone: "UTC"), when, both);
     string bothLog = string.Join("\n", bothRes.Log);
     Ok(both.Lines(0).TakeLast(3).SequenceEqual(new[] { "First paragraph.", "Second paragraph.", "Third paragraph." }) && !MailLayout.Text(both.Pages[0]).Contains("var x") && !both.Pages[0].OfType<MailPicture>().Any(),
        "an email whose HTML is cut short by a script that never ends, and which has a plain-text version, is drawn from the plain text in full");
@@ -1796,7 +1560,7 @@ Console.WriteLine("--- an email whose HTML is cut short ---");
        && File.ReadAllBytes(Path.Combine(bothRes.OutputFolder!, "Both versions (from eml) - attachments", "logo.png")).SequenceEqual(logo),
        "the log says the plain-text version was used and why, and the picture the HTML would have shown is saved with the attachments");
     var only = new FakeMail();
-    string onlyLog = string.Join("\n", Converter.Run(new[] { Eml("HTML only.eml", false) }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), only).Log);
+    string onlyLog = string.Join("\n", Converter.Run(new[] { Eml("HTML only.eml", false) }, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), only).Log);
     Ok(only.Lines(0)[^1] == "First paragraph." && only.Pages[0].OfType<MailPicture>().Count() == 1 && onlyLog.Contains("The page was drawn from the email's HTML body.")
        && onlyLog.Contains("CHECK THIS FILE: the email's HTML opens a 'script' element and never closes it, so what follows it could not be told apart from it. What follows was left out of the page."),
        "with no plain-text version there is nothing to fall back to: the page shows what came before the script, and the log says the rest was left out");
@@ -1816,9 +1580,9 @@ Console.WriteLine("--- a moving picture in an email ---");
     var engine = new FakeEngine();
     var when = new DateTime(2026, 12, 4, 12, 0, 0);
     var still = new FakeMail();
-    var stillRes = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, still);
+    var stillRes = Converter.Run(new[] { path }, engine, new ConvertOptions(TimeZone: "UTC"), when, still);
     var moves = new FakeMail { Moving = true };
-    var movesRes = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), moves);
+    var movesRes = Converter.Run(new[] { path }, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), moves);
     string stillLog = string.Join("\n", stillRes.Log), movesLog = string.Join("\n", movesRes.Log);
     Ok(moves.Pages[0].OfType<MailPicture>().Count() == 2 && movesLog.Contains("Pictures drawn: 2, each from bytes inside the email.")
        && movesLog.Contains("Pictures of which only the first frame is drawn: 2 ('door.gif', a picture written into the body). Each holds more than one frame (a moving picture, say), and a page cannot move."),
@@ -1844,7 +1608,7 @@ Console.WriteLine("--- an email's words: on the page, or named in the log ---");
             "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
             "Content-Type: text/html; charset=utf-8", "", html, ""));
         var mail = new FakeMail();
-        var res = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(run), mail);
+        var res = Converter.Run(new[] { path }, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(run), mail);
         return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[0]), string.Join("\n", res.Log), MailHtml.FromHtml(html, Array.Empty<MailAttachment>()));
     }
     string Letter(string middle) => "<html><body><p>Dear Sam,</p>" + middle + "<p>Regards, Alex</p></body></html>";
@@ -1975,7 +1739,7 @@ Console.WriteLine("--- attachments that must not vanish ---");
         "--mix", "Content-Type: application/pdf", "Content-ID: <x>", "Content-Disposition: attachment; filename=\"Signed contract.pdf\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(contract),
         "--mix--", ""));
     var mail = new FakeMail();
-    var res = Converter.Run(new[] { shared }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, mail);
+    var res = Converter.Run(new[] { shared }, engine, new ConvertOptions(TimeZone: "UTC"), when, mail);
     string log = string.Join("\n", res.Log);
     string saved = Path.Combine(res.OutputFolder ?? dir, "Shared id (from eml) - attachments", "Signed contract.pdf");
     Ok(File.Exists(saved) && File.ReadAllBytes(saved).SequenceEqual(contract) && log.Contains("1. Signed contract.pdf") && !log.Contains("Attachments: none.") && mail.Lines(0).Any(l => l.Contains("Signed contract.pdf")),
@@ -1990,7 +1754,7 @@ Console.WriteLine("--- attachments that must not vanish ---");
         "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "Twelve letters are attached.",
         "--mix", "Content-Type: text/plain; name=letters.txt", "Content-Disposition: attachment; filename=letters.txt", "Content-Transfer-Encoding: base64", "",
         "QUJDRA==", "RUZHSA==", "SUpLTA==", "--mix--", ""));
-    var paddedRes = Converter.Run(new[] { padded }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), new FakeMail());
+    var paddedRes = Converter.Run(new[] { padded }, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), new FakeMail());
     string paddedLog = string.Join("\n", paddedRes.Log);
     string letters = Path.Combine(paddedRes.OutputFolder ?? dir, "Padded (from eml) - attachments", "letters.txt");
     string got = File.Exists(letters) ? File.ReadAllText(letters) : "";
@@ -2015,7 +1779,7 @@ Console.WriteLine("--- a table cell too long for a page ---");
     }
     string lines = string.Concat(Enumerable.Range(1, 400).Select(i => $"Line {i} of the schedule sets out an invented item.<br>"));
     var longCell = new FakeMail();
-    var longRes = Converter.Run(new[] { Eml("Long cell.eml", $"<p>The schedule follows.</p><table><tr><td>Item</td><td>Detail</td></tr><tr><td>Schedule</td><td>{lines}</td></tr></table><p>That is all.</p>") }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 18, 0, 0), longCell);
+    var longRes = Converter.Run(new[] { Eml("Long cell.eml", $"<p>The schedule follows.</p><table><tr><td>Item</td><td>Detail</td></tr><tr><td>Schedule</td><td>{lines}</td></tr></table><p>That is all.</p>") }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 18, 0, 0), longCell);
     string longLog = string.Join("\n", longRes.Log);
     string CellText(List<MailRun> cell) => string.Concat(cell.Select(r => r.Text));
     Ok(longCell.Pages.Count == 1 && !longCell.Pages[0].OfType<MailTable>().Any(t => t.Rows.Any(r => r.Any(c => CellText(c).Contains("Line 400 of the schedule"))))
@@ -2025,7 +1789,7 @@ Console.WriteLine("--- a table cell too long for a page ---");
        "every line of the cell is still there, once each, with what follows it");
     Ok(longLog.Contains("too long to fit on a page as a table") && longLog.Contains("ordinary paragraphs"), "and the log says the table was set out as paragraphs, and why");
     var small = new FakeMail();
-    string smallLog = string.Join("\n", Converter.Run(new[] { Eml("Small table.eml", "<table><tr><td>Rent</td><td>$400</td></tr><tr><td>Bond</td><td>$1,600</td></tr></table>") }, engine, null,
+    string smallLog = string.Join("\n", Converter.Run(new[] { Eml("Small table.eml", "<table><tr><td>Rent</td><td>$400</td></tr><tr><td>Bond</td><td>$1,600</td></tr></table>") }, engine,
         new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 18, 1, 0), small).Log);
     Ok(small.Pages[0].OfType<MailTable>().Single().Rows.Count == 2 && !smallLog.Contains("ordinary paragraphs"), "an ordinary table is still drawn as a table, with no such note");
     MailBlock Grid(int linesInACell, string line) => new MailTable(new() { new() { new() { new MailRun("Item") }, new() { new MailRun("Detail") } },
@@ -2082,7 +1846,7 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
         string onDisk = File.Exists(stepLogFile) ? File.ReadAllText(stepLogFile) : "(no log yet)";
         if (title.Contains("second")) seenAtSecond = onDisk; else seenAtFirst = onDisk;
     };
-    var stepRes = Converter.Run(new[] { stepDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, stepMail);
+    var stepRes = Converter.Run(new[] { stepDir }, engine, new ConvertOptions(TimeZone: "UTC"), when, stepMail);
     Ok(seenAtSecond.Contains("1 First.eml") && seenAtSecond.Contains("-> 1 First (from eml).pdf") && !seenAtSecond.Contains("2 Second (from eml).pdf"),
        "while the second file is being converted, the log on disk already records the first - found: " + seenAtSecond.Split('\n')[0].Trim());
     // If the program is ended in the middle of a file, the log on disk must say which file was in hand.
@@ -2102,10 +1866,10 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
     outer.BeforeDrawing = _ =>
     {
         if (inner != null) return;
-        inner = Converter.Run(new[] { same }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+        inner = Converter.Run(new[] { same }, engine, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
         innerPdfPrint = Builder.Sha256(Path.Combine(inner.OutputFolder!, "Gate (from eml).pdf"));
     };
-    var outerRes = Converter.Run(new[] { same }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, outer);
+    var outerRes = Converter.Run(new[] { same }, engine, new ConvertOptions(TimeZone: "UTC"), when, outer);
     string innerPdf = Path.Combine(inner!.OutputFolder!, "Gate (from eml).pdf"), innerLog = Path.Combine(inner.OutputFolder!, "Conversion log.txt");
     Ok(inner.ExitCode == 0 && File.Exists(innerPdf) && Builder.Sha256(innerPdf) == innerPdfPrint && File.ReadAllLines(innerLog).SequenceEqual(inner.Log),
        "a run that finished while another was going in the same folder and minute keeps its PDF and its log: the other does not delete or replace them");
@@ -2118,8 +1882,8 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
     string one = Sound(otherDir, "One.eml", "The first message"), two = Sound(otherDir, "Two.eml", "The second message");
     ConvertResult? within = null;
     var around = new FakeMail();
-    around.BeforeDrawing = _ => within ??= Converter.Run(new[] { two }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
-    var aroundRes = Converter.Run(new[] { one }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, around);
+    around.BeforeDrawing = _ => within ??= Converter.Run(new[] { two }, engine, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+    var aroundRes = Converter.Run(new[] { one }, engine, new ConvertOptions(TimeZone: "UTC"), when, around);
     string withinLog = File.ReadAllText(Path.Combine(within!.OutputFolder!, "Conversion log.txt")), aroundLog = File.ReadAllText(Path.Combine(aroundRes.OutputFolder!, "Conversion log.txt"));
     Ok(withinLog.Contains("-> Two (from eml).pdf") && !withinLog.Contains("One (from eml).pdf") && aroundLog.Contains("-> One (from eml).pdf") && !aroundLog.Contains("Two (from eml).pdf") && within.OutputFolder != aroundRes.OutputFolder,
        "two runs converting different files in the same folder and minute each keep their own log: neither replaces the other's");
@@ -2148,7 +1912,7 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
         var lockedMail = new FakeMail();
         ConvertResult? lockedRes = null;
         string lockedThrew = "";
-        try { lockedRes = Converter.Run(new[] { lockedDir }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: lockedWork), when, lockedMail); } catch (Exception e) { lockedThrew = e.GetType().Name; }
+        try { lockedRes = Converter.Run(new[] { lockedDir }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: lockedWork), when, lockedMail); } catch (Exception e) { lockedThrew = e.GetType().Name; }
         string lockedLog = lockedRes == null ? "" : string.Join("\n", lockedRes.Log);
         Ok(refusedByWindows && cannotMake, "the test's folder really does refuse new files" + (refusedByWindows && cannotMake ? "" : $" - rule set: {refusedByWindows}, file refused: {cannotMake}: {icaclsSaid.Trim()}"));
         Ok(lockedThrew == "" && lockedRes != null && lockedRes.ExitCode == 1 && lockedRes.OutputFolder == null && lockedLog.Contains("Converted: 0.  Not converted: 1."),
@@ -2165,9 +1929,9 @@ Console.WriteLine("--- a crafted message, and two runs at once ---");
     string againDir = Path.Combine(root, "second run after first");
     Directory.CreateDirectory(againDir);
     Sound(againDir, "Gate.eml", "The gate is fixed");
-    var firstRun = Converter.Run(new[] { againDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+    var firstRun = Converter.Run(new[] { againDir }, engine, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
     var prints = Directory.GetFiles(firstRun.OutputFolder!).ToDictionary(f => f, Builder.Sha256);
-    var secondRun = Converter.Run(new[] { againDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
+    var secondRun = Converter.Run(new[] { againDir }, engine, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail());
     Ok(secondRun.OutputFolder == firstRun.OutputFolder + " (2)" && prints.Count == 2 && prints.All(p => File.Exists(p.Key) && Builder.Sha256(p.Key) == p.Value)
        && Directory.GetFiles(firstRun.OutputFolder!).Length == 2 && Directory.GetFiles(secondRun.OutputFolder!).Length == 2,
        "a second run in the same minute makes a new folder, and every file of the first run is byte for byte as it was");
@@ -2225,7 +1989,7 @@ Console.WriteLine("--- saved attachments are marked, and Windows is kept from ac
         "--mix", "Content-Type: application/pdf", "Content-Disposition: attachment; filename=\"Signed contract.pdf\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("An invented contract.")),
         "--mix--", ""));
     var mail = new FakeMail();
-    var res = Converter.Run(new[] { eml }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), mail);
+    var res = Converter.Run(new[] { eml }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), mail);
     string log = string.Join("\n", res.Log);
     string kept = Path.Combine(res.OutputFolder ?? dir, "Shortcut (from eml) - attachments");
     Ok(Directory.Exists(kept) && Directory.GetFiles(kept).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "Invoice.pdf.lnk.attachment", "Signed contract.pdf" })
@@ -2236,7 +2000,7 @@ Console.WriteLine("--- saved attachments are marked, and Windows is kept from ac
     Ok(log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && l.Contains("'.attachment'") && l.Contains("Invoice.pdf.lnk")) && log.Contains("marked as having come from the internet") && !log.Contains("could not be marked")
        && mail.Lines(0).Any(l => l.Contains("Invoice.pdf.lnk.attachment")),
        "the log marks the file, says which attachment was given the ending and why, and says that the attachments were marked; the page lists the name as saved");
-    var plain = Converter.Run(new[] { Path.Combine(dir, "Plain.eml") }.Select(p => { File.WriteAllText(p, File.ReadAllText(eml).Replace("Invoice.pdf.lnk", "Invoice.pdf")); return p; }).ToArray(), engine, null,
+    var plain = Converter.Run(new[] { Path.Combine(dir, "Plain.eml") }.Select(p => { File.WriteAllText(p, File.ReadAllText(eml).Replace("Invoice.pdf.lnk", "Invoice.pdf")); return p; }).ToArray(), engine,
         new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 1, 0), new FakeMail());
     Ok(!string.Join("\n", plain.Log).Contains("'.attachment'") && string.Join("\n", plain.Log).Contains("marked as having come from the internet"), "an email with only ordinary attachments gets no such warning, and the mark all the same");
 }
@@ -2269,7 +2033,7 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     string aedst = Path.Combine(dir, "Five letters.eml");
     File.WriteAllText(aedst, Head("Fri, 4 Dec 2026 09:15:00 AEDST", "Content-Type: text/plain; charset=utf-8\r\n\r\nThe gate now closes.\r\n"));
     var aedstMail = new FakeMail();
-    string aedstLog = string.Join("\n", Converter.Run(new[] { aedst }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 20, 0, 0), aedstMail).Log);
+    string aedstLog = string.Join("\n", Converter.Run(new[] { aedst }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 20, 0, 0), aedstMail).Log);
     Ok(aedstLog.Contains("-> Five letters (from eml).pdf") && !aedstLog.Contains("unexpected error") && aedstMail.Lines(0).Any(l => l.Contains("09:15:00 AEDST")),
        "an email dated that way is converted, and the page shows the date as the email records it");
 
@@ -2339,7 +2103,7 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     for (int i = 0; i <= Converter.MostAttachments; i++) parts.Append("--mix\r\nContent-Disposition: attachment; filename=a.txt\r\n\r\nx\r\n");
     File.WriteAllText(crowd, Head("Fri, 4 Dec 2026 09:15:00 +0800", "Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n--mix\r\nContent-Type: text/plain\r\n\r\nMany files are attached.\r\n" + parts + "--mix--\r\n"));
     var crowdMail = new FakeMail();
-    var crowdRes = Converter.Run(new[] { crowd }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 20, 1, 0), crowdMail);
+    var crowdRes = Converter.Run(new[] { crowd }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 20, 1, 0), crowdMail);
     string crowdLog = string.Join("\n", crowdRes.Log);
     Ok(crowdLog.Contains("NOT CONVERTED: the email holds") && crowdLog.Contains($"{Converter.MostAttachments + 1:N0} attachments") && crowdMail.Pages.Count == 0 && crowdRes.OutputFolder == null
        && !Directory.EnumerateDirectories(dir, "*attachments*").Any(),
@@ -2409,26 +2173,26 @@ Console.WriteLine("--- smaller points: an unexpected stop, leftovers, and bodies
     Directory.CreateDirectory(faultDir);
     File.WriteAllText(Path.Combine(faultDir, "1 Lease.pdf"), "pages: 595x842");
     var inCommand = new FaultyWriter("Made:");
-    int inCode = Cli.Run(new[] { faultDir }, engine, inCommand, null, null, null, new FakeMail());
+    int inCode = Cli.Run(new[] { faultDir }, engine, inCommand, null, null, new FakeMail());
     string inText = inCommand.ToString();
     Ok(inCode == 3 && inText.Contains("Stopped by an unexpected error.") && inText.Contains("InvalidOperationException: an invented fault (test)") && !inText.Contains("   at ") && !inText.Contains(".cs:line"),
        "an unexpected error inside a command is reported the same way, without the program's inner workings - code " + inCode);
     var calm = new StringWriter();
     Ok(Cli.Guarded(() => 0, calm) == 0 && Cli.Guarded(() => 2, calm) == 2 && calm.ToString() == "", "a command that ends in the ordinary way is passed through untouched, whatever its code");
 
-    // A working copy that cannot be deleted after Word fails is named in the log, not only after Word succeeds.
-    string wordDir = Path.Combine(dir, "word");
-    Directory.CreateDirectory(wordDir);
-    MakeDocx(Path.Combine(wordDir, "Letter.docx"));
+    // A working folder that cannot be deleted after an email fails is named in the log.
+    string heldDir = Path.Combine(dir, "held");
+    Directory.CreateDirectory(heldDir);
+    MakeEmail(Path.Combine(heldDir, "Letter.eml"), "Letter");
     string workRoot = Path.Combine(dir, "work");
-    var holding = new FakeWord { FailPartWay = true, KeepHold = true };
-    var heldRes = Converter.Run(new[] { wordDir }, engine, holding, new ConvertOptions(WorkRoot: workRoot), new DateTime(2026, 12, 4, 21, 0, 0));
+    var holding = new FakeMail { FailPartWay = true, KeepHold = true };
+    var heldRes = Converter.Run(new[] { heldDir }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 4, 21, 0, 0), holding);
     string heldLog = string.Join("\n", heldRes.Log);
     string leftover = Directory.Exists(workRoot) ? Directory.GetDirectories(workRoot).FirstOrDefault() ?? "" : "";
-    Ok(leftover != "" && heldLog.Contains("NOT CONVERTED: Word reported") && heldLog.Split('\n').Any(l => l.Contains("CHECK") && l.Contains("the working copy could not be deleted") && l.Contains(leftover)),
-       "when Word fails and still holds the working copy, the log says the copy could not be deleted and where it is");
+    Ok(leftover != "" && heldLog.Contains("NOT CONVERTED: the email's page could not be drawn (test)") && heldLog.Split('\n').Any(l => l.Contains("CHECK") && l.Contains("the working folder could not be deleted") && l.Contains(leftover)),
+       "when an email fails and something still holds a file in its working folder, the log says the folder could not be deleted and where it is");
     holding.LetGo();
-    var after = Converter.Run(new[] { wordDir }, engine, new FakeWord(), new ConvertOptions(WorkRoot: workRoot), new DateTime(2026, 12, 4, 21, 1, 0));
+    var after = Converter.Run(new[] { heldDir }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 4, 21, 1, 0), new FakeMail());
     Ok(!Directory.Exists(leftover) && !string.Join("\n", after.Log).Contains("could not be deleted"), "the next run removes it, and says nothing of the kind when nothing is left");
 
     // A container in the newer layout whose one part claims a size no file can have.
@@ -2511,7 +2275,7 @@ Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, a
             .Concat(rest.Length > 0 ? rest : new[] { "Content-Type: text/plain; charset=utf-8", "", "An invented email about a fence." })) + "\r\n");
         return path;
     }
-    string LogOf(string path, string zone) => string.Join("\n", Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: zone), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail()).Log);
+    string LogOf(string path, string zone) => string.Join("\n", Converter.Run(new[] { path }, engine, new ConvertOptions(TimeZone: zone), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail()).Log);
 
     // 1. The zone's name as Windows gives it says 'Standard Time' the year round, so the offset is given beside it.
     string summer = LogOf(Email("zone/Summer.eml", "Fri, 4 Dec 2026 09:15:00 +0800"), "AUS Eastern Standard Time");
@@ -2544,7 +2308,7 @@ Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, a
         "--mix", "Content-Type: message/rfc822", "", "From: Sam Example <sam@example.net>", innerSubject, "Date: Thu, 3 Dec 2026 10:00:00 +1100", "", "The words of the attached email.",
         "--mix--",
     };
-    var carried = Converter.Run(new[] { Email("attached/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("Subject: =?utf-8?Q?Re:_The_fence_/_gate=3F?=")) }, engine, null, new ConvertOptions(TimeZone: "UTC"),
+    var carried = Converter.Run(new[] { Email("attached/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("Subject: =?utf-8?Q?Re:_The_fence_/_gate=3F?=")) }, engine, new ConvertOptions(TimeZone: "UTC"),
         new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
     string carriedLog = string.Join("\n", carried.Log);
     string carriedFolder = Path.Combine(carried.OutputFolder ?? dir, "Carrier (from eml) - attachments");
@@ -2554,11 +2318,11 @@ Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, a
        "an email attached to an email is saved under its own subject, cleaned as any attachment's name is - saved as: " + string.Join(", ", carriedFiles));
     Ok(carriedLog.Split('\n').Any(l => l.Contains(carriedFiles.FirstOrDefault() ?? "(none)") && l.Contains("is itself an email") && l.Contains("drag it onto the program")),
        "the log says that the attachment is itself an email, and that it can be converted in its turn");
-    var bare = Converter.Run(new[] { Email("attached bare/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("X-Invented: nothing")) }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
+    var bare = Converter.Run(new[] { Email("attached bare/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("X-Invented: nothing")) }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
     Ok(File.Exists(Path.Combine(bare.OutputFolder ?? dir, "Carrier (from eml) - attachments", "attached message.eml")), "one with no subject keeps the name 'attached message.eml'");
     // One that the sender gave a name of another kind is still known for an email by what the email says it is.
     var misnamed = Converter.Run(new[] { Email("attached misnamed/Carrier.eml", "Fri, 4 Dec 2026 09:15:00 +1100", Carrying("Subject: The gate").Select(l => l == "Content-Type: message/rfc822" ? "Content-Type: message/rfc822; name=\"forwarded.txt\"" : l).ToArray()) },
-        engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
+        engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 0, 0), new FakeMail());
     Ok(string.Join("\n", misnamed.Log).Contains("Attachment 'forwarded.txt' is itself an email."), "an attached email that was given a name of another kind is still said to be an email");
     string plainLog = LogOf(Email("attached none/Plain.eml", "Fri, 4 Dec 2026 09:15:00 +1100"), "UTC");
     Ok(!plainLog.Contains("is itself an email"), "an email with no email attached gets no such note");
@@ -2567,7 +2331,7 @@ Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, a
     string Drag(string folder, out int code, params string[] verb)
     {
         var said = new StringWriter();
-        code = Cli.Run(verb.Append(folder).ToArray(), engine, said, null, null, null, new FakeMail());
+        code = Cli.Run(verb.Append(folder).ToArray(), engine, said, null, null, new FakeMail());
         return said.ToString();
     }
     string empty = Path.Combine(dir, "empty folder");
@@ -2578,18 +2342,18 @@ Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, a
        "a folder with no PDFs or pictures makes no list, and the program says there is nothing to list");
     string only = Path.Combine(dir, "only to convert");
     Directory.CreateDirectory(only);
-    MakeDocx(Path.Combine(only, "Letter.docx"));
+    MakeLetter(Path.Combine(only, "Letter.docx"));
     File.Copy(Email("zone/Summer.eml", "Fri, 4 Dec 2026 09:15:00 +0800"), Path.Combine(only, "A reply.eml"));
     string onlySaid = Drag(only, out int onlyCode);
     Ok(Directory.GetFiles(only).Length == 2 && onlySaid.Contains("There is nothing to list") && !onlySaid.Contains("Made:") && onlySaid.Contains("  A reply.eml") && onlySaid.Contains("  Letter.docx")
-       && onlySaid.Contains("Drag those files onto the program to convert them") && onlyCode == 0,
-       "a folder with only Word documents and emails makes no list either: it says so, names them, and says to drag them onto the program to convert them");
+       && onlySaid.Contains("Emails (.eml, .msg): drag them onto the program to convert them.") && onlySaid.Contains("Open each in Word and save it as a PDF.") && onlySaid.Contains("drag the folder onto the program again") && onlyCode == 0,
+       "a folder with only Word documents and emails makes no list either: it says so, names them, and says to drag the emails onto the program and to save the Word documents as PDFs in Word");
     string blankSaid = Drag(empty, out int blankCode, "template");
     Ok(blankCode == 0 && blankSaid.Contains("Made:") && File.Exists(Path.Combine(empty, "Bundle list (blank).xlsx")), "the 'template' command still makes a blank list in a folder with nothing to list");
     File.WriteAllText(Path.Combine(only, "1 Lease.pdf"), "pages: 595x842");
     string someSaid = Drag(only, out int someCode);
-    Ok(someCode == 0 && File.Exists(Path.Combine(only, "Bundle list.xlsx")) && someSaid.Contains("Made:") && !someSaid.Contains("There is nothing to list") && someSaid.Contains("  Letter.docx"),
-       "and a folder with one PDF among them gets its list as before, with the others named as still to be converted");
+    Ok(someCode == 0 && File.Exists(Path.Combine(only, "Bundle list.xlsx")) && someSaid.Contains("Made:") && !someSaid.Contains("There is nothing to list") && someSaid.Contains("  Letter.docx") && someSaid.Contains("check every date in the PDF against the original"),
+       "and a folder with one PDF among them gets its list as before, with the others named as still to be turned into PDFs");
 }
 
 Console.WriteLine("--- the second review: figures that are not the plain ten ---");
@@ -2624,7 +2388,7 @@ Console.WriteLine("--- the second review: figures that are not the plain ten ---
         string path = Path.Combine(dir, $"Figures {++n}.eml");
         File.WriteAllText(path, string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The fence", "Date: " + date, "Content-Type: text/plain; charset=utf-8", "", "An invented email.", ""));
         var mail = new FakeMail();
-        var res = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, n, 0), mail);
+        var res = Converter.Run(new[] { path }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, n, 0), mail);
         string log = string.Join("\n", res.Log);
         Ok(res.ExitCode == 0 && log.Contains("Converted: 1.") && !log.Contains("unexpected error") && mail.Pages.Count == 1 && mail.Lines(0).Any(l => l.Contains("As recorded in the email: " + date)),
            $"an email dated that way is converted, with its date shown as written ({n} of 3)");
@@ -2662,7 +2426,7 @@ Console.WriteLine("--- the second review: a PDF that fails its text check is not
     }
     (ConvertResult Result, string Log, FakeMail Mail) Convert(FakeMail mail, params string[] paths)
     {
-        var result = Converter.Run(paths, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(++run), mail);
+        var result = Converter.Run(paths, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(++run), mail);
         return (result, string.Join("\n", result.Log), mail);
     }
 
@@ -2780,7 +2544,7 @@ Console.WriteLine("--- the second review: a saved attachment that is gone before
     {
         var mail = new FakeMail();
         mail.BeforeDrawing = _ => { foreach (string name in remove) foreach (string file in Directory.GetFiles(workRoot, name, SearchOption.AllDirectories)) File.Delete(file); };
-        var result = Converter.Run(new[] { email }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 5, 10, 0, 0), mail);
+        var result = Converter.Run(new[] { email }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 5, 10, 0, 0), mail);
         return (result, string.Join("\n", result.Log));
     }
     var one = ConvertWhileRemoving(Email("Three files.eml", "first.txt", "second.txt", "third.txt"), Path.Combine(dir, "work 1"), "second.txt");
@@ -2837,7 +2601,7 @@ Console.WriteLine("--- the second review: fixes that had no test of their own --
             if (Path.GetFileName(file) == "cannot be marked.txt") File.SetAttributes(file, FileAttributes.ReadOnly);
         }
     };
-    var res = Converter.Run(new[] { Email("Marks.eml", "kept as it was.txt", "mark lost on the way.txt", "cannot be marked.txt") }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: work), new DateTime(2026, 12, 5, 11, 0, 0), mail);
+    var res = Converter.Run(new[] { Email("Marks.eml", "kept as it was.txt", "mark lost on the way.txt", "cannot be marked.txt") }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: work), new DateTime(2026, 12, 5, 11, 0, 0), mail);
     string log = string.Join("\n", res.Log), kept = Path.Combine(res.OutputFolder ?? dir, "Marks (from eml) - attachments");
     string K(string name) => Path.Combine(kept, name);
     bool allThere = Directory.Exists(kept) && Directory.GetFiles(kept).Length == 3;
@@ -2857,14 +2621,14 @@ Console.WriteLine("--- the second review: fixes that had no test of their own --
     FileStream? hold = null;
     var holder = new FakeMail();
     holder.BeforeDrawing = title => { if (title.Contains("2 Second")) hold ??= new FileStream(heldLog, FileMode.Open, FileAccess.Read, FileShare.None); };
-    var heldRes = Converter.Run(new[] { logDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 0, 0), holder);
+    var heldRes = Converter.Run(new[] { logDir }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 0, 0), holder);
     hold?.Dispose();
     string onDisk = File.Exists(heldLog) ? File.ReadAllText(heldLog) : "";
     Ok(hold != null && heldRes.ExitCode == 0 && heldRes.Log.Any(l => l.StartsWith("The last part of this log could not be saved to '") && l.Contains("It is shown here in full."))
        && heldRes.Log.Contains("Converted: 2.  Not converted: 0.") && onDisk.Contains("-> 1 First (from eml).pdf") && !onDisk.Contains("Converted: 2.")
        && File.Exists(Path.Combine(logDir, "Converted to PDF 2026-12-05 1200", "2 Second (from eml).pdf")),
        "where the log cannot be written to part-way through a run, the run goes on, both files are converted, and the log shown says its last part could not be saved and is given in full");
-    var soundRes = Converter.Run(new[] { logDir }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 5, 0), new FakeMail());
+    var soundRes = Converter.Run(new[] { logDir }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 5, 0), new FakeMail());
     Ok(!soundRes.Log.Any(l => l.Contains("could not be saved")), "a run whose log is saved to the end says nothing of the kind");
 }
 
@@ -2910,8 +2674,8 @@ Console.WriteLine("--- emoji ---");
         "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: 8bit", "", $"All fixed {smile} {thumb}{tone} {melting}", ""), new System.Text.UTF8Encoding(false));
     var when = new DateTime(2026, 12, 4, 10, 0, 0);
     var engine = new FakeEngine();
-    string okLog = string.Join("\n", Converter.Run(new[] { dir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail()).Log);
-    string noFontLog = string.Join("\n", Converter.Run(new[] { dir }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), new FakeMail { NoShapeFor = { 0x1FAE0 } }).Log);
+    string okLog = string.Join("\n", Converter.Run(new[] { dir }, engine, new ConvertOptions(TimeZone: "UTC"), when, new FakeMail()).Log);
+    string noFontLog = string.Join("\n", Converter.Run(new[] { dir }, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), new FakeMail { NoShapeFor = { 0x1FAE0 } }).Log);
     Ok(okLog.Contains("Text check: all") && okLog.Contains($"Check them against the original: '{thumb}{tone}' (U+1F44D U+1F3FD).") && !okLog.Contains("no font") && okLog.Contains("The email has emoji.")
        && noFontLog.Contains($"so each is drawn as an empty box or not at all. Check them against the original: '{melting}' (U+1FAE0)."),
        "a whole conversion: the log names the joined emoji and, on a computer with no font for one, the character that could not be drawn");
@@ -2927,7 +2691,7 @@ Console.WriteLine("--- the log of a run in which a file fails part-way ---");
         "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: A quote for the fence", "Date: Fri, 4 Dec 2026 10:15:00 +0800", "MIME-Version: 1.0",
         "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "The quote is attached.", "--mix",
         "Content-Type: text/plain; name=quote.txt", "Content-Disposition: attachment; filename=quote.txt", "", "An invented quote.", "--mix--", ""));
-    MakeDocx(Path.Combine(dir, "3 Letter.docx"));
+    MakeLetter(Path.Combine(dir, "3 Letter.docx"));
     File.WriteAllBytes(Path.Combine(dir, "4 Damaged.msg"), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
     Directory.CreateDirectory(Path.Combine(root, "nothing to convert"));
     File.WriteAllText(Path.Combine(root, "nothing to convert", "Notes.txt"), "An invented note.");
@@ -2938,47 +2702,46 @@ Console.WriteLine("--- the log of a run in which a file fails part-way ---");
     // What a file's entry in the log says: the lines from its name to the next empty line.
     string Entry(IEnumerable<string> lines, string name) => string.Join("\n", lines.SkipWhile(l => l != name).TakeWhile(l => l.Length > 0));
 
-    var causes = new (string What, FakeMail Mail, FakeWord Word, string File, string Says)[]
+    var causes = new (string What, FakeMail Mail, string File, string Says)[]
     {
-        ("a fault the program names", Faulty(new ToolException("the email's page could not be drawn (test)")), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED: the email's page could not be drawn (test)."),
-        ("a fault nobody expected", Faulty(new InvalidOperationException("an invented fault (test)")), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED (unexpected error): InvalidOperationException: an invented fault (test)"),
-        ("a fault in reading or writing a file", Faulty(new IOException("the disk is full (test)")), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED: the file is open in another program or could not be read (the disk is full (test))."),
-        ("a fault whose message holds half an emoji", Faulty(new InvalidOperationException("the name 'fence \uD83D' could not be used (test)")), new FakeWord(), "2 Faulty.eml", "InvalidOperationException: the name 'fence �' could not be used (test)"),
-        ("a fault found only once the PDF is in its place", Faulty(unreadable: true), new FakeWord(), "2 Faulty.eml", "  NOT CONVERTED: the PDF is password-protected."),
-        ("a fault in Word", new FakeMail(), new FakeWord { FailPartWay = true }, "3 Letter.docx", "  NOT CONVERTED: Word reported: the document could not be read (test)."),
+        ("a fault the program names", Faulty(new ToolException("the email's page could not be drawn (test)")), "2 Faulty.eml", "  NOT CONVERTED: the email's page could not be drawn (test)."),
+        ("a fault nobody expected", Faulty(new InvalidOperationException("an invented fault (test)")), "2 Faulty.eml", "  NOT CONVERTED (unexpected error): InvalidOperationException: an invented fault (test)"),
+        ("a fault in reading or writing a file", Faulty(new IOException("the disk is full (test)")), "2 Faulty.eml", "  NOT CONVERTED: the file is open in another program or could not be read (the disk is full (test))."),
+        ("a fault whose message holds half an emoji", Faulty(new InvalidOperationException("the name 'fence \uD83D' could not be used (test)")), "2 Faulty.eml", "InvalidOperationException: the name 'fence �' could not be used (test)"),
+        ("a fault found only once the PDF is in its place", Faulty(unreadable: true), "2 Faulty.eml", "  NOT CONVERTED: the PDF is password-protected."),
     };
     for (int i = 0; i < causes.Length; i++)
     {
         var c = causes[i];
-        var res = Converter.Run(new[] { dir }, engine, c.Word, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(i), c.Mail);
+        var res = Converter.Run(new[] { dir }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(i), c.Mail);
         string logFile = res.OutputFolder == null ? "" : Path.Combine(res.OutputFolder, "Conversion log.txt");
         var written = File.Exists(logFile) ? File.ReadAllLines(logFile) : Array.Empty<string>();
         string stem = Path.GetFileNameWithoutExtension(c.File);
         Ok(res.ExitCode == 1 && written.Length > 0 && written.SequenceEqual(res.Log)
            && Entry(written, c.File).Contains("  source fingerprint (SHA-256): ") && Entry(written, c.File).EndsWith(c.Says) && !Entry(written, c.File).Contains("->")
            && Entry(written, "4 Damaged.msg").Contains("  NOT CONVERTED") && Entry(written, "1 Sound.eml").Contains("-> 1 Sound (from eml).pdf (1 page(s))")
-           && written.Contains("Converted: 2.  Not converted: 2."),
+           && Entry(written, "3 Letter.docx") == "3 Letter.docx\n  NOT CONVERTED: " + Converter.WordAdvice && written.Contains("Converted: 1.  Not converted: 3."),
            $"the log is written when a file fails part-way ({c.What}): it names the file and the failure, and the files before and after it are still dealt with");
-        Ok(res.OutputFolder != null && Directory.GetFiles(res.OutputFolder, "*.pdf").Length == 2 && !Directory.GetFileSystemEntries(res.OutputFolder).Any(e => Path.GetFileName(e).StartsWith(stem)) && !Directory.Exists(workRoot),
+        Ok(res.OutputFolder != null && Directory.GetFiles(res.OutputFolder, "*.pdf").Length == 1 && !Directory.GetFileSystemEntries(res.OutputFolder).Any(e => Path.GetFileName(e).StartsWith(stem)) && !Directory.Exists(workRoot),
            $"and nothing of the file that failed is left beside the log ({c.What})");
     }
 
     // Where no file at all is converted there is no output folder: the log is one file beside the sources, and the only thing the run leaves.
     int before = Directory.GetDirectories(dir).Length;
-    var alone = Converter.Run(new[] { Path.Combine(dir, "2 Faulty.eml") }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(30), Faulty(unreadable: true));
+    var alone = Converter.Run(new[] { Path.Combine(dir, "2 Faulty.eml") }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(30), Faulty(unreadable: true));
     Ok(alone.ExitCode == 1 && LoneLog(alone, dir) && Besides(dir) == 4 && Path.GetFileName(alone.LogFile) == "Conversion log 2026-12-04 1430 (nothing converted).txt" && Entry(File.ReadAllLines(alone.LogFile!), "2 Faulty.eml").EndsWith("  NOT CONVERTED: the PDF is password-protected.") && alone.Log.Contains("Converted: 0.  Not converted: 1.")
        && Directory.GetDirectories(dir).Length == before && !Directory.Exists(workRoot),
        "where the only file fails, even once its PDF is in place, the log is still written, as one file beside the sources that names the file and the failure, and no folder is left");
     string firstLog = File.ReadAllText(alone.LogFile!);
-    var second = Converter.Run(new[] { Path.Combine(dir, "4 Damaged.msg") }, engine, null, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(30), new FakeMail());
+    var second = Converter.Run(new[] { Path.Combine(dir, "4 Damaged.msg") }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), when.AddMinutes(30), new FakeMail());
     Ok(LoneLog(second, dir) && Path.GetFileName(second.LogFile) == "Conversion log 2026-12-04 1430 (nothing converted) (2).txt" && File.ReadAllText(alone.LogFile!) == firstLog && Entry(second.Log, "4 Damaged.msg").Contains("  NOT CONVERTED"),
        "a second such run in the same minute writes its own log under a new name, and the first is not replaced");
     var screen = new StringWriter();
-    int shown = Cli.Run(new[] { "convert", Path.Combine(dir, "4 Damaged.msg") }, engine, screen, null, null, null, new FakeMail());
+    int shown = Cli.Run(new[] { "convert", Path.Combine(dir, "4 Damaged.msg") }, engine, screen, null, null, new FakeMail());
     Ok(shown == 1 && screen.ToString().Contains("NOT CONVERTED") && screen.ToString().Contains("Nothing was converted, so no output folder was made. This log is saved as: " + Path.Combine(dir, "Conversion log "))
        && !screen.ToString().Contains("Output folder:"),
        "the screen shows the same log, and says where it was saved");
-    var held = Converter.Run(new[] { Path.Combine(root, "nothing to convert") }, engine, null, now: when);
+    var held = Converter.Run(new[] { Path.Combine(root, "nothing to convert") }, engine, now: when);
     Ok(held.ExitCode == 1 && held.LogFile == null && Directory.GetFileSystemEntries(Path.Combine(root, "nothing to convert")).Length == 1, "a folder with nothing in it to convert gets no log file: there is no file to report on");
 }
 

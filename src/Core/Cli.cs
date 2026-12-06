@@ -9,14 +9,14 @@ public static class Cli
         Drag a 'Bundle list' spreadsheet onto the program to build its bundle.
         Drag a folder onto the program to start a new list from the PDFs and pictures in it.
         Or drag several PDFs and pictures at once to start a list of just those.
-        Drag Word documents (.docx) or emails (.eml, .msg) onto the program to turn them into PDFs.
+        Drag emails (.eml, .msg) onto the program to turn them into PDFs.
 
         Or from a command prompt:
           Annexsure build "path\Bundle list.xlsx"          build the bundle
           Annexsure check "path\Bundle list.xlsx"          check the list, build nothing
           Annexsure new-list "path\folder"                 make a pre-filled list from a folder
           Annexsure template "path\folder"                 make a blank list in a folder
-          Annexsure convert "path\folder or files"         turn the Word documents and emails there into PDFs
+          Annexsure convert "path\folder or files"         turn the emails there into PDFs
           Annexsure convert "path" --timezone "+10:00"     the same, with the sent times of emails shown in that time zone
                                                            (an offset, a place such as "Australia/Perth", or Windows' name for the zone)
           Annexsure setup                                  make, or find, your service's defaults spreadsheet
@@ -25,7 +25,6 @@ public static class Cli
 
     /// <param name="openFolder">Called with the output folder after a successful build (the Windows program opens it in Explorer).</param>
     /// <param name="programFolder">Where the program itself is. The service's defaults spreadsheet is kept there. Null: no defaults are used.</param>
-    /// <param name="word">Converts Word documents. Null: this computer cannot (the tests, or a build without Windows).</param>
     /// <param name="mail">Draws emails as PDFs. Null: this computer cannot.</param>
     /// <summary>
     /// Runs the whole program's work and, whatever goes wrong in it, says so in plain words and gives code 3, so that the
@@ -48,11 +47,11 @@ public static class Cli
         return 3;
     }
 
-    public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null, IWordConverter? word = null, IMailRenderer? mail = null)
+    public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null, IMailRenderer? mail = null)
     {
         try
         {
-            WorkFolder.Sweep();     // removes a working copy left by a conversion that was stopped part-way
+            WorkFolder.Sweep();     // removes a working folder left by a conversion that was stopped part-way
             if (args.Length == 0)
             {
                 // Started with nothing dragged on, where no defaults have been made yet: make them, so a new service has somewhere to begin.
@@ -78,18 +77,18 @@ public static class Cli
                     else if (a.StartsWith("--")) options.Add(a.ToLowerInvariant());
                     else targets.Add(a.Trim('"'));
                 }
-                if (targets.Count == 0 || options.Any(o => o is not ("--recursive" or "--word-markup-as-final"))) { output.WriteLine(Usage); return 2; }
-                var chosen = new ConvertOptions(options.Contains("--recursive"), options.Contains("--word-markup-as-final"));
+                if (targets.Count == 0 || options.Any(o => o != "--recursive")) { output.WriteLine(Usage); return 2; }
+                var chosen = new ConvertOptions(options.Contains("--recursive"));
                 chosen = timeZone != null ? chosen with { TimeZone = timeZone } : WithServiceZone(chosen, programFolder, output);
-                return Convert(targets, chosen, engine, word, mail, output, openFolder);
+                return Convert(targets, chosen, engine, mail, output, openFolder);
             }
 
-            // Dragged Word documents and emails, one or several: convert them.
+            // Dragged emails, one or several: convert them. A Word document among them, or by itself, is named in the log with what to do about it.
             if (command is not ("build" or "check" or "new-list" or "template"))
             {
                 var documents = args.Select(a => a.Trim('"')).ToList();
                 if (documents.All(f => File.Exists(f) && Converter.NeedsConverting(f)))
-                    return Convert(documents, WithServiceZone(new ConvertOptions(), programFolder, output), engine, word, mail, output, openFolder);
+                    return Convert(documents, WithServiceZone(new ConvertOptions(), programFolder, output), engine, mail, output, openFolder);
             }
 
             // Several dragged PDFs and pictures: start a list of just those.
@@ -102,7 +101,7 @@ public static class Cli
                     output.WriteLine("To start a list from several files, drag only PDFs and pictures (.pdf, .jpg, .png, .bmp). These are not:");
                     foreach (var f in odd) output.WriteLine("  " + f);
                     output.WriteLine();
-                    output.WriteLine("To build a bundle, drag just the one spreadsheet. To turn Word documents or emails into PDFs, drag just those.");
+                    output.WriteLine("To build a bundle, drag just the one spreadsheet. To turn emails into PDFs, drag just those.");
                     return 2;
                 }
                 var fromFiles = LoadDefaults(programFolder, output);
@@ -149,16 +148,7 @@ public static class Cli
                     {
                         // A list of nothing helps no one, and looks as if the program had found something. None is made.
                         output.WriteLine($"There is nothing to list: the folder holds no PDFs or pictures, so no list was made. ({target})");
-                        if (unlisted.Count > 0)
-                        {
-                            output.WriteLine();
-                            output.WriteLine("It does hold these, which have to be turned into PDFs first:");
-                            foreach (var f in unlisted) output.WriteLine("  " + f);
-                            output.WriteLine("Drag those files onto the program to convert them. Check each PDF against its original, then move it");
-                            output.WriteLine("into this folder and drag the folder onto the program again.");
-                            if (unlisted.Any(Converter.IsOlderWordType))
-                                output.WriteLine("A .doc or .rtf file has to be opened in Word and saved as a Word Document (.docx) before it can be converted.");
-                        }
+                        SayUnlisted(unlisted, output, "It does hold these, which have to be turned into PDFs first:", "drag the folder onto the program again");
                         return 0;
                     }
                     var defaults = LoadDefaults(programFolder, output);
@@ -167,16 +157,7 @@ public static class Cli
                     SayDefaults(defaults, output);
                     output.WriteLine("Open it, check the order and the descriptions, fill in the Settings sheet, save and close it,");
                     output.WriteLine("then drag it onto the program to build the bundle.");
-                    if (unlisted.Count > 0)
-                    {
-                        output.WriteLine();
-                        output.WriteLine("Not on the list, because they have to be turned into PDFs first:");
-                        foreach (var f in unlisted) output.WriteLine("  " + f);
-                        output.WriteLine("Drag those files onto the program to convert them. Check each PDF against its original, then move it");
-                        output.WriteLine("into this folder and add it to the list.");
-                        if (unlisted.Any(Converter.IsOlderWordType))
-                            output.WriteLine("A .doc or .rtf file has to be opened in Word and saved as a Word Document (.docx) before it can be converted.");
-                    }
+                    SayUnlisted(unlisted, output, "Not on the list, because they have to be turned into PDFs first:", "add it to the list");
                     return 0;
                 }
                 case "template":
@@ -227,9 +208,33 @@ public static class Cli
             : options;
     }
 
-    static int Convert(IReadOnlyList<string> targets, ConvertOptions options, IPdfEngine engine, IWordConverter? word, IMailRenderer? mail, TextWriter output, Action<string>? openFolder)
+    /// <summary>
+    /// Names the files in a folder that cannot go on a list as they are, and says what to do with each kind: an email is dragged onto
+    /// the program, which converts it; a Word document is saved as a PDF by hand in Word, which this program does not start.
+    /// </summary>
+    static void SayUnlisted(List<string> unlisted, TextWriter output, string heading, string then)
     {
-        var result = Converter.Run(targets, engine, word, options, mail: mail);
+        if (unlisted.Count == 0) return;
+        var emails = unlisted.Where(Converter.IsEmail).ToList();
+        var documents = unlisted.Where(Converter.IsWordDocument).ToList();
+        output.WriteLine();
+        output.WriteLine(heading);
+        foreach (var f in unlisted) output.WriteLine("  " + f);
+        if (emails.Count > 0)
+        {
+            output.WriteLine(documents.Count > 0 ? "Emails (.eml, .msg): drag them onto the program to convert them." : "Drag those files onto the program to convert them.");
+            output.WriteLine($"Check each PDF against its original, then move it into this folder and {then}.");
+        }
+        if (documents.Count > 0)
+        {
+            output.WriteLine("Word documents (.docx, .docm, .doc, .rtf): " + Converter.WordAdvice.Replace("Open it in Word and save it as a PDF.", "Open each in Word and save it as a PDF."));
+            output.WriteLine($"Then move the PDF into this folder and {then}.");
+        }
+    }
+
+    static int Convert(IReadOnlyList<string> targets, ConvertOptions options, IPdfEngine engine, IMailRenderer? mail, TextWriter output, Action<string>? openFolder)
+    {
+        var result = Converter.Run(targets, engine, options, mail: mail);
         foreach (var line in result.Log) output.WriteLine(line);
         if (result.OutputFolder != null)
         {
