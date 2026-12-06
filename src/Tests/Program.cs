@@ -616,6 +616,33 @@ string FieldRuns(params string[] pieces) =>
     Ok(Check("field2.docx", "<w:p><w:fldSimple w:instr=\"INCLUDETEXT &quot;\\\\\\\\fileserver\\\\share\\\\terms.docx&quot;\"/></w:p>").Refusals.Count == 1
        && Check("field3.docx", FieldRuns(" INCLUDEPICTURE &quot;C:\\\\Pictures\\\\seal.png&quot; ")).Refusals.Count == 0,
        "a field naming a network share is refused; one naming a file on the computer is not");
+    // A field that is only a bookmark's name shows what the bookmark holds. It is allowed where the document has that bookmark, and not otherwise.
+    string Marked(string bookmark, string text = "The gate is to be kept shut.") => $"<w:p><w:bookmarkStart w:id=\"1\" w:name=\"{bookmark}\"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
+    const string wSpace = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    Ok(Check("bookmark1.docx", Marked("GateClause") + FieldRuns(" GateClause ")).Refusals.Count == 0
+       && Check("bookmark2.docx", FieldRuns(" gateclause \\* MERGEFORMAT ") + Marked("GateClause")).Refusals.Count == 0
+       && Check("bookmark3.docx", Marked("_Ref4021") + FieldRuns(" _Ref4021 \\h ")).Refusals.Count == 0
+       && Check("bookmark4.docx", Marked("Clause2") + "<w:p><w:fldSimple w:instr=\" Clause2 \"><w:r><w:t>shown</w:t></w:r></w:fldSimple></w:p>").Refusals.Count == 0,
+       "a field that is only the name of a bookmark the document holds is allowed: before or after the bookmark, in either case of letters, with a switch, begun with an underscore, or holding a figure");
+    Ok(Check("bookmark5.docx", Marked("GateClause"), ("word/header1.xml", $"<w:hdr {wSpace}>{FieldRuns(" GateClause ")}</w:hdr>"), ("word/_rels/document.xml.rels", Rels("header", "header1.xml", external: false))).Refusals.Count == 0,
+       "and so is one in a header that names a bookmark in the body");
+    Ok(Check("nobookmark1.docx", FieldRuns(" GateClause ")).Refusals.Single().Contains("a field of a kind this program does not know ('GATECLAUSE')")
+       && Check("nobookmark2.docx", Marked("GateClause") + FieldRuns(" GateClause2 ")).Refusals.Count == 1
+       && Check("nobookmark3.docx", Marked("Gate") + FieldRuns(" Gate.Clause ")).Refusals.Count == 1
+       && Check("nobookmark4.docx", Marked("Gate") + FieldRuns(" Gate&quot;C:\\\\x&quot; ")).Refusals.Count == 1
+       && Check("nobookmark5.docx", FieldRuns(" _Ref4021 \\h ")).Refusals.Count == 1,
+       "a name the document has no bookmark for is refused as before, and so is one that only begins with a bookmark's name");
+    Ok(Check("bookmark6.docx", Marked("DDEAUTO") + FieldRuns(" DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe &quot;/k&quot; ")).Refusals.Single().Contains("DDEAUTO")
+       && Check("bookmark7.docx", Marked("INCLUDEPICTURE") + FieldRuns(" INCLUDEPICTURE &quot;https://example.org/pixel.png&quot; ")).Refusals.Count == 1
+       && Check("bookmark8.docx", Marked("DATABASE") + FieldRuns(" DATABASE \\d &quot;C:\\\\Books\\\\ledger.mdb&quot; ")).Refusals.Count == 1
+       && Check("bookmark9.docx", Marked("CONTROL1") + FieldRuns(" CONTROL Forms.CommandButton.1 \\s ")).Refusals.Count == 1
+       && Check("bookmark10.docx", Marked("CONTROL") + FieldRuns(" CONTROL Forms.CommandButton.1 \\s ")).Refusals.Count == 1
+       && Check("bookmark11.docx", Marked("Data") + FieldRuns(" DATA C:\\\\Books\\\\names.doc ")).Refusals.Count == 1
+       && Check("bookmark12.docx", Marked("HTMLControl") + FieldRuns(" HTMLCONTROL Forms.HTML:Text.1 ")).Refusals.Count == 1,
+       "a bookmark that borrows the name of a refused kind of field does not let that field through, and a field for a control is still refused");
+    Ok(Check("ftnref.docx", FieldRuns(" FTNREF _Ref4021 \\h ")).Refusals.Count == 0 && Check("data.docx", FieldRuns(" DATA C:\\\\Books\\\\names.doc ")).Refusals.Count == 1,
+       "FTNREF, the older spelling of NOTEREF, is allowed; the obsolete DATA field, which names a file, is not");
+
     Ok(Check("dde.docx", FieldRuns(" DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe &quot;/k&quot; ")).Refusals.Single().Contains("DDEAUTO")
        && Check("nested.docx", "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> INCLUDEPICTURE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
            + "<w:r><w:instrText> QUOTE &quot;x&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>").Refusals.Count == 1,

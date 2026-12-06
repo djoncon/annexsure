@@ -56,8 +56,13 @@ public static class WordCheck
         "REF", "PAGEREF", "NOTEREF", "STYLEREF", "SEQ", "TOC", "TOA", "TC", "TA", "XE", "INDEX", "HYPERLINK", "SET", "ASK", "FILLIN", "IF", "COMPARE", "QUOTE", "EQ",
         "SYMBOL", "ADVANCE", "FORMTEXT", "FORMCHECKBOX", "FORMDROPDOWN", "MERGEFIELD", "MERGEREC", "MERGESEQ", "NEXT", "NEXTIF", "SKIPIF", "ADDRESSBLOCK", "GREETINGLINE",
         "LISTNUM", "AUTONUM", "AUTONUMLGL", "AUTONUMOUT", "BARCODE", "DISPLAYBARCODE", "MERGEBARCODE", "CITATION", "BIBLIOGRAPHY", "PRINT", "PRIVATE", "SHAPE",
-        "GOTOBUTTON", "MACROBUTTON", "AUTOTEXT", "AUTOTEXTLIST", "GLOSSARY", "BIDIOUTLINE", "ADDIN", "EMBED",
+        "GOTOBUTTON", "MACROBUTTON", "AUTOTEXT", "AUTOTEXTLIST", "GLOSSARY", "BIDIOUTLINE", "ADDIN", "EMBED", "FTNREF",
     };
+    /// <summary>
+    /// Kinds of field that Word knows and this program refuses whatever else is so: a control is a program component that Word
+    /// loads, and the others name a file outside the document. A bookmark of the same name does not make one of these a reference to it.
+    /// </summary>
+    static readonly HashSet<string> NeverABookmark = new(StringComparer.OrdinalIgnoreCase) { "CONTROL", "HTMLCONTROL", "HTMLACTIVEX", "DATA", "SUBSCRIBER", "PUBLISH" };
     static readonly HashSet<string> BringsIn = new(StringComparer.OrdinalIgnoreCase) { "INCLUDEPICTURE", "INCLUDETEXT", "INCLUDE", "IMPORT", "LINK", "RD" };
     static readonly HashSet<string> RunsAProgram = new(StringComparer.OrdinalIgnoreCase) { "DDE", "DDEAUTO" };
 
@@ -203,6 +208,11 @@ public static class WordCheck
                     findings.Refusals.AddRange(found.Refusals);
                     findings.Notes.AddRange(found.Notes);
                 }
+                // A field that is only a name shows what the bookmark of that name holds, which is in the document itself. Where the
+                // document has no such bookmark, in any of its parts, the name is not known to be that, and the field is refused.
+                var bookmarks = new HashSet<string>(uses.Values.SelectMany(u => u.Bookmarks), StringComparer.OrdinalIgnoreCase);
+                foreach (var (name, refusal) in uses.Values.SelectMany(u => u.Names))
+                    if (!bookmarks.Contains(name)) findings.Refusals.Add(refusal);
                 foreach (var (name, entry) in package.Parts)
                 {
                     if (!IsRelationships(name)) continue;
@@ -229,6 +239,10 @@ public static class WordCheck
     {
         public readonly Dictionary<string, HashSet<string>> By = new(StringComparer.Ordinal);
         public readonly HashSet<string> WithCopy = new(StringComparer.Ordinal), WithoutCopy = new(StringComparer.Ordinal), Locked = new(StringComparer.Ordinal);
+        /// <summary>The names of the bookmarks the part holds.</summary>
+        public readonly HashSet<string> Bookmarks = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Fields that are a single name and nothing this program knows, each with the refusal it earns unless the document holds a bookmark of that name.</summary>
+        public readonly List<(string Name, string Refusal)> Names = new();
         public void Add(string id, string element)
         {
             if (!By.TryGetValue(id, out var elements)) By[id] = elements = new HashSet<string>(StringComparer.Ordinal);
@@ -461,7 +475,7 @@ public static class WordCheck
             }
             string local = xml.LocalName;
             bool empty = xml.IsEmptyElement;
-            string state = "", instruction = "", type = "", link = "", kept = "", objectId = "";
+            string state = "", instruction = "", type = "", link = "", kept = "", objectId = "", named = "";
             if (xml.MoveToFirstAttribute())
             {
                 do
@@ -476,17 +490,21 @@ public static class WordCheck
                     else if (xml.LocalName == "fldCharType") state = xml.Value;
                     else if (xml.LocalName == "instr") instruction = xml.Value;
                     else if (xml.LocalName == "Type") type = xml.Value;
+                    else if (xml.LocalName == "name") named = xml.Value;
                 } while (xml.MoveToNextAttribute());
                 xml.MoveToElement();
             }
             switch (local)
             {
+                case "bookmarkStart":
+                    if (named.Length > 0) uses.Bookmarks.Add(named);
+                    break;
                 case "altChunk":
                     findings.Refusals.Add("the document sets in a piece of another document (an 'altChunk'), which Word would read in on opening and which could not be checked. The document was not opened");
                     break;
                 case "fldSimple":
                     Inner();
-                    Field(instruction, false, false, findings, isNetworkDrive);
+                    Field(instruction, false, false, findings, isNetworkDrive, uses);
                     break;
                 case "blip":
                 case "svgBlip":
@@ -510,7 +528,7 @@ public static class WordCheck
                     else if (state == "end" && open.Count > 0)
                     {
                         var done = open.Pop();
-                        Field(done.Text.ToString(), done.Nested, done.NameWorkedOut, findings, isNetworkDrive);
+                        Field(done.Text.ToString(), done.Nested, done.NameWorkedOut, findings, isNetworkDrive, uses);
                     }
                     break;
                 case "instrText":
@@ -519,14 +537,22 @@ public static class WordCheck
                     break;
             }
         }
-        while (open.Count > 0) { var left = open.Pop(); Field(left.Text.ToString(), left.Nested, left.NameWorkedOut, findings, isNetworkDrive); }
+        while (open.Count > 0) { var left = open.Pop(); Field(left.Text.ToString(), left.Nested, left.NameWorkedOut, findings, isNetworkDrive, uses); }
         return uses;
     }
 
     /// <summary>Judges one field by its instruction: what kind it is, and where anything it brings in comes from.</summary>
-    static void Field(string instruction, bool nested, bool nameWorkedOut, WordFindings findings, Func<char, bool>? isNetworkDrive)
+    static void Field(string instruction, bool nested, bool nameWorkedOut, WordFindings findings, Func<char, bool>? isNetworkDrive, PartUses uses)
     {
         string text = instruction.Trim();
+        // A field of no kind this program knows is refused, unless it is a single name (letters, figures and underscores, with
+        // nothing written hard against it) and the document turns out to hold a bookmark of that name: that is decided once every part is read.
+        void Unknown(string refusal)
+        {
+            var name = Regex.Match(text, @"^\w+(?=$|[\s\\])");
+            if (name.Success && !NeverABookmark.Contains(name.Value)) uses.Names.Add((name.Value, refusal));
+            else findings.Refusals.Add(refusal);
+        }
         if (nameWorkedOut)
         {
             findings.Refusals.Add("the document holds a field whose kind is worked out by another field, so what it does could not be checked. The document was not opened");
@@ -537,7 +563,7 @@ public static class WordCheck
         var kind = Regex.Match(text, "^[A-Za-z]+");
         if (!kind.Success)
         {
-            findings.Refusals.Add($"the document holds a field this program could not read ('{Shorten(Printable(text))}'), so it could not be checked. The document was not opened");
+            Unknown($"the document holds a field this program could not read ('{Shorten(Printable(text))}'), so it could not be checked. The document was not opened");
             return;
         }
         string name = kind.Value.ToUpperInvariant();
@@ -554,7 +580,7 @@ public static class WordCheck
         if (!BringsIn.Contains(name))
         {
             if (!HarmlessFields.Contains(name))
-                findings.Refusals.Add($"the document holds a field of a kind this program does not know ('{Shorten(name)}'), so what it does could not be checked. The document was not opened");
+                Unknown($"the document holds a field of a kind this program does not know ('{Shorten(name)}'), so what it does could not be checked. The document was not opened");
             return;
         }
         if (nested)
