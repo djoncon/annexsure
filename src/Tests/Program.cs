@@ -2287,6 +2287,15 @@ Console.WriteLine("--- smaller points: an unexpected stop, leftovers, and bodies
     Ok(stopped == 3 && stopText.Contains("Stopped by an unexpected error. Your source files have not been changed.") && stopText.Contains("InvalidOperationException: an invented fault (test)"),
        "an unexpected error outside any command is reported in plain words, with what went wrong, and the program ends with code 3");
     Ok(!stopText.Contains("   at ") && !stopText.Contains(".cs:line") && stopText.Split('\n').Length <= 6, "it is a few lines, not a list of the program's inner workings");
+    // The same inside a command: here the fault comes as the command reports the list it has just made.
+    string faultDir = Path.Combine(dir, "fault in a command");
+    Directory.CreateDirectory(faultDir);
+    File.WriteAllText(Path.Combine(faultDir, "1 Lease.pdf"), "pages: 595x842");
+    var inCommand = new FaultyWriter("Made:");
+    int inCode = Cli.Run(new[] { faultDir }, engine, inCommand, null, null, null, new FakeMail());
+    string inText = inCommand.ToString();
+    Ok(inCode == 3 && inText.Contains("Stopped by an unexpected error.") && inText.Contains("InvalidOperationException: an invented fault (test)") && !inText.Contains("   at ") && !inText.Contains(".cs:line"),
+       "an unexpected error inside a command is reported the same way, without the program's inner workings - code " + inCode);
     var calm = new StringWriter();
     Ok(Cli.Guarded(() => 0, calm) == 0 && Cli.Guarded(() => 2, calm) == 2 && calm.ToString() == "", "a command that ends in the ordinary way is passed through untouched, whatever its code");
 

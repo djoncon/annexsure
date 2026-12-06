@@ -36,13 +36,16 @@ public static class Cli
     public static int Guarded(Func<int> run, TextWriter output)
     {
         try { return run(); }
-        catch (Exception e)
-        {
-            output.WriteLine();
-            output.WriteLine("Stopped by an unexpected error. Your source files have not been changed.");
-            output.WriteLine($"What went wrong: {e.GetType().Name}: {MailSymbols.Whole(e.Message.Split('\n')[0].Trim())}");
-            return 3;
-        }
+        catch (Exception e) { return Unexpected(e, output); }
+    }
+
+    /// <summary>Says, in two lines and without the program's inner workings, that something nobody expected went wrong. Returns code 3.</summary>
+    static int Unexpected(Exception e, TextWriter output)
+    {
+        output.WriteLine();
+        output.WriteLine("Stopped by an unexpected error. Your source files have not been changed.");
+        output.WriteLine($"What went wrong: {e.GetType().Name}: {MailSymbols.Whole(e.Message.Split('\n')[0].Trim())}");
+        return 3;
     }
 
     public static int Run(string[] args, IPdfEngine engine, TextWriter output, Action<string>? openFolder = null, string? programFolder = null, IWordConverter? word = null, IMailRenderer? mail = null)
@@ -211,10 +214,7 @@ public static class Cli
         }
         catch (Exception e)
         {
-            output.WriteLine();
-            output.WriteLine("Stopped by an unexpected error. Your source files have not been changed.");
-            output.WriteLine(e.ToString());
-            return 3;
+            return Unexpected(e, output);
         }
     }
 
