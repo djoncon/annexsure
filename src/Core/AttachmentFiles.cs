@@ -72,7 +72,7 @@ public static class AttachmentFiles
         try
         {
             if (!File.Exists(path)) return false;
-            var zone = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(path + MarkName), @"^\s*ZoneId\s*=\s*(\d+)\s*$", System.Text.RegularExpressions.RegexOptions.Multiline);
+            var zone = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(path + MarkName), @"^\s*ZoneId\s*=\s*([0-9]+)\s*$", System.Text.RegularExpressions.RegexOptions.Multiline);
             return zone.Success && zone.Groups[1].Value is "3" or "4";
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is NotSupportedException || e is ArgumentException) { return false; }

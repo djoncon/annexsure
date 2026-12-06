@@ -67,7 +67,7 @@ public static class MailTime
             return new MailZone(TimeZoneInfo.Local, TimeZoneInfo.Local.Id, "this computer's time zone");
         if (s.Equals("UTC", StringComparison.OrdinalIgnoreCase) || s.Equals("GMT", StringComparison.OrdinalIgnoreCase) || s.Equals("Z", StringComparison.OrdinalIgnoreCase))
             return new MailZone(TimeZoneInfo.Utc, "UTC", chosenBy);
-        var offset = Regex.Match(s, @"^(?:UTC|GMT)?\s*([+\-\u2212])\s*(\d{1,2})(?::?(\d{2}))?$", RegexOptions.IgnoreCase);
+        var offset = Regex.Match(s, @"^(?:UTC|GMT)?\s*([+\-\u2212])\s*([0-9]{1,2})(?::?([0-9]{2}))?$", RegexOptions.IgnoreCase);
         if (offset.Success)
         {
             int hours = int.Parse(offset.Groups[2].Value, CultureInfo.InvariantCulture), minutes = offset.Groups[3].Success ? int.Parse(offset.Groups[3].Value, CultureInfo.InvariantCulture) : 0;

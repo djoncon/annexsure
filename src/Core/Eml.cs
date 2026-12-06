@@ -427,7 +427,8 @@ public static class EmlReader
             else if (inside == 0) plain.Append(char.IsWhiteSpace(c) ? ' ' : c);
         }
         string s = Regex.Replace(plain.ToString(), " {2,}", " ");
-        var m = Regex.Match(s, @"^\s*(?:[A-Za-z]{3,9}\.?\s*,?\s*)?(\d{1,2})[\s-]+([A-Za-z]{3,9})\.?[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([+-]\d{4}|[A-Za-z]+)?");
+        // A figure is one of the plain ten, written out as such: '\d' would take the figures of any script, which the reading of the number below does not.
+        var m = Regex.Match(s, @"^\s*(?:[A-Za-z]{3,9}\.?\s*,?\s*)?([0-9]{1,2})[\s-]+([A-Za-z]{3,9})\.?[\s-]+([0-9]{2,4})\s+([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?\s*([+-][0-9]{4}|[A-Za-z]+)?");
         if (!m.Success || m.Groups[2].Value.Length < 3) return (null, false);
         int month = Array.IndexOf(Months, m.Groups[2].Value[..3].ToLowerInvariant()) + 1;
         if (month == 0) return (null, false);

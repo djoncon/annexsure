@@ -2571,6 +2571,56 @@ Console.WriteLine("--- from the trial: the zone's offset, a date with no zone, a
        "and a folder with one PDF among them gets its list as before, with the others named as still to be converted");
 }
 
+Console.WriteLine("--- the second review: figures that are not the plain ten ---");
+{
+    string dir = Path.Combine(root, "other figures");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    // A date written with figures of another script. The pattern for a figure took any script's, and the reading of the number took only the plain ten.
+    string[] dates =
+    {
+        "Fri, \u0664 Dec 2026 09:15:00 +1100",              // the day in Arabic-Indic figures (the reviewer's)
+        "Fri, \uFF14 Dec 2026 09:15:00 +1100",              // the day in full-width figures (the reviewer's)
+        "Fri, 4 Dec 2026 09:15:00 +\u0661\u0661\u0660\u0660",   // the offset (the reviewer's)
+        "Fri, 4 Dec \u0662\u0660\u0662\u0666 09:15:00 +1100",   // the year
+        "Fri, 4 Dec 2026 \u0660\u0669:\u0661\u0665:\u0660\u0660 +1100",   // the time
+        "Fri, 4 Dec 2026 09:15:\u0967\u0966 +1100",          // the seconds, in Devanagari figures
+        "Fri, \u0664 Dec \u0662\u0660\u0662\u0666 \u0660\u0669:\u0661\u0665 +\u0661\u0661\u0660\u0660",   // all of it
+    };
+    var faults = new List<string>();
+    foreach (string date in dates)
+    {
+        try { var read = EmlReader.ParseDate(date); if (read.When != null && read.HasZone && date.Contains('\u0664')) faults.Add($"'{date}' was read as {read.When}"); }
+        catch (Exception e) { faults.Add($"'{date}' gave {e.GetType().Name}"); }
+    }
+    Ok(faults.Count == 0, "a date with a figure that is not one of the plain ten is not read as a date, and gives no error" + (faults.Count == 0 ? "" : " - " + string.Join("; ", faults)));
+    var offsetOnly = EmlReader.ParseDate(dates[2]);
+    Ok(EmlReader.ParseDate("Fri, 4 Dec 2026 09:15:00 +1100").When == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11)) && !offsetOnly.HasZone,
+       "a date in plain figures is read as before; one whose offset alone is in other figures is not given a zone it does not plainly state");
+    int n = 0;
+    foreach (string date in new[] { dates[0], dates[1], dates[2] })
+    {
+        string path = Path.Combine(dir, $"Figures {++n}.eml");
+        File.WriteAllText(path, string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The fence", "Date: " + date, "Content-Type: text/plain; charset=utf-8", "", "An invented email.", ""));
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, n, 0), mail);
+        string log = string.Join("\n", res.Log);
+        Ok(res.ExitCode == 0 && log.Contains("Converted: 1.") && !log.Contains("unexpected error") && mail.Pages.Count == 1 && mail.Lines(0).Any(l => l.Contains("As recorded in the email: " + date)),
+           $"an email dated that way is converted, with its date shown as written ({n} of 3)");
+    }
+    // The same fault in the time zone given to the program.
+    string zoneFault = "";
+    try { MailTime.Resolve("+\u0661\u0660:\u0660\u0660"); zoneFault = "accepted"; } catch (ToolException e) { zoneFault = e.Message; } catch (Exception e) { zoneFault = e.GetType().Name; }
+    Ok(zoneFault.Contains("is not one this program knows") && MailTime.Resolve("+10:00").Zone.BaseUtcOffset == TimeSpan.FromHours(10),
+       "a time zone given as an offset in other figures is refused in plain words, as any zone the program does not know is - got: " + zoneFault);
+    // And in the mark on a saved attachment.
+    string marked = Path.Combine(dir, "marked.txt");
+    File.WriteAllText(marked, "x");
+    bool markRead = true; string markFault = "";
+    try { File.WriteAllText(marked + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=\u0663\r\n"); markRead = AttachmentFiles.IsMarked(marked); } catch (Exception e) { markFault = e.GetType().Name; }
+    Ok(markFault == "" && !markRead, "a mark whose zone is written in other figures is not taken for the mark, and gives no error " + markFault);
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
