@@ -266,10 +266,14 @@ public static class Converter
         var body = fromHtml ? MailHtml.FromHtml(mail.HtmlBody, mail.Attachments, renderer.CanDraw, renderer.OnlyFirstFrame) : MailHtml.FromText(mail.TextBody);
         // An HTML body that came to nothing, or that was cut short by an element it never closes, is not relied on where
         // the email also carries its words as plain text: the page is drawn from the plain text, in full.
+        // What was found in the HTML is still said in the log then: 'inHtml' is the reading of the HTML, whichever body the page is drawn from.
         string cutShortBy = "";
+        bool htmlWordsUnseen = false;
+        var inHtml = body;
         if (fromHtml && (body.Blocks.Count == 0 || body.CutShortBy.Length > 0) && mail.TextBody.Trim().Length > 0)
         {
             cutShortBy = body.CutShortBy;
+            htmlWordsUnseen = cutShortBy.Length == 0 && MailHtml.HoldsAnyWords(mail.HtmlBody);
             body = MailHtml.FromText(mail.TextBody);
             fromHtml = false;
         }
@@ -372,26 +376,30 @@ public static class Converter
         if (cutShortBy.Length > 0)
             notes.Add($"CHECK THIS FILE: the email's HTML {cutShortBy}. The page was drawn from the email's plain-text version instead, in full. "
                 + "It has the email's words without their formatting, and any pictures in the HTML are not shown: those inside the email are saved with the attachments. Compare the PDF with the original email.");
+        if (htmlWordsUnseen)
+            notes.Add("CHECK THIS FILE: the email's HTML body holds words, but none that this program could put on a page. The page was drawn from the email's plain-text version instead, in full. "
+                + "A mail program shows the HTML, and the plain-text version may not say the same. The notes below say what was found in the HTML. Compare the PDF with the original email.");
         if (body.CutShortBy.Length > 0)
             notes.Add($"CHECK THIS FILE: the email's HTML {body.CutShortBy}. What follows was left out of the page. Compare the PDF with the original email.");
-        if (body.LeftOutElements.Count > 0)
-            notes.Add($"CHECK THIS FILE: words inside {body.LeftOutElements.Values.Sum()} element(s) of a kind this program does not draw were left out of the page ("
-                + string.Join(", ", body.LeftOutElements.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => $"'{e.Key}': {e.Value}")) + "). Compare the PDF with the original email.");
-        if (body.ForOneProgramOnly > 0)
-            notes.Add($"CHECK THIS FILE: {body.ForOneProgramOnly} passage(s) that the email wrote for one mail program only (inside a conditional comment) were left out of the page. "
+        // These are about the HTML, and are said whether the page was drawn from it or, in its stead, from the plain text.
+        if (inHtml.LeftOutElements.Count > 0)
+            notes.Add($"CHECK THIS FILE: words inside {inHtml.LeftOutElements.Values.Sum()} element(s) of a kind this program does not draw were left out of the page ("
+                + string.Join(", ", inHtml.LeftOutElements.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => $"'{e.Key}': {e.Value}")) + "). Compare the PDF with the original email.");
+        if (inHtml.ForOneProgramOnly > 0)
+            notes.Add($"CHECK THIS FILE: {inHtml.ForOneProgramOnly} passage(s) that the email wrote for one mail program only (inside a conditional comment) were left out of the page. "
                 + "A mail program of that kind may show them. Compare the PDF with the original email.");
         // A hidden passage that holds words is said to, with the first of its words: the words are in the email, though a reader of it does not ordinarily see them.
-        if (body.HiddenWithWords > 0)
-            notes.Add($"{body.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
-                + $"They hold {body.HiddenWordCount:N0} word(s): " + string.Join(", ", body.FirstHiddenWords.Select(w => $"'{w}'"))
-                + (body.HiddenWordCount > body.FirstHiddenWords.Count ? $" (the first {body.FirstHiddenWords.Count})" : "") + ".");
+        if (inHtml.HiddenWithWords > 0)
+            notes.Add($"{inHtml.HiddenWithWords} passage(s) holding words are marked in the email as not to be displayed, and were left out of the page, as a mail program leaves them out. "
+                + $"They hold {inHtml.HiddenWordCount:N0} word(s): " + string.Join(", ", inHtml.FirstHiddenWords.Select(w => $"'{w}'"))
+                + (inHtml.HiddenWordCount > inHtml.FirstHiddenWords.Count ? $" (the first {inHtml.FirstHiddenWords.Count})" : "") + ".");
         // Words struck through are on the page between marks, not with a line through them. A reader must know that, and which they are.
         if (body.StruckPassages > 0)
             notes.Add($"CHECK THIS FILE: {body.StruckPassages} passage(s) of the email are struck through. This program cannot draw a line through words, so each is shown on the page as "
                 + $"'{MailBody.StruckOpens}...{MailBody.StruckCloses}'. They hold {body.StruckWordCount:N0} word(s): " + string.Join(", ", body.FirstStruckWords.Select(w => $"'{w}'"))
                 + (body.StruckWordCount > body.FirstStruckWords.Count ? $" (the first {body.FirstStruckWords.Count})" : "") + ". Compare the PDF with the original email.");
-        if (body.HiddenPassages > body.HiddenWithWords)
-            notes.Add($"{body.HiddenPassages - body.HiddenWithWords} passage(s) that the email marks as not to be displayed, and that hold no words, were left out, as a mail program leaves them out.");
+        if (inHtml.HiddenPassages > inHtml.HiddenWithWords)
+            notes.Add($"{inHtml.HiddenPassages - inHtml.HiddenWithWords} passage(s) that the email marks as not to be displayed, and that hold no words, were left out, as a mail program leaves them out.");
         if (prints.Count > 0)
         {
             notes.Add($"Attachments, saved as they are (not converted) in '{Path.GetFileName(folder)}':");

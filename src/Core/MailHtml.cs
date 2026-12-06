@@ -621,6 +621,18 @@ public static class MailHtml
         t => new Regex($@"</{Regex.Escape(t)}\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), StringComparer.OrdinalIgnoreCase);
     static Regex EndOf(string tag) => Ends[tag];
 
+    /// <summary>
+    /// Whether an HTML body holds any words at all that some mail program might show: in its text, or in a passage that is hidden, or
+    /// written for one mail program only, or inside an element that is not drawn. Only what is never words (a script, a style sheet,
+    /// a title, the tags themselves, an ordinary comment) is left aside.
+    /// </summary>
+    public static bool HoldsAnyWords(string html)
+    {
+        string text = Regex.Replace(html, @"<(script|style|title)\b.*?(</\1\s*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        text = Regex.Replace(text, @"<!--(?!\s*\[if).*?(--!?>|$)|<[^>]*(>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        return Decode(text).Any(char.IsLetterOrDigit);
+    }
+
     /// <summary>Whether a piece of HTML holds any words a reader would see, once its elements and anything that is only instructions are taken away.</summary>
     /// <param name="forOffice">True for what is written for Word alone, which reads an 'xml' element as its own settings and shows none of it.</param>
     static bool HasWords(string html, bool forOffice = false)

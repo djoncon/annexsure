@@ -2741,6 +2741,25 @@ Console.WriteLine("--- the third review: struck-through text ---");
     Ok(!hiddenStruck.Page.Contains("struck") && !hiddenStruck.Log.Contains("are struck through"), "struck-through words in a hidden passage are hidden words, noted as those are");
 }
 
+Console.WriteLine("--- the third review: a page drawn from the plain text keeps what was found in the HTML ---");
+{
+    var forOne = Third("<!--[if mso]><p>I do not agree.</p><![endif]-->", "I agree.");
+    Ok(forOne.Page.Contains("I agree.") && Marks(forOne.Log).Any(l => l.Contains("HTML body holds words") && l.Contains("plain-text version") && l.Contains("may not say the same")),
+       "where the HTML gives nothing to draw but holds words ('I do not agree.' written for one mail program, beside a plain 'I agree.'), the page is drawn from the plain text and the log marks the file and says the two may differ");
+    Ok(Marks(forOne.Log).Any(l => l.Contains("1 passage(s) that the email wrote for one mail program only")), "and what was found in the HTML is still said: a passage written for one mail program only");
+    var allHidden = Third("<div style=\"display:none\">I do not agree.</div>", "I agree.");
+    Ok(Marks(allHidden.Log).Any(l => l.Contains("HTML body holds words")) && allHidden.Log.Contains("1 passage(s) holding words are marked in the email as not to be displayed") && allHidden.Log.Contains("'not'"),
+       "the same where the HTML is all hidden words: the file is marked, and the hidden words are given");
+    var allDrawing = Third("<svg><text>I do not agree.</text></svg>", "I agree.");
+    Ok(Marks(allDrawing.Log).Any(l => l.Contains("HTML body holds words")) && Marks(allDrawing.Log).Any(l => l.Contains("'svg': 1")), "and where it is all inside a drawing: the file is marked, and the drawing is named");
+    var cut = Third("<div hidden>one two</div><!--[if mso]><p>three</p><![endif]--><p>I do not agree.</p><script>var x = 1;", "I agree.");
+    Ok(cut.Page.Contains("I agree.") && Marks(cut.Log).Any(l => l.Contains("never closes it") && l.Contains("plain-text version")) && cut.Log.Contains("1 passage(s) holding words are marked") && cut.Log.Contains("'one', 'two'")
+       && Marks(cut.Log).Any(l => l.Contains("for one mail program only")),
+       "an HTML body cut short keeps its notes too when the page is drawn from the plain text: the hidden words and the passage for one mail program are still named");
+    var empty = Third("<html><head><title>The fence</title><style>p { color: red }</style></head><body><!-- nothing here --><br></body></html>", "I agree.");
+    Ok(empty.Page.Contains("I agree.") && Marks(empty.Log).Count == 0 && empty.Log.Contains("drawn from the email's plain-text body"), "an HTML body with no words in it at all is no cause for a mark: the page is drawn from the plain text, as before");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
