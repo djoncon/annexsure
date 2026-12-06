@@ -24,12 +24,17 @@ public sealed class MailBody
     /// <summary>Passages the email marks as not to be displayed. They are not shown here either.</summary>
     public int HiddenPassages;
     /// <summary>
-    /// Empty, or the name of an element (a script, say) that the HTML opens and never closes. Nothing after it can
-    /// be told apart from its contents, so the rest of the body was left out.
+    /// Empty, or why the reading of the HTML stopped before its end, in words that follow 'the email's HTML': it opens
+    /// an element (a script, say) or a comment and never closes it, or it holds more elements than are read. The rest
+    /// of the body was left out.
     /// </summary>
     public string CutShortBy = "";
-    /// <summary>The content IDs of the attachments that were drawn in the body.</summary>
-    public HashSet<string> Drawn = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Elements this program does not draw (a drawing, an embedded page) that held words, by name, with how many of each. The words are not on the page.</summary>
+    public Dictionary<string, int> LeftOutElements = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Passages holding words that the email wrote for one mail program only (inside a conditional comment). They are not on the page.</summary>
+    public int ForOneProgramOnly;
+    /// <summary>The attachments that were drawn in the body: the very parts, since two parts of an email can share a content ID.</summary>
+    public List<MailAttachment> Drawn = new();
 }
 
 /// <summary>
@@ -43,15 +48,17 @@ public static class MailHtml
     /// <summary>Elements whose contents are not text to be read: they are skipped whole.</summary>
     static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase)
     {
-        "script", "style", "head", "title", "textarea", "select", "svg", "math", "object", "embed", "iframe", "frame", "frameset", "noframes", "noscript",
-        "template", "applet", "audio", "video", "canvas", "map", "xml", "datalist", "button", "option", "optgroup", "meta", "link", "base",
+        "script", "style", "head", "title", "svg", "math", "object", "embed", "iframe", "frame", "frameset", "noframes",
+        "template", "applet", "audio", "video", "canvas", "xml", "datalist", "meta", "link", "base",
     };
+    /// <summary>Of those, the ones that hold instructions to a program and never words for a reader. Words found inside any other skipped element are counted, so the log can say so.</summary>
+    static readonly HashSet<string> NeverWords = new(StringComparer.OrdinalIgnoreCase) { "script", "style", "head", "title", "xml", "meta", "link", "base" };
     static readonly HashSet<string> Void = new(StringComparer.OrdinalIgnoreCase)
         { "br", "img", "hr", "input", "col", "wbr", "area", "source", "track", "param", "meta", "link", "base", "embed", "frame" };
     static readonly HashSet<string> Blocky = new(StringComparer.OrdinalIgnoreCase)
     {
         "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "blockquote", "pre", "center", "section", "article", "header", "footer", "address",
-        "dl", "dt", "dd", "form", "fieldset", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "main", "aside", "nav", "figure", "figcaption",
+        "dl", "dt", "dd", "form", "fieldset", "button", "textarea", "select", "option", "optgroup", "noscript", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "main", "aside", "nav", "figure", "figcaption",
     };
 
     public static PictureSource Classify(string source)
@@ -189,7 +196,9 @@ public static class MailHtml
             if (kind == PictureSource.InsideTheEmail)
             {
                 string id = Uri.UnescapeDataString(source[4..]).Trim('<', '>');
-                var held = attachments.FirstOrDefault(a => a.ContentId.Length > 0 && a.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase) && a.Data.Length > 0);
+                // Two parts can share an ID. The picture meant is the first that can be drawn, or failing that the first.
+                var named = attachments.Where(a => a.ContentId.Length > 0 && a.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase) && a.Data.Length > 0).ToList();
+                var held = named.Count > 1 && canDraw != null ? named.FirstOrDefault(a => canDraw(a.Data)) ?? named[0] : named.FirstOrDefault();
                 if (held != null)
                 {
                     if (canDraw == null || canDraw(held.Data))
@@ -198,7 +207,7 @@ public static class MailHtml
                         output.Add(new MailPicture(held.Data, held.Name));
                         body.PicturesShown++;
                         if (onlyFirstFrame != null && onlyFirstFrame(held.Data)) body.FirstFrameOnly.Add(Clean(held.Name).Replace('\n', ' '));
-                        else body.Drawn.Add(held.ContentId);
+                        else body.Drawn.Add(held);
                     }
                     else
                     {
@@ -290,7 +299,8 @@ public static class MailHtml
                 Tag = tag, Bold = now.Bold, Italic = now.Italic, Underline = now.Underline, Mono = now.Mono, Pre = now.Pre, Hidden = now.Hidden,
                 Heading = now.Heading, Indent = now.Indent, Link = now.Link, LinkStart = now.LinkStart,
             };
-            if (!now.Hidden && (style.Contains("display:none") || style.Contains("visibility:hidden") || style.Contains("mso-hide:all") || attributes.ContainsKey("hidden")))
+            var says = Declarations(attributes.GetValueOrDefault("style", ""));
+            if (!now.Hidden && (says.GetValueOrDefault("display") == "none" || says.GetValueOrDefault("visibility") is "hidden" or "collapse" || says.GetValueOrDefault("mso-hide") == "all" || attributes.ContainsKey("hidden")))
             {
                 now.Hidden = true;
                 body.HiddenPassages++;
@@ -363,7 +373,7 @@ public static class MailHtml
         }
 
         int i = 0, n = html.Length, guard = 0;
-        while (i < n && guard++ < 5_000_000)
+        while (i < n && guard++ < MostElements)
         {
             int lt = html.IndexOf('<', i);
             if (lt < 0) { Say(Decode(html[i..])); break; }
@@ -372,12 +382,22 @@ public static class MailHtml
             if (string.CompareOrdinal(html, i, "<!--", 0, 4) == 0)
             {
                 int end = html.IndexOf("-->", i + 4, StringComparison.Ordinal);
-                i = end < 0 ? n : end + 3;
+                if (end < 0)
+                {
+                    if (HasWords(html[(i + 4)..])) body.CutShortBy = "opens a comment and never closes it, so what follows it could not be told apart from it";
+                    i = n;
+                    continue;
+                }
+                // A comment written for one mail program only ('[if mso]', say): that program shows what is inside, and others do not.
+                string comment = html[(i + 4)..end];
+                if (comment.TrimStart().StartsWith("[if", StringComparison.OrdinalIgnoreCase) && HasWords(comment[(comment.IndexOf('>') + 1)..])) body.ForOneProgramOnly++;
+                i = end + 3;
                 continue;
             }
             if (i + 1 < n && html[i + 1] is '!' or '?')
             {
                 int end = html.IndexOf('>', i);
+                if (end < 0 && HasWords(html[i..])) body.CutShortBy = "opens a declaration and never closes it, so what follows it could not be told apart from it";
                 i = end < 0 ? n : end + 1;
                 continue;
             }
@@ -416,8 +436,10 @@ public static class MailHtml
                     }
                 }
                 if (key.Length > 0) attributes.TryAdd(key, Decode(value));
-                else p++;
+                else if (p == keyStart) p++;                                // nothing was read (a stray '='): step over it, and no further
             }
+            if (p >= n && HasWords(html[i..]))
+                body.CutShortBy = $"begins a '{tag}' element and never finishes the line that begins it (a quotation mark is left open, say), so what follows could not be told apart from it";
             i = Math.Min(n, p + 1);
             if (closing)
             {
@@ -432,7 +454,9 @@ public static class MailHtml
                 if (Void.Contains(tag)) continue;
                 // Everything up to the matching end is passed over. With no end, nothing after it is trusted as text.
                 var end = Regex.Match(html[i..], tag == "head" ? @"</head\s*>|<body\b" : $@"</{Regex.Escape(tag)}\s*>", RegexOptions.IgnoreCase);
-                if (!end.Success && html[i..].Trim().Length > 0) body.CutShortBy = tag;
+                if (!end.Success && html[i..].Trim().Length > 0) body.CutShortBy = $"opens a '{tag}' element and never closes it, so what follows it could not be told apart from it";
+                else if (!NeverWords.Contains(tag) && !now.Hidden && HasWords(end.Success ? html[i..(i + end.Index)] : ""))
+                    body.LeftOutElements[tag] = body.LeftOutElements.GetValueOrDefault(tag) + 1;
                 i = !end.Success ? n : i + end.Index + (end.Value.StartsWith("</") ? end.Length : 0);
                 continue;
             }
@@ -452,9 +476,59 @@ public static class MailHtml
             else if (tag is "td" or "th") OpenCell();
             Push(tag, attributes);
         }
+        if (i < n && guard >= MostElements && body.CutShortBy.Length == 0 && HasWords(html[i..]))
+            body.CutShortBy = $"holds more elements than this program reads ({MostElements:N0}), so the rest of it was not read";
         Flush();
         while (tables.Count > 0) CloseTable();
         return body;
+    }
+
+    const int MostElements = 5_000_000;
+
+    /// <summary>Whether a piece of HTML holds any words a reader would see, once its elements and anything that is only instructions are taken away.</summary>
+    static bool HasWords(string html)
+    {
+        string text = Regex.Replace(html, @"<(script|style|xml|head|title)\b.*?(</\1\s*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        text = Regex.Replace(text, @"<!--.*?(-->|$)|<[^>]*(>|$)", " ", RegexOptions.Singleline);
+        return Decode(text).Any(c => char.IsLetterOrDigit(c));
+    }
+
+    /// <summary>
+    /// What a style says, property by property. Where a property is set twice the last setting counts, unless an earlier one is marked
+    /// important. A value in quotation marks or brackets is kept whole, so that a ';' or ':' inside it is not taken for the end of a setting.
+    /// </summary>
+    static Dictionary<string, string> Declarations(string style)
+    {
+        var set = new Dictionary<string, string>(StringComparer.Ordinal);
+        var important = new HashSet<string>(StringComparer.Ordinal);
+        style = Regex.Replace(style, @"/\*.*?(\*/|$)", " ", RegexOptions.Singleline);
+        var piece = new System.Text.StringBuilder();
+        char quote = '\0';
+        int brackets = 0;
+        void End()
+        {
+            string text = piece.ToString();
+            piece.Clear();
+            int colon = text.IndexOf(':');
+            if (colon <= 0) return;
+            string property = text[..colon].Trim().ToLowerInvariant(), value = text[(colon + 1)..].Trim().ToLowerInvariant();
+            bool marked = value.EndsWith("!important", StringComparison.Ordinal) || Regex.IsMatch(value, @"!\s*important$");
+            if (marked) value = value[..value.LastIndexOf('!')].Trim();
+            if (important.Contains(property) && !marked) return;
+            set[property] = value;
+            if (marked) important.Add(property);
+        }
+        foreach (char c in style)
+        {
+            if (quote != '\0') { if (c == quote) quote = '\0'; piece.Append(c); continue; }
+            if (c is '"' or '\'') quote = c;
+            else if (c == '(') brackets++;
+            else if (c == ')' && brackets > 0) brackets--;
+            else if (c == ';' && brackets == 0) { End(); continue; }
+            piece.Append(c);
+        }
+        End();
+        return set;
     }
 
     static readonly Dictionary<string, string> Named = new(StringComparer.Ordinal)

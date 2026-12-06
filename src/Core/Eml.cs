@@ -226,19 +226,29 @@ public static class EmlReader
         };
     }
 
-    /// <summary>Base64 as mail carries it: broken into lines, and sometimes with stray characters or its padding missing. Whatever can be read is read.</summary>
+    /// <summary>
+    /// Base64 as mail carries it: broken into lines, and sometimes with stray characters or its padding missing. Whatever can be read is read.
+    /// Padding ('=') ends one run of it, not the whole: some programs encode each line or each piece by itself, so what follows padding is read too.
+    /// </summary>
     static byte[] Base64(IEnumerable<byte> raw)
     {
+        var bytes = new List<byte>();
         var sb = new StringBuilder();
+        void Run()
+        {
+            if (sb.Length % 4 == 1) sb.Length--;
+            while (sb.Length % 4 != 0) sb.Append('=');
+            bytes.AddRange(Convert.FromBase64String(sb.ToString()));
+            sb.Clear();
+        }
         foreach (byte b in raw)
         {
             char c = (char)b;
-            if (c == '=') break;
-            if (c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '+' or '/') sb.Append(c);
+            if (c == '=') { if (sb.Length > 0) Run(); }
+            else if (c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '+' or '/') sb.Append(c);
         }
-        if (sb.Length % 4 == 1) sb.Length--;
-        while (sb.Length % 4 != 0) sb.Append('=');
-        return Convert.FromBase64String(sb.ToString());
+        Run();
+        return bytes.ToArray();
     }
 
     static byte[] QuotedPrintable(IList<byte> raw, bool underscoreIsSpace)

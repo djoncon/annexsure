@@ -1337,7 +1337,7 @@ Console.WriteLine("--- an email's page: what is kept, what is left out ---");
         <table background="https://example.org/k.png"><tr><td background="https://example.org/l.png" style="background-image:url('https://example.org/m.png')">cell</td></tr></table>
         """, held, bytes => { asked.Add(bytes); return true; });
     var drawn = pictures.Blocks.OfType<MailPicture>().ToList();
-    Ok(drawn.Count == 2 && drawn[0].Data.SequenceEqual(inside) && drawn[1].Data.SequenceEqual(written) && pictures.PicturesShown == 2 && pictures.Drawn.SetEquals(new[] { "logo@invented.example" }),
+    Ok(drawn.Count == 2 && drawn[0].Data.SequenceEqual(inside) && drawn[1].Data.SequenceEqual(written) && pictures.PicturesShown == 2 && pictures.Drawn.Select(d => d.ContentId).SequenceEqual(new[] { "logo@invented.example" }),
        "a picture is drawn only from bytes inside the email: one that came with it, and one written out in the body itself");
     int Count(PictureSource kind) => pictures.PicturesNotShown.Count(k => k == kind);
     Ok(Count(PictureSource.WebAddress) == 4 && Words(pictures).Split("the email keeps it at a web address, and this program fetches nothing").Length == 5 && Words(pictures).Contains("The email describes it as 'Tracker'."),
@@ -1375,9 +1375,11 @@ Console.WriteLine("--- an email's page: what is kept, what is left out ---");
         <style>LATE-STYLE { }</style><p>Kept four.</p><script>UNCLOSED-SCRIPT <p>Never shown, because the script does not end.</p>
         """, held);
     string hostileWords = Words(hostile);
-    Ok(Paragraphs(hostile).Select(Shown).SequenceEqual(new[] { "Kept one.", "Kept two.", "Kept three.", "Kept four." }),
-       "of a page full of scripts, style sheets, frames, objects, forms, comments and media, only the words meant to be read are kept");
-    Ok(!System.Text.RegularExpressions.Regex.IsMatch(hostileWords, "[A-Z]{4,}-[A-Z]+|example\\.org|ONLOAD|ONCLICK|url\\(|<|Never shown") && hostile.PicturesNotShown.Count == 0 && !hostile.Blocks.OfType<MailPicture>().Any() && hostile.CutShortBy == "script" && MailHtml.FromHtml("<p>x</p><script>y</script><p>z</p>", held).CutShortBy == "",
+    Ok(Paragraphs(hostile).Select(Shown).SequenceEqual(new[] { "Kept one.", "TEXTAREA-TEXT", "OPTION-TEXT", "BUTTON-TEXT", "Kept two.", "NOSCRIPT-TEXT", "Kept three.", "Kept four." }),
+       "of a page full of scripts, style sheets, frames, objects, forms, comments and media, the words meant to be read are kept, those of a form's boxes and buttons among them, each on a line of its own");
+    Ok(hostile.LeftOutElements.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => $"{e.Key} {e.Value}").SequenceEqual(new[] { "applet 1", "audio 1", "iframe 1", "math 1", "object 1", "svg 1", "template 1", "video 1" }) && hostile.ForOneProgramOnly == 0,
+       "the elements that are not drawn but held words are counted by name, so that the log can say so; a conditional comment holding only settings is not counted");
+    Ok(!System.Text.RegularExpressions.Regex.IsMatch(System.Text.RegularExpressions.Regex.Replace(hostileWords, "(TEXTAREA|OPTION|BUTTON|NOSCRIPT)-TEXT", ""), "[A-Z]{4,}-[A-Z]+|example\\.org|ONLOAD|ONCLICK|url\\(|<|Never shown") && hostile.PicturesNotShown.Count == 0 && !hostile.Blocks.OfType<MailPicture>().Any() && hostile.CutShortBy.StartsWith("opens a 'script' element and never closes it") && MailHtml.FromHtml("<p>x</p><script>y</script><p>z</p>", held).CutShortBy == "",
        "no script, no style that fetches, no embedded frame, and no address from any of them survives the cleaner; what follows a script that never ends is not trusted as text, and the email is marked as cut short there");
     Ok(hostile.Blocks.All(b => b is MailParagraph or MailPicture or MailTable or MailRule) && typeof(MailBlock).Assembly.GetTypes().Count(t => t.IsSubclassOf(typeof(MailBlock))) == 4,
        "what is handed on for drawing is only ever text, a simple table, a line, or the bytes of a picture: there is nothing in it that could carry an address to fetch");
@@ -1677,7 +1679,7 @@ Console.WriteLine("--- an email whose HTML is cut short ---");
     var only = new FakeMail();
     string onlyLog = string.Join("\n", Converter.Run(new[] { Eml("HTML only.eml", false) }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), only).Log);
     Ok(only.Lines(0)[^1] == "First paragraph." && only.Pages[0].OfType<MailPicture>().Count() == 1 && onlyLog.Contains("The page was drawn from the email's HTML body.")
-       && onlyLog.Contains("CHECK THIS FILE: the email's HTML opens a 'script' element and never closes it. Whatever follows it in the email could not be told apart from it, and was left out of the page."),
+       && onlyLog.Contains("CHECK THIS FILE: the email's HTML opens a 'script' element and never closes it, so what follows it could not be told apart from it. What follows was left out of the page."),
        "with no plain-text version there is nothing to fall back to: the page shows what came before the script, and the log says the rest was left out");
 }
 Console.WriteLine("--- a moving picture in an email ---");
@@ -1707,6 +1709,108 @@ Console.WriteLine("--- a moving picture in an email ---");
     Ok(still.Pages[0].OfType<MailPicture>().Count() == 2 && !stillLog.Contains("only the first frame") && stillLog.Contains("Attachments: none.") && Directory.GetDirectories(stillRes.OutputFolder!).Length == 0,
        "a picture that does not move is drawn as before: no note, and it is not saved a second time as an attachment");
 }
+Console.WriteLine("--- an email's words: on the page, or named in the log ---");
+{
+    string dir = Path.Combine(root, "emails nothing dropped");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 4, 15, 0, 0);
+    int run = 0;
+    const string promise = "I agree to pay $5,000.";
+    // Converts an email whose only body is the HTML given, and gives back the words on its page and its log.
+    (string Page, string Log, MailBody Body) Draw(string html)
+    {
+        string path = Path.Combine(dir, $"Email {++run}.eml");
+        File.WriteAllText(path, string.Join("\r\n",
+            "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+            "Content-Type: text/html; charset=utf-8", "", html, ""));
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(run), mail);
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[0]), string.Join("\n", res.Log), MailHtml.FromHtml(html, Array.Empty<MailAttachment>()));
+    }
+    string Letter(string middle) => "<html><body><p>Dear Sam,</p>" + middle + "<p>Regards, Alex</p></body></html>";
+    // The rule: a sentence in the email is on the page, or the log marks the file and says something was left out.
+    bool Kept((string Page, string Log, MailBody Body) d) => d.Page.Contains(promise);
+    bool Marked((string Page, string Log, MailBody Body) d) => d.Log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && (l.Contains("left out") || l.Contains("not shown") || l.Contains("could not be")));
+
+    var unnamed = Draw(Letter($"<p =\"\">{promise}</p>"));
+    var unnamed2 = Draw(Letter($"<p = class=x>{promise}</p>"));
+    Ok(Kept(unnamed) && Kept(unnamed2) && unnamed.Page.Contains("Regards, Alex"), "a sentence in an element with a nameless attribute is on the page");
+
+    var manyTags = Draw(Letter(string.Concat(Enumerable.Repeat("<i></i>", 2_500_000)) + $"<p>{promise}</p>"));
+    Ok(Kept(manyTags) || Marked(manyTags), "an email with millions of elements either shows what comes after them or says in the log, marked 'CHECK THIS FILE', that the rest was left out");
+    Ok(Kept(manyTags) || manyTags.Body.CutShortBy.Length > 0, "and the body itself records that it was cut short, so that the plain-text version is used where there is one");
+
+    var comment = Draw(Letter($"<!-- a note that never ends <p>{promise}</p>"));
+    Ok(Kept(comment) || Marked(comment), "a comment that never ends does not swallow the rest of the email without a word: the log marks the file");
+
+    var openQuote = Draw(Letter($"<p title=\"a quotation mark left open>{promise}</p>"));
+    Ok(Kept(openQuote) || Marked(openQuote), "an element whose opening is never finished (a quotation mark left open) does not swallow the rest of the email without a word");
+    var drawing = Draw(Letter($"<svg><text>{promise}</text></svg><object data=\"x\"><p>{promise}</p></object>"));
+    Ok(Marked(drawing) && drawing.Log.Contains("'object': 1, 'svg': 1") && !Draw(Letter("<svg><circle r=\"4\"/></svg>")).Log.Contains("CHECK THIS FILE"),
+       "words inside an element this program does not draw (a drawing, an embedded object) are named in the log, marked 'CHECK THIS FILE'; such an element without words raises nothing");
+    foreach (var element in new[] { "button", "noscript", "textarea", "select", "option", "label", "legend", "summary" })
+    {
+        var d = Draw(Letter($"<{element}>{promise}</{element}>"));
+        Ok(Kept(d) || Marked(d), $"words inside a '{element}' element are on the page, or the log marks the file and says they were left out");
+    }
+    var forOutlook = Draw(Letter($"<!--[if mso]><p>{promise}</p><![endif]-->"));
+    Ok(Kept(forOutlook) || Marked(forOutlook), "words meant for one mail program only (a conditional comment) are on the page, or the log marks the file and says they were left out");
+    var onlyAComment = Draw(Letter("<!-- an ordinary comment --><!--[if mso]><style>p { color: black }</style><![endif]-->"));
+    Ok(!onlyAComment.Log.Contains("CHECK THIS FILE") && onlyAComment.Page.Contains("Regards, Alex"), "an ordinary comment, or a conditional one holding no words, raises nothing");
+
+    var fontName = Draw(Letter($"<p style=\"font-family:'display:none'\">{promise}</p>"));
+    var lastWins = Draw(Letter($"<p style=\"display:none; display:block\">{promise}</p>"));
+    var otherName = Draw(Letter($"<p style=\"x-display:none; visibility:visible\">{promise}</p>"));
+    Ok(Kept(fontName) && fontName.Body.HiddenPassages == 0, "a style that only mentions 'display:none' inside another value (a font's name) does not hide the words");
+    Ok(Kept(lastWins) && lastWins.Body.HiddenPassages == 0 && Kept(otherName), "where a style sets 'display' twice the last setting counts, as in a mail program, and a property that merely ends in 'display' is not it");
+    var hidden = Draw(Letter($"<p style=\"color:red; DISPLAY : none\">{promise}</p>"));
+    var hidden2 = Draw(Letter($"<p style=\"display:block;display:none !important\">{promise}</p>"));
+    Ok(!Kept(hidden) && hidden.Body.HiddenPassages == 1 && hidden.Log.Contains("1 passage(s) that the email marks as not to be displayed were left out") && !Kept(hidden2),
+       "words the email really does mark as not to be displayed are still left out, and counted in the log");
+}
+
+Console.WriteLine("--- attachments that must not vanish ---");
+{
+    string dir = Path.Combine(root, "emails attachments kept");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    var when = new DateTime(2026, 12, 4, 16, 0, 0);
+    byte[] logo = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+    byte[] contract = System.Text.Encoding.ASCII.GetBytes("An invented contract, signed.");
+    string shared = Path.Combine(dir, "Shared id.eml");
+    File.WriteAllText(shared, string.Join("\r\n",
+        "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The signed contract", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+        "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/html; charset=utf-8", "", "<p>The contract is attached.</p><img src=\"cid:x\">",
+        "--mix", "Content-Type: image/png", "Content-ID: <x>", "Content-Disposition: inline; filename=logo.png", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(logo),
+        "--mix", "Content-Type: application/pdf", "Content-ID: <x>", "Content-Disposition: attachment; filename=\"Signed contract.pdf\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(contract),
+        "--mix--", ""));
+    var mail = new FakeMail();
+    var res = Converter.Run(new[] { shared }, engine, null, new ConvertOptions(TimeZone: "UTC"), when, mail);
+    string log = string.Join("\n", res.Log);
+    string saved = Path.Combine(res.OutputFolder ?? dir, "Shared id (from eml) - attachments", "Signed contract.pdf");
+    Ok(File.Exists(saved) && File.ReadAllBytes(saved).SequenceEqual(contract) && log.Contains("1. Signed contract.pdf") && !log.Contains("Attachments: none.") && mail.Lines(0).Any(l => l.Contains("Signed contract.pdf")),
+       "an attachment that shares its Content-ID with a picture drawn in the body is still saved, listed on the page, and listed in the log");
+    Ok(mail.Pages[0].OfType<MailPicture>().Count() == 1 && !Directory.Exists(saved) && !File.Exists(Path.Combine(Path.GetDirectoryName(saved)!, "logo.png")),
+       "and the picture that was drawn is still not saved a second time");
+
+    // Base64 in which each line was encoded by itself, so each ends with its own padding.
+    string padded = Path.Combine(dir, "Padded.eml");
+    File.WriteAllText(padded, string.Join("\r\n",
+        "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: Twelve letters", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+        "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "Twelve letters are attached.",
+        "--mix", "Content-Type: text/plain; name=letters.txt", "Content-Disposition: attachment; filename=letters.txt", "Content-Transfer-Encoding: base64", "",
+        "QUJDRA==", "RUZHSA==", "SUpLTA==", "--mix--", ""));
+    var paddedRes = Converter.Run(new[] { padded }, engine, null, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), new FakeMail());
+    string paddedLog = string.Join("\n", paddedRes.Log);
+    string letters = Path.Combine(paddedRes.OutputFolder ?? dir, "Padded (from eml) - attachments", "letters.txt");
+    string got = File.Exists(letters) ? File.ReadAllText(letters) : "";
+    Ok(got == "ABCDEFGHIJKL" || (paddedLog.Contains("CHECK THIS FILE") && paddedLog.Contains("letters.txt") && paddedLog.Contains("base64")),
+       "an attachment whose base64 has padding part-way through is decoded in full (or, if it cannot be, the log marks the file and names the attachment) - got '" + got + "'");
+    var body = EmlReader.Read(padded);
+    Ok(body.Attachments.Count == 1 && body.Attachments[0].Data.Length == 12, "all twelve bytes are read, not the first four");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

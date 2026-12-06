@@ -198,7 +198,8 @@ public static class Converter
             fromHtml = false;
         }
         // A picture drawn in the body is part of the page. Everything else that came with the email is an attachment.
-        var attachments = mail.Attachments.Where(a => !(a.ContentId.Length > 0 && body.Drawn.Contains(a.ContentId))).ToList();
+        // It is the part that was drawn that is left out, not every part of the same content ID: two parts can share one.
+        var attachments = mail.Attachments.Where(a => !body.Drawn.Any(d => ReferenceEquals(d, a))).ToList();
         var toSave = attachments.Where(a => a.Data.Length > 0).ToList();
 
         var notes = new List<string>();
@@ -246,10 +247,16 @@ public static class Converter
                 + "). Nothing was fetched or opened. A line on the page marks where each belongs.");
         if (body.PicturesNotDrawn > 0) notes.Add($"CHECK THIS FILE: {body.PicturesNotDrawn} picture(s) inside the email are of a kind this program cannot draw. A line on the page marks where each belongs, and each is saved with the attachments.");
         if (cutShortBy.Length > 0)
-            notes.Add($"CHECK THIS FILE: the email's HTML opens a '{cutShortBy}' element and never closes it, so what follows it could not be told apart from it. The page was drawn from the email's plain-text version instead, in full. "
+            notes.Add($"CHECK THIS FILE: the email's HTML {cutShortBy}. The page was drawn from the email's plain-text version instead, in full. "
                 + "It has the email's words without their formatting, and any pictures in the HTML are not shown: those inside the email are saved with the attachments. Compare the PDF with the original email.");
         if (body.CutShortBy.Length > 0)
-            notes.Add($"CHECK THIS FILE: the email's HTML opens a '{body.CutShortBy}' element and never closes it. Whatever follows it in the email could not be told apart from it, and was left out of the page. Compare the PDF with the original email.");
+            notes.Add($"CHECK THIS FILE: the email's HTML {body.CutShortBy}. What follows was left out of the page. Compare the PDF with the original email.");
+        if (body.LeftOutElements.Count > 0)
+            notes.Add($"CHECK THIS FILE: words inside {body.LeftOutElements.Values.Sum()} element(s) of a kind this program does not draw were left out of the page ("
+                + string.Join(", ", body.LeftOutElements.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => $"'{e.Key}': {e.Value}")) + "). Compare the PDF with the original email.");
+        if (body.ForOneProgramOnly > 0)
+            notes.Add($"CHECK THIS FILE: {body.ForOneProgramOnly} passage(s) that the email wrote for one mail program only (inside a conditional comment) were left out of the page. "
+                + "A mail program of that kind may show them. Compare the PDF with the original email.");
         if (body.HiddenPassages > 0) notes.Add($"{body.HiddenPassages} passage(s) that the email marks as not to be displayed were left out, as a mail program leaves them out.");
         if (savedAs.Count > 0)
         {
