@@ -179,8 +179,11 @@ Console.WriteLine("--- building ---");
     Ok(idx.Contains("Index of annexures to the affidavit of Alex Sample") && idx.Contains("TEXT 9-10") && idx.Contains("TEXT Photographs"), "the index lists each annexure with its page range");
     Ok(File.Exists(Path.Combine(res.OutputFolder!, "Build log.txt")), "a build log is written");
     Ok(before.SequenceEqual(Hashes(dir)), "no source file was changed");
+    var firstBuild = Directory.GetFiles(res.OutputFolder!).ToDictionary(f => f, Builder.Sha256);
     var res2 = Builder.Run(list, engine);
-    Ok(res2.OutputFolder != res.OutputFolder && Directory.Exists(res.OutputFolder), "a second run makes a new output folder and overwrites nothing");
+    Ok(res2.OutputFolder != res.OutputFolder && Directory.Exists(res2.OutputFolder) && firstBuild.Count > 0 && Directory.GetFiles(res.OutputFolder!).Length == firstBuild.Count
+       && firstBuild.All(f => File.Exists(f.Key) && Builder.Sha256(f.Key) == f.Value),
+       "a second run makes a new output folder, and every file of the first run is byte for byte as it was");
     Ok(!File.Exists(Path.Combine(res.OutputFolder!, "Test bundle - pages to sign.pdf")), "no signing set is made for the Label style");
 }
 
@@ -723,7 +726,21 @@ string PartOf(string docx, string name)
     string headerRemote = MakePackage(D("header remote.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>",
         ("word/_rels/document.xml.rels", Rels("header", "parts/top.hdr", external: false)), ("word/parts/top.hdr", $"<w:hdr {wSpace}>{remotePicture}</w:hdr>"));
     Ok(Passes(header) && PartOf(Copy(header), "word/parts/top.xml").Contains("w:fldCharType=\"begin\" w:fldLock=\"true\"") && Stops(headerRemote),
-       "every field is locked in every part the document is made of, not only its body, and a field in any of them is checked");
+       "a field in a header is locked in the working copy and checked, wherever the header is kept");
+    // Every kind of part that can hold a field, each with one, all in one document.
+    var kinds = new[] { ("header", "hdr"), ("footer", "ftr"), ("footnotes", "footnotes"), ("endnotes", "endnotes"), ("comments", "comments"), ("glossaryDocument", "glossaryDocument") };
+    string Many(string field) => "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + string.Concat(kinds.Select((k, i) =>
+        $"<Relationship Id=\"rId{i + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{k.Item1}\" Target=\"kept/{k.Item1}.xml\"/>")) + "</Relationships>";
+    (string, string)[] PartsWith(string field, string inOnly = "") => kinds.Select(k => ($"word/kept/{k.Item1}.xml", $"<w:{k.Item2} {wSpace}>{(inOnly == "" || inOnly == k.Item1 ? field : "")}</w:{k.Item2}>"))
+        .Append(("word/_rels/document.xml.rels", Many(field))).ToArray();
+    string everyPart = MakePackage(D("every part.docx"), "word/document.xml", dateField, PartsWith(dateField));
+    string everyCopy = Passes(everyPart) ? Copy(everyPart) : "";
+    var unlocked = everyCopy == "" ? new List<string> { "(the document was refused)" }
+        : kinds.Select(k => $"word/kept/{k.Item1}.xml").Append("word/document.xml").Where(part => !PartOf(everyCopy, part).Contains("w:fldCharType=\"begin\" w:fldLock=\"true\"")).ToList();
+    Ok(unlocked.Count == 0, "every field is locked in every part the document is made of: its body, a header, a footer, the footnotes, the endnotes, the comments and the building blocks"
+        + (unlocked.Count == 0 ? "" : " - not locked in: " + string.Join(", ", unlocked)));
+    var passedOver = kinds.Where(k => !Stops(MakePackage(D($"remote in {k.Item1}.docx"), "word/document.xml", "<w:p><w:r><w:t>A letter.</w:t></w:r></w:p>", PartsWith(remotePicture, k.Item1)))).Select(k => k.Item1).ToList();
+    Ok(passedOver.Count == 0, "and a field that fetches a picture is refused in each of those parts" + (passedOver.Count == 0 ? "" : " - passed in: " + string.Join(", ", passedOver)));
 
     // An instruction split into pieces within one run, and one with a switch written hard against the field's name.
     string OneRun(params string[] pieces) => "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>" + string.Concat(pieces.Select(p => $"<w:instrText>{p}</w:instrText>"))
@@ -821,8 +838,11 @@ Console.WriteLine("--- converting Word documents to PDF ---");
        && log.Contains("-> 2 Letter to the agent (from docx).pdf (2 page(s))  " + Builder.Sha256(Path.Combine(outDir, "2 Letter to the agent (from docx).pdf"))) && log.Contains("with macros off. None of Word's own settings was changed."),
        "a conversion log records each source's fingerprint, the PDF's page count and fingerprint, and how Word was used");
     Ok(before.SequenceEqual(Hashes(dir)) && log.Contains("Converted: 2.  Not converted: 0."), "no source file was changed");
+    var firstConversion = Directory.GetFiles(outDir).ToDictionary(f => f, Builder.Sha256);
     var again = Converter.Run(new[] { dir }, engine, word, now: when);
-    Ok(again.OutputFolder == outDir + " (2)" && Directory.GetFiles(outDir).Length == 3, "a second run makes a new folder and overwrites nothing");
+    Ok(again.OutputFolder == outDir + " (2)" && firstConversion.Count == 3 && Directory.GetFiles(outDir).Length == 3 && firstConversion.All(f => File.Exists(f.Key) && Builder.Sha256(f.Key) == f.Value)
+       && Directory.GetFiles(again.OutputFolder!).Length == 3,
+       "a second run makes a new folder, and every file of the first run is byte for byte as it was");
     word.Opened.Clear();
     Ok(Converter.Run(new[] { dir }, engine, word, new ConvertOptions(Recursive: true), when).ExitCode == 0 && word.Opened.SequenceEqual(new[] { "1 Statement draft.docm", "2 Letter to the agent.docx", "3 Notice.docx" }),
        "folders inside are included when asked, but never an earlier 'Converted to PDF' folder");
@@ -1227,7 +1247,17 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     byte[] bigContainer = CompoundFileWriter.Write(bigTree);
     Ok(BitConverter.ToUInt32(bigContainer, 72) >= 1 && BitConverter.ToUInt32(bigContainer, 44) > 109 && Flat(CompoundFile.Read(bigContainer)) == Flat(bigTree),
        "a file over about 7 MB, which needs the extra layer of the storage format, is read back whole");
-    bool Harmless(byte[] bytes) { try { CompoundFile.Read(bytes); return true; } catch (ToolException) { return true; } catch { return false; } }
+    // A damaged file is dealt with if reading it ends soon, in a plain refusal or in a reading that holds no more than the file does. Any other fault, a long wait, or more data than the file has, is not.
+    long Held(CfbEntry e) => e.Data.Length + e.Children.Sum(Held);
+    string slowest = "";
+    bool Harmless(byte[] bytes, string what = "")
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        bool sound;
+        try { sound = Held(CompoundFile.Read(bytes)) <= bytes.Length; } catch (ToolException) { sound = true; } catch { sound = false; }
+        if (watch.Elapsed.TotalSeconds >= 2) { sound = false; slowest = $"{what} took {watch.Elapsed.TotalSeconds:0.0} s"; }
+        return sound;
+    }
     var loop = (byte[])container.Clone();
     for (int i = 0; i < 128; i++) BitConverter.TryWriteBytes(loop.AsSpan(512 + 4 * i, 4), (uint)i);        // every piece says the next piece is itself
     var wild = (byte[])container.Clone();
@@ -1238,9 +1268,50 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     var tangled = (byte[])container.Clone();
     BitConverter.TryWriteBytes(tangled.AsSpan(dirAt + 128 + 68, 4), 1u);                                      // an entry whose left-hand neighbour is itself
     Ok(Refused(() => CompoundFile.Read(container[..300])).Contains("cut short") && Refused(() => CompoundFile.Read(loop)).Contains("damaged") && Refused(() => CompoundFile.Read(noRoot)).Contains("no root")
-       && Refused(() => CompoundFile.Read(tangled)).Contains("damaged") && Harmless(wild) && Harmless(container[..5000]) && Harmless(container[..(container.Length - 700)])
-       && Enumerable.Range(0, 60).All(seed => { var b = (byte[])container.Clone(); var r = new Random(seed); for (int k = 0; k < 40; k++) b[r.Next(b.Length < 3000 ? b.Length : 3000)] = (byte)r.Next(256); return Harmless(b); }),
-       "a damaged file is refused with a plain message, and cannot send the reader round in circles: cut short, chained to itself, tangled, or scrambled");
+       && Refused(() => CompoundFile.Read(tangled)).Contains("damaged"),
+       "a damaged file is refused with a plain message that says what is wrong: cut short, chained to itself, without a root, or tangled");
+    // Round in circles, in each of the lists a reader follows: the pieces of a small stream, the entries of a storage to the right, and the list of where the lists are kept.
+    var smallLoop = (byte[])container.Clone();
+    int smallAt = (int)(BitConverter.ToUInt32(container, 60) + 1) * 512;
+    for (int i = 0; i < 128; i++) BitConverter.TryWriteBytes(smallLoop.AsSpan(smallAt + 4 * i, 4), (uint)i);
+    var rightLoop = (byte[])container.Clone();
+    BitConverter.TryWriteBytes(rightLoop.AsSpan(dirAt + 128 + 72, 4), 1u);
+    var childLoop = (byte[])container.Clone();
+    for (int i = 1; i < 12; i++) if (childLoop[dirAt + i * 128 + 66] == 1) BitConverter.TryWriteBytes(childLoop.AsSpan(dirAt + i * 128 + 76, 4), (uint)i);      // a storage that holds itself
+    var listLoop = (byte[])bigContainer.Clone();
+    BitConverter.TryWriteBytes(listLoop.AsSpan((int)(BitConverter.ToUInt32(bigContainer, 68) + 1) * 512 + 508, 4), BitConverter.ToUInt32(bigContainer, 68));                   // the extra layer's next sector is itself
+    // One large stream whose second piece says the next piece is itself: the list of contents is sound, and only that stream goes round.
+    var dataLoop = (byte[])container.Clone();
+    int largeEntry = Enumerable.Range(0, 16).First(i => container[dirAt + i * 128 + 66] == 2 && BitConverter.ToUInt32(container, dirAt + i * 128 + 120) == 70_000);
+    uint second = BitConverter.ToUInt32(container, 512 + 4 * (int)BitConverter.ToUInt32(container, dirAt + largeEntry * 128 + 116));
+    BitConverter.TryWriteBytes(dataLoop.AsSpan(512 + 4 * (int)second, 4), second);
+    var circles = new (string What, byte[] File)[] { ("pieces chained to themselves", loop), ("one stream whose pieces lead back to one of them", dataLoop), ("small pieces chained to themselves", smallLoop), ("an entry that is its own right-hand neighbour", rightLoop),
+        ("a storage that holds itself", childLoop), ("a list of lists that leads back to itself", listLoop) };
+    var notRefused = circles.Where(c => !Refused(() => CompoundFile.Read(c.File)).Contains("damaged") || !Harmless(c.File, c.What)).Select(c => c.What).ToList();
+    Ok(notRefused.Count == 0 && slowest == "", "a file that leads its reader round in circles is refused as damaged, at once, whichever of its lists does the leading"
+        + (notRefused.Count == 0 ? "" : " - not so: " + string.Join("; ", notRefused)) + (slowest == "" ? "" : " - " + slowest));
+    // Depth: storages each inside the last, as far down as is allowed and one further.
+    byte[] Nested(int deep)
+    {
+        byte[] file = CompoundFileWriter.Write(CfbEntry.Storage("Root Entry", Enumerable.Range(1, deep).Select(i => CfbEntry.Storage($"S{i:D5}")).ToArray()));
+        int at = (int)(BitConverter.ToUInt32(file, 48) + 1) * 512;
+        for (int i = 0; i <= deep; i++)
+        {
+            BitConverter.TryWriteBytes(file.AsSpan(at + i * 128 + 68, 4), 0xFFFFFFFFu);
+            BitConverter.TryWriteBytes(file.AsSpan(at + i * 128 + 72, 4), 0xFFFFFFFFu);
+            BitConverter.TryWriteBytes(file.AsSpan(at + i * 128 + 76, 4), i == deep ? 0xFFFFFFFFu : (uint)(i + 1));
+        }
+        return file;
+    }
+    int Depth(CfbEntry e) => e.Children.Count == 0 ? 0 : 1 + e.Children.Max(Depth);
+    Ok(Depth(CompoundFile.Read(Nested(CompoundFile.MostNesting))) == CompoundFile.MostNesting && Refused(() => CompoundFile.Read(Nested(CompoundFile.MostNesting + 1))).Contains("deep")
+       && Refused(() => CompoundFile.Read(Nested(8000))).Contains("deep") && Harmless(Nested(8000), "8,000 storages each inside the last"),
+       $"storages {CompoundFile.MostNesting} deep are read; one deeper, or 8,000 deep, is refused in plain words, at once, and the program goes on");
+    // Scrambled: whatever the damage, reading ends soon, in a refusal or in a reading no larger than the file.
+    Ok(Harmless(wild, "a scrambled table") && Harmless(container[..5000], "a file cut at 5,000 bytes") && Harmless(container[..(container.Length - 700)], "a file missing its last 700 bytes")
+       && Enumerable.Range(0, 300).All(seed => { var b = (byte[])container.Clone(); var r = new Random(seed); for (int k = 0; k < 40; k++) b[r.Next(b.Length < 3000 ? b.Length : 3000)] = (byte)r.Next(256); return Harmless(b, $"scrambling number {seed}"); })
+       && slowest == "",
+       "a file scrambled in 300 different ways, or cut short, is always dealt with within two seconds: refused in plain words, or read as holding no more than the file does" + (slowest == "" ? "" : " - " + slowest));
 
     // Outlook's packed rich text.
     byte[] FromHex(string hex) => Convert.FromHexString(hex.Replace(" ", ""));

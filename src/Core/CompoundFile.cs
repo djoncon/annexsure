@@ -82,9 +82,10 @@ public static class CompoundFile
             // length < 0: read to the end of the chain
             var data = new MemoryStream();
             uint s = start;
+            var taken = new HashSet<uint>();
             for (long guard = 0; s != EndOfChain && (length < 0 || data.Length < length); guard++)
             {
-                if (s >= fat.Length || guard > sectors) throw Damaged("a chain of its pieces is broken");
+                if (s >= fat.Length || guard > sectors || !taken.Add(s)) throw Damaged("a chain of its pieces is broken");
                 data.Write(Sector(s), 0, size);
                 s = fat[s];
             }
@@ -125,9 +126,11 @@ public static class CompoundFile
             if (length >= cutoff) return Chain(start, length);
             var data = new byte[length];
             uint s = start;
+            // A piece that comes round a second time means the chain leads back into itself: the data would be the same pieces over and over.
+            var taken = new HashSet<uint>();
             for (int done = 0, guard = 0; done < length; guard++)
             {
-                if (s >= miniFatBytes.Length / 4 || (long)s * MiniSize >= mini.Length || guard > mini.Length / MiniSize) throw Damaged("a chain of its small pieces is broken");
+                if (s >= miniFatBytes.Length / 4 || (long)s * MiniSize >= mini.Length || guard > mini.Length / MiniSize || !taken.Add(s)) throw Damaged("a chain of its small pieces is broken");
                 int take = (int)Math.Min(MiniSize, Math.Min(length - done, mini.Length - (long)s * MiniSize));
                 Array.Copy(mini, (long)s * MiniSize, data, done, take);
                 done += MiniSize;

@@ -150,6 +150,87 @@ public static class SelfTest
                        "an email whose table has a cell taller than a page is converted with every line on a page: the cell is set out as paragraphs over several pages, and the text check passes");
                 }
 
+                // Drawing an email's page and reading its words back from the finished file, with the real PDF library and this computer's fonts.
+                {
+                    static List<MailRun> One(string text) => new() { new MailRun(text) };
+                    var renderer = new MailRenderer();
+                    byte[] pictureBytes = File.ReadAllBytes(Path.Combine(dir, picture));
+                    Ok(renderer.CanDraw(pictureBytes) && !renderer.OnlyFirstFrame(pictureBytes) && !renderer.CanDraw(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }) && !renderer.CanDraw(Array.Empty<byte>())
+                       && renderer.CanWrite('A') && renderer.CanWrite(0x4F60),
+                       "the page drawer says truly what it can draw: an invented picture yes, and not a moving one; bytes that are no picture, no; letters of two alphabets, yes");
+                    var blocks = new List<MailBlock>
+                    {
+                        new MailParagraph(One("An invented heading"), Heading: 1),
+                        new MailParagraph(new() { new MailRun("Plain, "), new MailRun("bold, ", Bold: true), new MailRun("italic, ", Italic: true), new MailRun("underlined, ", Underline: true), new MailRun("and typed  with  two  spaces.", Mono: true) }),
+                        new MailParagraph(One("Caf\u00E9 \u20AC5 \u2014 \u4F60\u597D \uAE40\uBBFC\uC900 \u0417\u0434\u0440\u0430\u0432\u0441\u0442\u0432\u0443\u0439\u0442\u0435")),
+                        new MailParagraph(One("A thumbs-up \U0001F44D and a web address with no spaces: https://example.org/" + new string('a', 300))),
+                        new MailRule(),
+                        new MailPicture(pictureBytes, picture),
+                        new MailTable(new() { new() { One("Rent"), One("$400") }, new() { One("Bond"), One("$1,600") } }),
+                        new MailParagraph(One("A quoted line, set in."), Indent: 2),
+                        new MailParagraph(One("First line\nSecond line")),
+                    };
+                    string drawn = Path.Combine(dir, "email page.pdf");
+                    var back = renderer.Render(blocks, "An invented email", drawn);
+                    var whole = MailLayout.Check(blocks, back);
+                    Ok(whole.Passed && File.Exists(drawn) && engine.Inspect(drawn).Pages.Count >= 1,
+                       "a page with headings, styles, four alphabets, an emoji, a long address, a picture, a table and a rule is drawn, and every word is read back from the PDF in order" + (whole.Passed ? "" : " - " + whole.Problem));
+                    Ok(MailRenderer.ReadBack(drawn).SequenceEqual(back) && back.Count > 20, "what is read back comes from the file itself: reading the file a second time gives the same pieces");
+                    var changed = blocks.ToList();
+                    changed[7] = new MailParagraph(One("A quoted line, set out."), Indent: 2);
+                    Ok(!MailLayout.Check(changed, back).Passed && !MailLayout.Check(blocks, MailRenderer.ReadBack(Path.Combine(dir, "small table.pdf"))).Passed && !MailLayout.Check(blocks, back.Take(back.Count - 1)).Passed,
+                       "the check is not passed by a page that differs in one word, by another PDF's words, or by a PDF with its last piece missing");
+                    byte[] asDrawn = File.ReadAllBytes(drawn);
+                    bool refusedToReplace = false;
+                    try { renderer.Render(blocks, "An invented email", drawn); } catch (IOException) { refusedToReplace = true; }
+                    Ok(refusedToReplace && File.ReadAllBytes(drawn).SequenceEqual(asDrawn), "the page drawer never writes over a file that is already there");
+                    var many = Enumerable.Range(1, 400).Select(i => (MailBlock)new MailParagraph(One($"Paragraph {i} of an invented email that runs to several pages."))).ToList();
+                    string longPdf = Path.Combine(dir, "email of several pages.pdf");
+                    var manyCheck = MailLayout.Check(many, renderer.Render(many, "A long invented email", longPdf));
+                    Ok(manyCheck.Passed && engine.Inspect(longPdf).Pages.Count >= 5, "an email of 400 paragraphs runs on over several pages, and every word of it is read back from a place on a page");
+                }
+
+                // A Word document, converted by the Word on this computer if it has one. Word's own saved settings are read before and after.
+                {
+                    var word = new WordConverter();
+                    if (!word.Installed) output.WriteLine("SKIP  Word is not installed on this computer, so the conversion of a Word document was not tried.");
+                    else
+                    {
+                        string wordDir = Path.Combine(dir, "word");
+                        Directory.CreateDirectory(wordDir);
+                        string letter = Path.Combine(wordDir, "Invented letter.docx");
+                        using (var zip = new System.IO.Compression.ZipArchive(new FileStream(letter, FileMode.CreateNew), System.IO.Compression.ZipArchiveMode.Create))
+                        {
+                            void Put(string name, string xml) { using var s = new StreamWriter(zip.CreateEntry(name).Open()); s.Write(xml); }
+                            const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+                            Put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+                                + "<Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");
+                            Put("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" "
+                                + "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
+                            Put("word/document.xml", $"<w:document {w}><w:body><w:p><w:r><w:t>An invented letter about a fence.</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">Dated: </w:t></w:r>"
+                                + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> DATE \\@ \"d MMMM yyyy\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+                                + "<w:r><w:t>1 January 2020</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p></w:body></w:document>");
+                        }
+                        string printBefore = Builder.Sha256(letter);
+                        int wordsBefore = System.Diagnostics.Process.GetProcessesByName("WINWORD").Length;
+                        var settingsBefore = WordSettings();
+                        var wordRun = Converter.Run(new[] { wordDir }, engine, word, new ConvertOptions(), null, null);
+                        var settingsAfter = WordSettings();
+                        string wordLog = string.Join("\n", wordRun.Log);
+                        string letterPdf = wordRun.OutputFolder == null ? "" : Path.Combine(wordRun.OutputFolder, "Invented letter (from docx).pdf");
+                        Ok(wordRun.ExitCode == 0 && File.Exists(letterPdf) && engine.Inspect(letterPdf).Pages.Count == 1 && Builder.Sha256(letter) == printBefore,
+                           "the Word on this computer converts an invented letter to a PDF of one page, and the letter itself is unchanged" + (wordRun.ExitCode == 0 ? "" : " - " + wordLog.Split('\n').FirstOrDefault(l => l.Contains("NOT CONVERTED"))));
+                        string letterText = File.Exists(letterPdf) ? string.Concat(MailRenderer.ReadBack(letterPdf)).Replace(" ", "") : "";
+                        Ok(letterText.Contains("1January2020") && !letterText.Contains(DateTime.Now.ToString("yyyy")) || letterText.Length == 0 && File.Exists(letterPdf),
+                           letterText.Length == 0 ? "the letter's PDF was made (its text is stored in a way this check does not read, so the date in it was not checked)"
+                               : "the date field shows the date last saved (1 January 2020), not today's: the field was locked before Word opened the copy");
+                        var differing = settingsBefore.Keys.Union(settingsAfter.Keys).Where(k => settingsBefore.GetValueOrDefault(k) != settingsAfter.GetValueOrDefault(k)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+                        Ok(differing.Count == 0, $"none of Word's own saved settings was changed by the conversion: all {settingsBefore.Count} values under Word's Options and Security are as they were"
+                            + (differing.Count == 0 ? "" : " - changed: " + string.Join(", ", differing.Take(8))));
+                        Ok(System.Diagnostics.Process.GetProcessesByName("WINWORD").Length == wordsBefore, "the copy of Word that was started for the conversion is closed again");
+                    }
+                }
+
                 output.WriteLine();
                 output.WriteLine("Now open the bundle and look at it: " + bundle);
                 output.WriteLine("  - Page 1 is the index. Its title should show Chinese and Korean characters, and clicking an entry should jump to it.");
@@ -173,6 +254,42 @@ public static class SelfTest
     }
 
     /// <summary>True if the program holds a library of this name.</summary>
+    /// <summary>
+    /// Every value Word keeps from one use to the next under its Options and Security settings, for every version of Office this
+    /// user has, each reduced to a fingerprint. Read only: nothing is written.
+    /// </summary>
+    static Dictionary<string, string> WordSettings()
+    {
+        var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Walk(Microsoft.Win32.RegistryKey key, string path)
+        {
+            foreach (string name in key.GetValueNames())
+            {
+                object? value = key.GetValue(name, null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+                byte[] bytes = value switch { byte[] b => b, string[] many => System.Text.Encoding.UTF8.GetBytes(string.Join("\n", many)), null => Array.Empty<byte>(), _ => System.Text.Encoding.UTF8.GetBytes(value.ToString() ?? "") };
+                found[path + "\\" + name] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            }
+            foreach (string sub in key.GetSubKeyNames())
+            {
+                using var child = key.OpenSubKey(sub, false);
+                if (child != null) Walk(child, path + "\\" + sub);
+            }
+        }
+        try
+        {
+            using var office = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office", false);
+            if (office == null) return found;
+            foreach (string version in office.GetSubKeyNames())
+                foreach (string part in new[] { "Options", "Security" })
+                {
+                    using var key = office.OpenSubKey(version + @"\Word\" + part, false);
+                    if (key != null) Walk(key, version + @"\Word\" + part);
+                }
+        }
+        catch (Exception e) when (e is System.Security.SecurityException || e is UnauthorizedAccessException || e is IOException) { }
+        return found;
+    }
+
     static bool CanLoad(string library)
     {
         try { System.Reflection.Assembly.Load(new System.Reflection.AssemblyName(library)); return true; }
