@@ -1360,8 +1360,8 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
        && whole.To == "Zo\u00EB Example <zoe@example.net>, \u0410\u043D\u043D\u0430 \u041F\u0440\u0438\u043C\u0435\u0440 <anna@example.net>, Internal Person" && whole.Cc == "records@example.org" && whole.Bcc == "Example Archive <archive@example.org>",
        "a message's subject, sender and recipients are read, in several alphabets: To, Cc and Bcc apart, a person with no email address in the file shown by name");
     Ok(whole.TextBody == $"Ch\u00E8re Zo\u00EB, {japanese}\n\nRen\u00E9e" && whole.HtmlBody == htmlBody, "the plain and HTML bodies are read, in several alphabets");
-    Ok(whole.Sent == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11)) && whole.Sent!.Value.Offset == TimeSpan.FromHours(11) && whole.SentHasZone && whole.SentRaw == "Fri, 4 Dec 2026 09:15:00 +1100" && whole.Notes.Count == 0,
-       "the sent time is taken from the email's own Date line, keeping the sender's time-zone offset, with the line as written beside it; the time Outlook stored agrees, so nothing is noted");
+    Ok(whole.Sent == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11)) && whole.Sent!.Value.Offset == TimeSpan.FromHours(11) && whole.SentHasZone && whole.SentRaw == "Fri, 4 Dec 2026 09:15:00 +1100" && whole.Notes.Count == 1 && whole.Notes[0].Contains("1 word(s) of the plain text are not in the HTML, or not in the same order: 'ren\u00E9e'"),
+       "the sent time is taken from the email's own Date line, keeping the sender's time-zone offset, with the line as written beside it; the time Outlook stored agrees, so nothing is noted of it (the one note is of a name that only the plain-text body holds)");
     Ok(whole.Attachments.Count == 2 && whole.Attachments[0].Name == "seal.png" && whole.Attachments[0].Inline && whole.Attachments[0].Data.SequenceEqual(png) && whole.Attachments[0].ContentId == "seal@invented.example"
        && whole.Attachments[1].Name == "Devis r\u00E9vis\u00E9.pdf" && !whole.Attachments[1].Inline && whole.Attachments[1].Data.SequenceEqual(pdf) && whole.Attachments[1].ContentType == "application/pdf" && whole.Attachments[1].ContentId.Length > 0,
        "a picture the body uses is marked as part of the body; a real attachment that Outlook has also given a content ID is still an attachment; both come out byte for byte");
@@ -2679,6 +2679,62 @@ Console.WriteLine("--- the second review: a PDF that fails its text check is not
     Ok(MailLayout.WithoutOversizeTables(sound.Mail.Pages[0], out int some).OfType<MailTable>().Count() == 1 && some == 0
        && !MailLayout.WithoutOversizeTables(sound.Mail.Pages[0], out int all, every: true).OfType<MailTable>().Any() && all == 1,
        "setting out every table leaves none as a table and counts each, where the ordinary rule leaves a small table alone");
+}
+
+Console.WriteLine("--- the second review: the bodies of an Outlook message are compared in order, the plain text among them ---");
+{
+    string dir = Path.Combine(root, "bodies in order");
+    Directory.CreateDirectory(dir);
+    double reading = 0;
+    Mail Message(string? html, string? rtf, string plain)
+    {
+        string path = Path.Combine(dir, $"Bodies {Guid.NewGuid():N}.msg");
+        var maker = new MsgMaker().Text(0x0037, "The fence").Text(0x1000, plain);
+        if (html != null) maker = maker.Bytes(0x1013, System.Text.Encoding.UTF8.GetBytes(html)).Number(0x3FDE, 65001);
+        if (rtf != null) maker = maker.Bytes(0x1009, MsgMaker.CompressRtf(System.Text.Encoding.ASCII.GetBytes(rtf)));
+        File.WriteAllBytes(path, maker.Build());
+        // Only the reading is timed: the test's own packing of rich text is slow, and is no part of the program.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var read = MsgReader.Read(path);
+        reading = watch.Elapsed.TotalSeconds;
+        return read;
+    }
+    bool Says(Mail mail, string which, params string[] words) => mail.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains(which) && n.Contains("not in the same order") && words.All(n.Contains));
+    bool Silent(Mail mail) => !mail.Notes.Any(n => n.Contains("not in the same order"));
+
+    // The same words in another order say another thing.
+    var swapped = Message("<p>Sam owes Alex $5,000.</p>", @"{\rtf1\ansi Alex owes Sam $5,000.}", "Sam owes Alex $5,000.");
+    Ok(swapped.HtmlBody.Contains("Sam owes Alex") && Says(swapped, "of the rich text"), "rich text that holds the HTML's words in another order ('Alex owes Sam' for 'Sam owes Alex') is noted, and the file marked");
+    var sums = Message("<p>Pay $5,000 on 1 March and $500 on 1 April.</p>", @"{\rtf1\ansi Pay $500 on 1 March and $5,000 on 1 April.}", "Pay $5,000 on 1 March and $500 on 1 April.");
+    var moved = Message("<p>I do not agree. I will pay.</p>", @"{\rtf1\ansi I do agree. I will not pay.}", "I do not agree. I will pay.");
+    Ok(Says(sums, "of the rich text") && Says(moved, "of the rich text", "'not'"), "so are two sums that have changed places, and a 'not' that has moved from one sentence to the next");
+
+    // The plain-text body is a third telling of the email, which a mail program set to plain text shows.
+    var plainDiffers = Message("<p>Sam owes Alex $5,000.</p>", @"{\rtf1\ansi Sam owes Alex $5,000.}", "Sam owes Alex nothing at all.");
+    Ok(Says(plainDiffers, "of the plain text", "'nothing'") && !plainDiffers.Notes.Any(n => n.Contains("of the rich text")),
+       "a plain-text body that says something the HTML does not is noted, and the file marked, where the rich text agrees with the HTML and is not remarked on");
+    var plainOnly = Message("<p>Sam owes Alex $5,000.</p>", null, "Alex owes Sam $5,000.");
+    var plainExtra = Message("<p>Dear Sam,</p><p>Regards, Alex</p>", null, "Dear Sam,\r\nI agree to pay $5,000.\r\nRegards, Alex");
+    Ok(Says(plainOnly, "of the plain text") && Says(plainExtra, "of the plain text", "'agree'", "'5,000'"), "that holds where the message has no rich text at all, for words in another order and for words the HTML lacks");
+    var wrappedDiffers = Message(null, @"{\rtf1\ansi\fromhtml1 {\*\htmltag64 <p>}\htmlrtf {\htmlrtf0 Sam owes Alex $5,000.{\*\htmltag72 </p>}\htmlrtf \par}\htmlrtf0 }", "Alex owes Sam $5,000.");
+    Ok(wrappedDiffers.HtmlBody.Contains("Sam owes Alex") && Says(wrappedDiffers, "of the plain text"), "and where the HTML drawn is the one wrapped inside the rich text");
+
+    // A message drawn from its plain text, whose rich text says something else.
+    var richOnly = Message(null, @"{\rtf1\ansi Alex owes Sam $5,000.}", "Sam owes Alex $5,000.");
+    Ok(richOnly.HtmlBody == "" && richOnly.TextBody.Contains("Sam owes Alex") && richOnly.Notes.Any(n => n.StartsWith("CHECK THIS FILE") && n.Contains("of the rich text") && n.Contains("not in the plain text, or not in the same order")),
+       "a message with no HTML is drawn from its plain text, and rich text that tells it differently is noted against that");
+
+    // What must raise nothing: the differences a mail program itself makes between the bodies it writes.
+    var same = Message("<p>Dear Sam,</p><p>I agree to pay <b>$5,000</b> on 1&nbsp;March.</p><p>Regards,<br>Alex</p>", @"{\rtf1\ansi Dear Sam,\par I agree to pay {\b $5,000} on 1 March.\par Regards,\line Alex}", "Dear Sam,\r\n\r\nI agree to pay $5,000 on 1 March.\r\n\r\nRegards,\r\nAlex");
+    var htmlMore = Message("<p>Dear Sam,</p><p>I agree to pay $5,000.</p><p>Regards, Alex</p>", @"{\rtf1\ansi Dear Sam,\par Regards, Alex}", "Dear Sam,\r\nRegards, Alex");
+    var asOutlookWritesIt = Message("<p>Dear Sam, see <a href=\"https://example.org/lease\">the lease</a> or write to <a href=\"mailto:alex.sample@example.org\">Alex</a>.</p><p><img src=\"cid:image001.png@01DB0000.00000000\"></p><p>Regards, Alex</p>",
+        null, "Dear Sam, see the lease<https://example.org/lease> or write to Alex<mailto:alex.sample@example.org>.\r\n\r\n[cid:image001.png@01DB0000.00000000]\r\n\r\nRegards, Alex");
+    Ok(Silent(same) && Silent(htmlMore) && Silent(asOutlookWritesIt),
+       "bodies that say the same raise nothing: not for formatting or spacing, not where the HTML says more (it is what is drawn), and not for the way Outlook writes a link, an address and a picture's place into plain text"
+       + (Silent(asOutlookWritesIt) ? "" : " - " + asOutlookWritesIt.Notes.FirstOrDefault(n => n.Contains("not in the same order"))));
+    string longBody = string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{i} "));
+    var big = Message($"<p>{longBody}</p>", @"{\rtf1\ansi " + string.Concat(Enumerable.Range(0, 60_000).Select(i => $"other{i} ")) + "}", string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{59_999 - i} ")));
+    Ok(reading < 5 && Says(big, "of the rich text", "60,000 word(s)") && Says(big, "of the plain text"), $"three bodies of 60,000 words each, none like another, are read and compared at once ({reading:0.0} s)");
 }
 
 Console.WriteLine("--- emoji ---");
