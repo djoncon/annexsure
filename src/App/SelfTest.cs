@@ -242,8 +242,7 @@ public static class SelfTest
                 if (engine.CanRasterise) output.WriteLine("  - Annexure G's photograph should be tall, with the word TOP readable along its top edge.");
                 output.WriteLine("  - Each annexure's first page should have its heading above the document, not over it.");
                 output.WriteLine("  - Page numbers should run 8 to 16 at the foot (the replaced page shows whatever the scan shows).");
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{result.OutputFolder}\"") { UseShellExecute = true }); }
-                catch { /* opening the folder is a convenience only */ }
+                FolderWindow.Show(result.OutputFolder);
             }
         }
         catch (Exception e) { output.WriteLine(e.ToString()); failed++; }

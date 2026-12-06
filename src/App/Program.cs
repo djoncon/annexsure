@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using AnnexureTools;
 using AnnexureTools.App;
 
@@ -8,11 +7,7 @@ var list = args.ToList();
 bool pause = !list.Remove("--no-pause");
 // The service's defaults spreadsheet, if there is one, sits beside the program.
 string programFolder = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
-Action<string> open = folder =>
-{
-    try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true }); }
-    catch { /* opening the folder is a convenience only */ }
-};
+Action<string> open = FolderWindow.Show;
 // Whatever goes wrong in here, Core says so in plain words and the window stays open until the message has been read.
 int code = Cli.Guarded(() =>
 {

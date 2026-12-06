@@ -629,9 +629,9 @@ Console.WriteLine("--- the program starts no other program, and reaches for noth
         ("names Word's own machinery", new(@"Word\.Application|WINWORD|Microsoft\.Office|Office\.Interop", System.Text.RegularExpressions.RegexOptions.IgnoreCase)),
         ("reads the registry", new(@"Microsoft\.Win32|\bRegistry(Key|Hive|View)?\b|HKEY_|\bHKCU\b|\bHKLM\b")),
     };
-    const string showFolder = "Process.Start(new ProcessStartInfo(\"explorer.exe\", $\"\\\"{";
+    const string showFolder = "using var started = Process.Start(new ProcessStartInfo(explorer, argument) { UseShellExecute = false });";
     List<string> Offences(IEnumerable<(string File, string Line)> lines) => lines
-        .Where(l => !l.Line.Replace("System.Diagnostics.", "").Contains(showFolder))
+        .Where(l => l.Line.Trim() != showFolder)
         .SelectMany(l => forbidden.Where(f => f.Looks.IsMatch(l.Line)).Select(f => $"{l.File}: {f.What}: {l.Line.Trim()}")).ToList();
 
     string? top = AppContext.BaseDirectory;
@@ -647,13 +647,16 @@ Console.WriteLine("--- the program starts no other program, and reaches for noth
                 foreach (var line in File.ReadLines(file))
                 {
                     source.Add((Path.GetFileName(file), line));
-                    if (line.Replace("System.Diagnostics.", "").Contains(showFolder)) shows++;
+                    if (line.Trim() == showFolder) shows++;
                 }
             }
     var found = Offences(source);
     Ok(top != null && files >= 20 && source.Count > 5000, $"the program's own source was found and read ({files} files, {source.Count:N0} lines)");
     Ok(found.Count == 0, "nothing in the program starts another program, reaches one through COM, names Word's own machinery, or reads the registry" + (found.Count == 0 ? "" : " - " + string.Join(" | ", found.Take(6))));
-    Ok(shows == 2 && source.Count(l => l.Line.Contains("explorer.exe")) == 2, "the one exception is asking Windows to show the output folder, in the two places it has always been (after a build or conversion, and after the self-test)");
+    var explorerLines = source.Where(l => l.Line.Contains("explorer.exe", StringComparison.OrdinalIgnoreCase)).ToList();
+    Ok(shows == 1 && explorerLines.Count == 1 && explorerLines[0].File == "FolderWindow.cs" && explorerLines[0].Line.Trim() == "string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), \"explorer.exe\");"
+       && source.Count(l => l.Line.Contains("ShownFolder.Argument(")) == 1,
+       "the one exception is File Explorer, started in one place only, from the Windows folder by its full path, with the one argument that Core has passed as safe");
     Ok(!Directory.Exists(Path.Combine(top ?? "", "src", "Core")) || new[] { "WordCheck.cs", "WordConverter.cs" }.All(n => !File.Exists(Path.Combine(top!, "src", "Core", n)) && !File.Exists(Path.Combine(top!, "src", "App", n))),
        "the files that checked a Word document and drove Word are gone");
     // The check itself is checked: each of these, were it written into the program, would be found.
@@ -2630,6 +2633,61 @@ Console.WriteLine("--- the second review: fixes that had no test of their own --
        "where the log cannot be written to part-way through a run, the run goes on, both files are converted, and the log shown says its last part could not be saved and is given in full");
     var soundRes = Converter.Run(new[] { logDir }, engine, new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 12, 5, 0), new FakeMail());
     Ok(!soundRes.Log.Any(l => l.Contains("could not be saved")), "a run whose log is saved to the end says nothing of the kind");
+}
+
+Console.WriteLine("--- the folder handed to Windows to be shown ---");
+{
+    string dir = Path.Combine(root, "shown");
+    Directory.CreateDirectory(dir);
+    // Names that a command line could split or take for an instruction: Explorer divides its own at commas and reads a leading '/' as a switch.
+    string[] names = { "plain", "two words", "it's", "a,b", ",select,x", "-dash", "--help", "-e,", "100% & more", "%TEMP%", "a^b;c=d", "(1) [2] {3}", "@file", "n ,root" };
+    var wrong = new List<string>();
+    foreach (var name in names.Distinct())
+    {
+        string full = Path.Combine(dir, name);
+        Directory.CreateDirectory(full);
+        string? argument = ShownFolder.Argument(full);
+        if (argument != "\"" + full + "\"") wrong.Add($"{name} -> {argument ?? "(nothing)"}");
+    }
+    Ok(wrong.Count == 0, "a folder is handed over as its full path inside one pair of quotation marks, whatever is in its name: spaces, commas, an apostrophe, a leading dash, a percent sign" + (wrong.Count == 0 ? "" : " - " + string.Join(" | ", wrong)));
+    bool Sound(string? a) => a != null && a.Length > 4 && a[0] == '"' && a[^1] == '"' && a[^2] != '\\' && a.Count(c => c == '"') == 2
+        && (char.IsAsciiLetter(a[1]) && a[2] == ':' && a[3] == '\\' || a.StartsWith("\"\\\\")) && Directory.Exists(a[1..^1]);
+    Ok(names.All(n => Sound(ShownFolder.Argument(Path.Combine(dir, n)))),
+       "what is handed over always begins with a drive or a network share, never with a dash or a slash, holds no quotation mark but the two around it, and does not end in a backslash that would swallow the closing mark");
+    string dashed = Path.Combine(dir, "-dash");
+    string relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), dashed);
+    string was = Directory.GetCurrentDirectory();
+    string? fromInside;
+    try { Directory.SetCurrentDirectory(dir); fromInside = ShownFolder.Argument("-dash"); }
+    finally { Directory.SetCurrentDirectory(was); }
+    Ok(fromInside == "\"" + dashed + "\"" && (Path.IsPathRooted(relative) || ShownFolder.Argument(relative) == "\"" + dashed + "\"") && ShownFolder.Argument(dashed + "\\") == "\"" + dashed + "\"" && ShownFolder.Argument(dashed + "\\\\/") == "\"" + dashed + "\"",
+       "a folder given by a path that is not whole ('-dash', from the folder above it) is made whole first, and a backslash at the end is taken off");
+    string file = Path.Combine(dir, "a file.txt");
+    File.WriteAllText(file, "An invented note.");
+    File.WriteAllText(Path.Combine(dir, "run me.cmd"), "rem an invented script");
+    Ok(ShownFolder.Argument(file) == null && ShownFolder.Argument(Path.Combine(dir, "run me.cmd")) == null && ShownFolder.Argument(Path.Combine(dir, "no such folder")) == null
+       && ShownFolder.Argument(null) == null && ShownFolder.Argument("") == null && ShownFolder.Argument("   ") == null,
+       "a file is never handed over, whatever its kind, and nor is a folder that is not there, or no path at all");
+    Ok(ShownFolder.Argument(Path.GetPathRoot(dir)) == null && ShownFolder.Argument(dir + "\" /select,\"" + file) == null && ShownFolder.Argument(dir + "\n") == null && ShownFolder.Argument("shell:startup") == null
+       && ShownFolder.Argument("https://example.org/") == null && ShownFolder.Argument("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") == null && ShownFolder.Argument(dir + "\\..\\shown\\a,b") == "\"" + Path.Combine(dir, "a,b") + "\"",
+       "nor is a path holding a quotation mark or a line break, the top of a drive, a web address, or one of Windows' special names; a path that goes up and down is set straight");
+
+    // Through the program: what is handed over after a conversion and after a build is the folder that run made, and it was not there before.
+    string odd = Path.Combine(dir, "-e, it's 100% (odd) ,select,x");
+    Directory.CreateDirectory(odd);
+    MakeEmail(Path.Combine(odd, "The gate.eml"), "The gate");
+    var engine = new FakeEngine();
+    var handed = new List<string>();
+    var there = Directory.GetDirectories(odd).ToHashSet();
+    int code = Cli.Run(new[] { Path.Combine(odd, "The gate.eml") }, engine, new StringWriter(), handed.Add, null, new FakeMail());
+    Ok(code == 0 && handed.Count == 1 && !there.Contains(handed[0]) && Path.GetDirectoryName(handed[0]) == odd && Path.GetFileName(handed[0]).StartsWith("Converted to PDF ") && ShownFolder.Argument(handed[0]) == "\"" + handed[0] + "\"",
+       "after a conversion in a folder with such a name, the one thing handed over is the output folder that run made, whole and in its quotation marks");
+    handed.Clear();
+    code = Cli.Run(new[] { Path.Combine(odd, "No such.eml") }, engine, new StringWriter(), handed.Add, null, new FakeMail());
+    MakeLetter(Path.Combine(odd, "Letter.docx"));
+    int declined = Cli.Run(new[] { Path.Combine(odd, "Letter.docx") }, engine, new StringWriter(), handed.Add, null, new FakeMail());
+    int listing = Cli.Run(new[] { odd }, engine, new StringWriter(), handed.Add, null, new FakeMail());
+    Ok(code != 0 && declined == 1 && handed.Count == 0, "a run that makes no output folder hands nothing over: not for a file that is not there, a Word document, or a new list" + (handed.Count == 0 ? "" : " - " + string.Join(" | ", handed)));
 }
 
 Console.WriteLine("--- emoji ---");
