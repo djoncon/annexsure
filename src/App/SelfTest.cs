@@ -94,9 +94,10 @@ public static class SelfTest
                 var refused = Builder.Run(lockedList, engine);
                 Ok(refused.ExitCode == 1 && string.Join("\n", refused.Log).Contains("password-protected"), "a password-protected PDF is refused with a plain message");
 
-                // PDFsharp's package brings three libraries the program never uses, two of them holding font files. The build leaves them out.
-                var present = new[] { "PdfSharp.WPFonts", "PdfSharp.Snippets", "PdfSharp.Quality" }.Where(CanLoad).ToList();
-                Ok(present.Count == 0, "the three unused libraries from PDFsharp's package are not in the program" + (present.Count == 0 ? "" : " - found " + string.Join(", ", present)));
+                // PDFsharp's package brings three libraries the program never uses, two of them holding font files, and MigraDoc's package brings one,
+                // which writes documents in another format. The build leaves all four out.
+                var present = new[] { "PdfSharp.WPFonts", "PdfSharp.Snippets", "PdfSharp.Quality", "MigraDoc.RtfRendering" }.Where(CanLoad).ToList();
+                Ok(present.Count == 0, "the four unused libraries from the packages of PDFsharp and MigraDoc are not in the program" + (present.Count == 0 ? "" : " - found " + string.Join(", ", present)));
 
                 // What the program's own code reaches for, read from the program as it was built: the code of this Windows program, and of Core inside it.
                 // The tests read Core in the same way before the program is built. Only here can the Windows program's code be read as it is released.
@@ -105,7 +106,7 @@ public static class SelfTest
                 var reaches = Reach.Offences(ownCode, Reach.AllowedInTheWindowsProgram).Concat(Reach.Offences(coreCode)).ToList();
                 Ok(ownCode.Count > 3000 && coreCode.Count > 5000 && reaches.Count == 0,
                    $"the program's own code, read as built ({ownCode.Count + coreCode.Count:N0} names of types and members), names nothing of the network or the registry, no code outside .NET, and no way of finding or loading code by its name "
-                   + "but the self-test's own look for three libraries; the one thing in it that starts a program is the one place that starts File Explorer" + (reaches.Count == 0 ? "" : " - " + string.Join(" | ", reaches.Take(8))));
+                   + "but the self-test's own look for four libraries; the one thing in it that starts a program is the one place that starts File Explorer" + (reaches.Count == 0 ? "" : " - " + string.Join(" | ", reaches.Take(8))));
                 var refersTo = typeof(SelfTest).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? "").OrderBy(n => n, StringComparer.Ordinal).ToList();
                 var notListed = Reach.NotOnTheList(typeof(SelfTest).Assembly, Reach.TheWindowsProgramRefersTo);
                 Ok(notListed.Count == 0 && refersTo.SequenceEqual(Reach.TheWindowsProgramRefersTo.OrderBy(n => n, StringComparer.Ordinal)),

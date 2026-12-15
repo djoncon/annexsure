@@ -37,7 +37,7 @@ if (args.Length == 2 && args[0] == "built-program")
     var offences = Reach.Offences(names, Reach.AllowedInTheWindowsProgram);
     var notListed = Reach.NotOnTheList(built, Reach.TheWindowsProgramRefersTo);
     Say(built.GetName().Name == "Annexsure" && names.Count > 3000 && names.Any(u => u.In == "AnnexureTools.App.FolderWindow"), $"the Windows program's own code was read as built: {names.Count:N0} names of types and members");
-    Say(offences.Count == 0, "it names nothing of the network or the registry, no code outside .NET, and no way of finding or loading code by its name but the self-test's own look for three libraries; "
+    Say(offences.Count == 0, "it names nothing of the network or the registry, no code outside .NET, and no way of finding or loading code by its name but the self-test's own look for four libraries; "
         + "the one thing in it that starts a program is the one place that starts File Explorer" + (offences.Count == 0 ? "" : " - " + string.Join(" | ", offences.Take(8))));
     Say(notListed.Count == 0, $"it refers to no library but the {Reach.TheWindowsProgramRefersTo.Count} on its list" + (notListed.Count == 0 ? "" : " - not on the list: " + string.Join(", ", notListed)));
     return wrong == 0 ? 0 : 1;

@@ -31,12 +31,12 @@ jobs:
         run: dotnet publish src/App/App.csproj -c Release -o program
       - name: The built program's own code must name nothing of the network or the registry, and start no program but File Explorer
         run: dotnet run --project src/Tests/Tests.csproj -- built-program src/App/bin/Release/net10.0-windows10.0.19041.0/win-x64/Annexsure.dll
-      - name: The three unused libraries from PDFsharp's package must stay out of the program file
+      - name: The four unused libraries from the packages of PDFsharp and MigraDoc must stay out of the program file
         shell: pwsh
         run: |
           $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes('program/Annexsure.exe'))
-          $found = 'PdfSharp.WPFonts.dll', 'PdfSharp.Snippets.dll', 'PdfSharp.Quality.dll' | Where-Object { $text.Contains($_) }
+          $found = 'PdfSharp.WPFonts.dll', 'PdfSharp.Snippets.dll', 'PdfSharp.Quality.dll', 'MigraDoc.RtfRendering.dll' | Where-Object { $text.Contains($_) }
           if ($found) {
-            Write-Error "The program file holds $($found -join ', '). App.csproj leaves these out: the program does not use them, and two hold font files."
+            Write-Error "The program file holds $($found -join ', '). App.csproj leaves these out: the program does not use them, and two of them hold font files."
             exit 1
           }

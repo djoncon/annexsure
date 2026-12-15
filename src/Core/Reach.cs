@@ -204,7 +204,7 @@ public static class Reach
 
     /// <summary>
     /// The whole of what the Windows program is allowed from the lists above, and where. File Explorer is started in one place, to show a
-    /// folder. The self-test asks, in one place, whether three libraries the program should not hold are there, by trying to load each by name.
+    /// folder. The self-test asks, in one place, whether four libraries the program should not hold are there, by trying to load each by name.
     /// </summary>
     public static readonly IReadOnlyList<(string In, string Type, string Member, int Times)> AllowedInTheWindowsProgram = new[]
     {
