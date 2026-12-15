@@ -26,6 +26,13 @@ public sealed class MailBody
     /// drawn. One that came as a part of the email stays in the list of attachments, so that it is saved whole.
     /// </summary>
     public List<string> FirstFrameOnly = new();
+    /// <summary>
+    /// Places where the email turns the order of the letters about, so that a mail program shows them from right to left: by a mark among
+    /// the letters, or by an element or a style that asks for it. The page has the letters in the order they are stored. The letters
+    /// after the first such place, as stored, are kept for the log.
+    /// </summary>
+    public int OrderTurned;
+    public string FirstTurned = "";
     /// <summary>Passages the email marks as not to be displayed. They are not shown here either.</summary>
     public int HiddenPassages;
     /// <summary>Of those, the ones that held words. The words are in the email, though a reader of it does not see them.</summary>
@@ -124,6 +131,11 @@ public static class MailHtml
         var body = new MailBody();
         foreach (var paragraph in Regex.Split(text.Replace("\r\n", "\n").Replace('\r', '\n'), @"\n[ \t]*\n"))
         {
+            if (TurnedAbout.Count(paragraph) is > 0 and var turned)
+            {
+                if (body.OrderTurned == 0) body.FirstTurned = TurnedAbout.After(paragraph);
+                body.OrderTurned += turned;
+            }
             string clean = Clean(paragraph).Trim('\n');
             if (clean.Trim().Length > 0) body.Blocks.Add(new MailParagraph(new List<MailRun> { new(clean) }));
         }
@@ -220,6 +232,8 @@ public static class MailHtml
         string pendingBullet = "";
         // How many times a paragraph has been ended, so that a link can tell whether the paragraph it began in is still the one in hand.
         int ended = 0;
+        // Set where an element turns the order of its letters about and none have yet been kept for the log: the next words read are the ones.
+        bool turnedAwaitsWords = false;
 
         void Flush()
         {
@@ -302,6 +316,17 @@ public static class MailHtml
                     if (body.FirstHiddenWords.Count < MailBody.HiddenWordsKept) body.FirstHiddenWords.Add(Clean(word.Value));
                 }
                 return;
+            }
+            // A mark that turns the order of the letters about is counted before it is dropped with the other marks that have no shape.
+            if (TurnedAbout.Count(text) is > 0 and var turned)
+            {
+                if (body.OrderTurned == 0) { body.FirstTurned = TurnedAbout.After(text); turnedAwaitsWords = false; }
+                body.OrderTurned += turned;
+            }
+            else if (turnedAwaitsWords && text.Any(char.IsLetterOrDigit))
+            {
+                body.FirstTurned = TurnedAbout.Sample(text);
+                turnedAwaitsWords = false;
             }
             text = Clean(text);
             if (!now.Pre)
@@ -483,7 +508,7 @@ public static class MailHtml
         // at the next item. A mail program ends them there, so a hidden one of these does not take in what follows it.
         // Where the element ended holds bold, a link or the like still open, HTML carries those on into what follows: they are begun again,
         // outside the element that ended, so that they no longer take after it (a hidden paragraph, say).
-        bool carryingOn = false;
+        bool carryingOn = false, begunAgain = false;
         void EndImplied(string[] tags, string[] around)
         {
             if (open.Count == 0) return;
@@ -497,7 +522,9 @@ public static class MailHtml
                 carryingOn = true;
                 Pop(open[k].Tag, implied: true);
                 carryingOn = false;
+                begunAgain = true;
                 foreach (var e in again) Push(e.Tag, e.Attributes ?? new Dictionary<string, string>());
+                begunAgain = false;
                 return;
             }
         }
@@ -538,6 +565,14 @@ public static class MailHtml
                 body.HiddenPassages++;
             }
             else if (wasHidden && now.Passage != null && Blocky.Contains(tag)) now.Passage.HoldsBlocks = true;
+            // An element or a style that has its letters shown from right to left, whatever they are, does what the mark for it does. It is counted where it
+            // is shown, and once: an element begun again in the next block is the same element.
+            string towards = (says.GetValueOrDefault("direction") ?? attributes.GetValueOrDefault("dir", "")).Trim().ToLowerInvariant();
+            if (towards == "rtl" && !now.Hidden && !begunAgain && (tag == "bdo" || says.GetValueOrDefault("unicode-bidi") is "bidi-override" or "isolate-override"))
+            {
+                if (body.OrderTurned == 0) turnedAwaitsWords = true;
+                body.OrderTurned++;
+            }
             if (Regex.IsMatch(style, @"font-weight:(bold|[6-9]00)")) now.Bold = true;
             if (style.Contains("font-style:italic")) now.Italic = true;
             // Read from the settings already told apart: looking through the whole style again from each mention of the property took minutes on a long one.

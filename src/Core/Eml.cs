@@ -28,15 +28,27 @@ public static class EmlReader
         if (data.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')) throw new ToolException("this is not an email (the file is empty)");
         var top = Entity.Parse(data, 0, data.Length, topLevel: true);
         if (top.Headers.Count == 0) throw new ToolException("this does not look like an email file (it does not start with the lines an email starts with)");
+        int replaced = 0;
         var mail = new Mail
         {
-            Subject = Words(top.Header("Subject") ?? ""),
-            From = Words(top.Header("From") ?? ""),
-            To = Words(string.Join(", ", top.All("To"))),
-            Cc = Words(string.Join(", ", top.All("Cc"))),
-            Bcc = Words(string.Join(", ", top.All("Bcc"))),
+            Subject = Words(top.Header("Subject") ?? "", ref replaced),
+            From = Words(top.Header("From") ?? "", ref replaced),
+            Sender = Words(top.Header("Sender") ?? "", ref replaced),
+            ReplyTo = Words(string.Join(", ", top.All("Reply-To")), ref replaced),
+            To = Words(string.Join(", ", top.All("To")), ref replaced),
+            Cc = Words(string.Join(", ", top.All("Cc")), ref replaced),
+            Bcc = Words(string.Join(", ", top.All("Bcc")), ref replaced),
             SentRaw = (top.Header("Date") ?? "").Trim(),
         };
+        if (replaced > 0) mail.Notes.Add(Charsets.NotValidNote(replaced, "subject or the addresses of the email", "the character set named for them"));
+        // An email has one of each of these. Of two, the first is the one read here; another mail program may read another, so the log says what each says.
+        foreach (string name in new[] { "From", "Subject", "Date" })
+        {
+            var says = top.All(name).Select(v => name == "Date" ? v.Trim() : Words(v)).ToList();
+            if (says.Count < 2) continue;
+            mail.GivenMoreThanOnce.Add((name, says));
+            mail.Notes.Add(MoreThanOnceNote(name, says));
+        }
         if (mail.SentRaw.Length == 0) mail.Notes.Add("The email has no Date header.");
         else
         {
@@ -54,6 +66,29 @@ public static class EmlReader
             MsgReader.NoteDifference(mail, MsgReader.HtmlWords(mail.HtmlBody), MsgReader.PlainWords(mail.TextBody), "plain text", "HTML", "A mail program set to show plain text shows the plain text.", mark: false);
         mail.Notes = mail.Notes.Distinct().ToList();
         return mail;
+    }
+
+    /// <summary>How many of what a repeated line says are quoted in the log.</summary>
+    const int RepeatsQuoted = 6;
+
+    /// <summary>What the log says of a line that an email has once and this one has more than once.</summary>
+    internal static string MoreThanOnceNote(string name, List<string> says)
+    {
+        var differing = says.Skip(1).Where(s => s != says[0]).Distinct().ToList();
+        string opening = $"The email has {says.Count} '{name}' lines, where an email has one. ";
+        if (differing.Count == 0) return opening + $"The page shows the first, and {(says.Count == 2 ? "the other" : "each of the others")} says the same.";
+        string quoted = string.Join(", ", differing.Take(RepeatsQuoted).Select(LogText.Quoted)) + (differing.Count > RepeatsQuoted ? $" (the first {RepeatsQuoted})" : "");
+        return opening + "The page shows the first. " + (says.Count == 2 ? "The other says: " : "What the others say that the first does not: ") + quoted
+            + ". Another mail program may show another of them. Compare the PDF with the original email.";
+    }
+
+    /// <summary>The same, of the lines the mail servers wrote that Outlook keeps inside a message. The page is not drawn from those lines alone, so the note says what it shows.</summary>
+    internal static string MoreThanOnceInStoredLinesNote(string name, List<string> says, string pageShows)
+    {
+        var each = says.Distinct().ToList();
+        return $"The lines the mail servers wrote, which Outlook stored in the file, hold {says.Count} '{name}' lines, where an email has one. "
+            + (each.Count == 1 ? "All say the same: " : "They say: ") + string.Join(", ", each.Take(RepeatsQuoted).Select(LogText.Quoted)) + (each.Count > RepeatsQuoted ? $" (the first {RepeatsQuoted})" : "")
+            + $". {pageShows}" + (each.Count == 1 ? "" : " Compare the PDF with the original email.");
     }
 
     // ------------------------------------------------------------------ the parts of a message
@@ -129,10 +164,11 @@ public static class EmlReader
 
     static Piece Walk(Entity e, int depth, Mail mail)
     {
-        var (type, typeDetails) = Details(e.Header("Content-Type") ?? "text/plain");
+        int notValidInDetails = 0;
+        var (type, typeDetails) = Details(e.Header("Content-Type") ?? "text/plain", ref notValidInDetails);
         type = type.ToLowerInvariant();
         if (!type.Contains('/')) type = "text/plain";
-        var (placing, placingDetails) = Details(e.Header("Content-Disposition") ?? "");
+        var (placing, placingDetails) = Details(e.Header("Content-Disposition") ?? "", ref notValidInDetails);
         placing = placing.ToLowerInvariant();
         string? fileName = placingDetails.GetValueOrDefault("filename") ?? typeDetails.GetValueOrDefault("name");
         string contentId = (e.Header("Content-ID") ?? "").Trim().Trim('<', '>', ' ');
@@ -180,8 +216,9 @@ public static class EmlReader
                 var declared = Regex.Match(Encoding.Latin1.GetString(content, 0, Math.Min(content.Length, 2000)), "charset\\s*=\\s*[\"']?([\\w-]+)", RegexOptions.IgnoreCase);
                 if (declared.Success) charset = declared.Groups[1].Value;
             }
-            string text = Charsets.Decode(content, charset, out bool unknown);
+            string text = Charsets.Decode(content, charset, out bool unknown, out int notValid);
             if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ({LogText.Quoted(charset)}). It was read as Western European, so some letters may be wrong.");
+            if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, type == "text/plain" ? "plain-text body" : "HTML body", $"the character set the email names for it ({LogText.Quoted(charset)})"));
             return type == "text/plain" ? new Piece(Newlines(text), null) : new Piece(null, text);
         }
 
@@ -192,6 +229,7 @@ public static class EmlReader
                 { "image/png" => ".png", "image/jpeg" or "image/jpg" => ".jpg", "image/gif" => ".gif", "image/bmp" => ".bmp", "image/webp" => ".webp", "image/tiff" => ".tif", _ => "" }
             : "unnamed attachment";
         bool inline = placing == "inline" || (placing.Length == 0 && contentId.Length > 0);
+        if (notValidInDetails > 0 && !string.IsNullOrWhiteSpace(fileName)) mail.Notes.Add(Charsets.NotValidNote(notValidInDetails, "name of an attachment", "the character set named for it"));
         mail.Attachments.Add(new MailAttachment(name, content, type, contentId, inline));
         return new Piece(null, null);
     }
@@ -326,6 +364,13 @@ public static class EmlReader
     /// <summary>Decodes words written as =?charset?B?...?= or =?charset?Q?...?=, which is how a header carries anything but plain ASCII.</summary>
     public static string Words(string value)
     {
+        int replaced = 0;
+        return Words(value, ref replaced);
+    }
+
+    /// <param name="replaced">Added to: how many places held bytes that are not valid in the character set named for them.</param>
+    public static string Words(string value, ref int replaced)
+    {
         value = Regex.Replace(value, @"\r?\n", "");
         var word = new Regex(@"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=");
         var result = new StringBuilder();
@@ -346,7 +391,8 @@ public static class EmlReader
                 bytes.AddRange(run.Groups[2].Value is "b" or "B" ? Base64(text) : QuotedPrintable(text, underscoreIsSpace: true));
                 last = run;
             }
-            result.Append(Charsets.Decode(bytes.ToArray(), charset, out _));
+            result.Append(Charsets.Decode(bytes.ToArray(), charset, out _, out int notValid));
+            replaced += notValid;
             at = last.Index + last.Length;
             m = last.NextMatch();
             // The space between two encoded words is not part of the text.
@@ -361,6 +407,13 @@ public static class EmlReader
     /// named details. A detail may be quoted, written in another character set, or continued over several pieces.
     /// </summary>
     public static (string Value, Dictionary<string, string> Details) Details(string header)
+    {
+        int replaced = 0;
+        return Details(header, ref replaced);
+    }
+
+    /// <param name="replaced">Added to: how many places held bytes that are not valid in the character set named for them.</param>
+    public static (string Value, Dictionary<string, string> Details) Details(string header, ref int replaced)
     {
         var raw = new List<(string Name, string Value, bool Quoted)>();
         int i = 0, n = header.Length;
@@ -403,7 +456,7 @@ public static class EmlReader
                 .OrderBy(r => r.Index).ToList();
             if (pieces.Count == 0)
             {
-                details[group.Key] = Words(group.First().Value);
+                details[group.Key] = Words(group.First().Value, ref replaced);
                 continue;
             }
             string? charset = null;
@@ -427,7 +480,8 @@ public static class EmlReader
                     else bytes.AddRange(Encoding.UTF8.GetBytes(piece[c].ToString()));
                 }
             }
-            details[group.Key] = Charsets.Decode(bytes.ToArray(), charset ?? "utf-8", out _);
+            details[group.Key] = Charsets.Decode(bytes.ToArray(), charset ?? "utf-8", out _, out int notValid);
+            replaced += notValid;
         }
         return (value, details);
     }

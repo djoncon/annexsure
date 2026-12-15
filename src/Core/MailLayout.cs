@@ -226,6 +226,9 @@ public static class MailLayout
             if (value.Length > 0) blocks.Add(new MailParagraph(new List<MailRun> { new(label + " ", Bold: true), new(value) }));
         }
         Line("From:", mail.From);
+        // Shown only where the email names them: a sender apart from the one it is from, and where replies are to go.
+        Line("Sender:", mail.Sender);
+        Line("Reply-To:", mail.ReplyTo);
         Line("To:", mail.To);
         Line("Cc:", mail.Cc);
         Line("Bcc:", mail.Bcc);

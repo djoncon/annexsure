@@ -37,6 +37,8 @@ public static class MsgReader
         readonly CfbEntry _storage;
         readonly Dictionary<int, (int Type, long Value)> _fixed = new();
         public int CodePage = 1252;
+        /// <summary>How many places in text kept one byte to a letter held bytes that are not valid in the message's character set.</summary>
+        public int NotValid;
 
         public Properties(CfbEntry storage, int headerLength)
         {
@@ -53,7 +55,7 @@ public static class MsgReader
             {
                 Encoding? encoding = null;
                 try { encoding = CodePage == 65001 ? Encoding.UTF8 : Encoding.GetEncoding(CodePage); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
-                return (encoding ?? Charsets.Find("windows-1252")!).GetString(narrow.Data).TrimEnd('\0');
+                return Charsets.Counted(encoding ?? Charsets.Find("windows-1252")!, narrow.Data, ref NotValid).TrimEnd('\0');
             }
             return null;
         }
@@ -89,16 +91,45 @@ public static class MsgReader
             catch (ToolException) { mail.Notes.Add("The lines the mail servers added to the email could not be read, so they were not used."); }
         }
 
-        // Who it is from. An address inside an organisation's own mail system is not an email address, and is left out.
-        string senderName = p.First(0x0C1A, 0x0042);
-        string senderAddress = p.First(0x5D01, 0x5D02);
-        if (senderAddress.Length == 0 && p.First(0x0C1E).Equals("SMTP", StringComparison.OrdinalIgnoreCase)) senderAddress = p.First(0x0C1F);
-        if (senderAddress.Length == 0 && p.First(0x0064).Equals("SMTP", StringComparison.OrdinalIgnoreCase)) senderAddress = p.First(0x0065);
-        mail.From = Person(senderName, senderAddress);
-        if (mail.From.Length == 0 || (senderAddress.Length == 0 && fromHeaders?.From.Length > 0)) mail.From = fromHeaders?.From ?? mail.From;
+        // Who it is from, and who sent it. Outlook keeps both: the one the message is from, and the one who sent it. For most messages they are
+        // one person, and the page names that person once. Where one person sent it for another, the page names both, as an email's own lines do.
+        // An address inside an organisation's own mail system is not an email address, and is left out.
+        string Address(int smtp, int kind, int stored) => p.First(smtp) is { Length: > 0 } own ? own : p.First(kind).Equals("SMTP", StringComparison.OrdinalIgnoreCase) ? p.First(stored) : "";
+        string authorName = p.First(0x0042), authorAddress = Address(0x5D02, 0x0064, 0x0065), authorStored = p.First(0x0065);
+        string senderName = p.First(0x0C1A), senderAddress = Address(0x5D01, 0x0C1E, 0x0C1F), senderStored = p.First(0x0C1F);
+        // Told apart by their email addresses where the file holds both; failing that by the addresses as stored, where they are of one kind; failing that by their names.
+        bool onePerson = authorAddress.Length > 0 && senderAddress.Length > 0 ? authorAddress.Equals(senderAddress, StringComparison.OrdinalIgnoreCase)
+            : authorStored.Length > 0 && senderStored.Length > 0 && p.First(0x0064).Equals(p.First(0x0C1E), StringComparison.OrdinalIgnoreCase) ? authorStored.Equals(senderStored, StringComparison.OrdinalIgnoreCase)
+            : authorName.Length == 0 || senderName.Length == 0 || authorName.Trim('\'').Equals(senderName.Trim('\''), StringComparison.OrdinalIgnoreCase);
+        string fromAddress;
+        if (onePerson)
+        {
+            fromAddress = senderAddress.Length > 0 ? senderAddress : authorAddress;
+            mail.From = Person(senderName.Length > 0 ? senderName : authorName, fromAddress);
+        }
+        else
+        {
+            fromAddress = authorAddress;
+            mail.From = Person(authorName, authorAddress);
+            mail.Sender = Person(senderName, senderAddress);
+        }
+        bool fromTheLines = mail.From.Length == 0 || (fromAddress.Length == 0 && fromHeaders?.From.Length > 0);
+        if (fromTheLines) mail.From = fromHeaders?.From ?? mail.From;
+        // The lines the mail servers wrote name a sender, and where replies are to go, with their addresses. Outlook itself keeps only the names replies go to.
+        if (mail.Sender.Length == 0) mail.Sender = fromHeaders?.Sender ?? "";
+        mail.ReplyTo = fromHeaders?.ReplyTo is { Length: > 0 } replies ? replies : p.First(0x0050);
+        foreach (var (name, says) in fromHeaders?.GivenMoreThanOnce ?? new())
+            mail.Notes.Add(EmlReader.MoreThanOnceInStoredLinesNote(name, says, name switch
+            {
+                "Subject" => "The page shows the subject that Outlook stored in the file apart from those lines.",
+                "From" when !fromTheLines => "The page shows the sender that Outlook stored in the file apart from those lines.",
+                "Date" => "For the sent time, the page goes by the first.",
+                _ => "The page shows the first.",
+            }));
 
         // Who it went to: from the list of recipients kept in the file, which (unlike the servers' lines) includes any blind copies.
         var lists = new Dictionary<int, List<string>> { [1] = new(), [2] = new(), [3] = new() };
+        int notValid = 0;
         foreach (var recipient in storage.Children.Where(c => c.IsStorage && c.Name.StartsWith("__recip_version1.0_#", StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
         {
             var r = new Properties(recipient, 8) { CodePage = p.CodePage };
@@ -106,6 +137,7 @@ public static class MsgReader
             if (address.Length == 0 && (r.First(0x3002).Equals("SMTP", StringComparison.OrdinalIgnoreCase) || r.First(0x3003).Contains('@'))) address = r.First(0x3003);
             string person = Person(r.First(0x3001, 0x5FF6), address);
             if (person.Length > 0 && lists.TryGetValue((r.Number(0x0C15) ?? 1) & 0xF, out var list)) list.Add(person);
+            notValid += r.NotValid;
         }
         mail.To = lists[1].Count > 0 ? string.Join(", ", lists[1]) : p.First(0x0E04);
         mail.Cc = lists[2].Count > 0 ? string.Join(", ", lists[2]) : p.First(0x0E03);
@@ -115,7 +147,14 @@ public static class MsgReader
         Body(mail, p);
 
         foreach (var attachment in storage.Children.Where(c => c.IsStorage && c.Name.StartsWith("__attach_version1.0_#", StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
-            mail.Attachments.Add(Attachment(new Properties(attachment, 8) { CodePage = p.CodePage }, mail.HtmlBody));
+        {
+            var a = new Properties(attachment, 8) { CodePage = p.CodePage };
+            mail.Attachments.Add(Attachment(a, mail.HtmlBody));
+            notValid += a.NotValid;
+        }
+        notValid += p.NotValid;
+        if (notValid > 0)
+            mail.Notes.Add(Charsets.NotValidNote(notValid, "text of the message (its subject, its names and addresses, its plain-text body, or the names of its attachments)", $"the character set the message names for it (code page {p.CodePage})"));
         return mail;
     }
 
@@ -253,7 +292,9 @@ public static class MsgReader
             int page = p.Number(0x3FDE) ?? 0;
             Encoding? encoding = null;
             try { if (page != 0) encoding = Encoding.GetEncoding(page); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
-            mail.HtmlBody = encoding != null ? encoding.GetString(html) : Charsets.DecodeLoose(html);
+            int notValid = 0;
+            mail.HtmlBody = encoding != null ? Charsets.Counted(encoding, html, ref notValid) : Charsets.DecodeLoose(html);
+            if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, "HTML body", $"the character set the message names for it (code page {page})"));
         }
         else if (p.Text(0x1013) is string htmlText) mail.HtmlBody = htmlText;
         if (p.Bytes(0x1009) is not byte[] packed) return;

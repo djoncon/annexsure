@@ -3334,6 +3334,101 @@ Console.WriteLine("--- the third review: endings that were not on the list, and 
        "where one of the three is gone before it is in its place, the note counts the two that are there, and the one that is gone is named in its own note");
 }
 
+Console.WriteLine("--- the third review: lines given twice, characters that could not be read, letters turned about, and who else an email names ---");
+{
+    var none = Array.Empty<(string, string, byte[])>();
+    List<string> Notes(string log) => log.Split('\n').Where(l => l.StartsWith("  note: ")).ToList();
+    // An email given byte for byte, for bytes that are not valid text.
+    (string Page, string Log) Raw(params object[] pieces)
+    {
+        string path = Path.Combine(thirdDir, $"Email {++thirdRun}.eml");
+        using (var file = new FileStream(path, FileMode.CreateNew))
+            foreach (var piece in pieces) { byte[] bytes = piece as byte[] ?? System.Text.Encoding.Latin1.GetBytes((string)piece); file.Write(bytes); }
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 9, 0, 0).AddMinutes(thirdRun), mail);
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log));
+    }
+    (string Page, string Log) Outlook(MsgMaker message)
+    {
+        string path = Path.Combine(thirdDir, $"Message {++thirdRun}.msg");
+        File.WriteAllBytes(path, message.Build());
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 9, 0, 0).AddMinutes(thirdRun), mail);
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log));
+    }
+    const string from = "From: Alex Sample <alex.sample@example.org>", to = "To: office@example.net", subject = "Subject: The fence", date = "Date: Fri, 4 Dec 2026 09:15:00 +0800";
+
+    // ---- A line an email should have once, given twice. The first was used, and nothing said so.
+    var twice = ThirdWith("<p>I agree.</p>", none, headers: new[] { from, "From: Sam Example <sam.example@example.net>", to, subject, "Subject: The gate", date, "Date: Sat, 5 Dec 2026 10:00:00 +0800" });
+    Ok(twice.Page.Contains("From: Alex Sample <alex.sample@example.org>\n") && !twice.Page.Contains("Sam Example") && twice.Page.Contains("Subject: The fence\n") && !twice.Page.Contains("The gate") && twice.Page.Contains("4 December 2026"),
+       "of two From lines, two Subject lines and two Date lines, the page shows the first of each, as before");
+    Ok(Notes(twice.Log).Any(l => l.Contains("2 'From' lines") && l.Contains("shows the first") && l.Contains("'Sam Example <sam.example@example.net>'"))
+       && Notes(twice.Log).Any(l => l.Contains("2 'Subject' lines") && l.Contains("'The gate'")) && Notes(twice.Log).Any(l => l.Contains("2 'Date' lines") && l.Contains("'Sat, 5 Dec 2026 10:00:00 +0800'")),
+       "and the log now notes each: how many lines there are, that the first is shown, and what the other says");
+    var thrice = ThirdWith("<p>I agree.</p>", none, headers: new[] { from, to, subject, "SUBJECT: The fence", "subject: =?utf-8?B?VGhlIGfDonRl?=", date, date, "DATE: Sun, 6 Dec 2026 11:00:00 +0800" });
+    Ok(Notes(thrice.Log).Any(l => l.Contains("3 'Subject' lines") && l.Contains("'The g\u00E2te'") && !l.Contains("'The fence'")) && Notes(thrice.Log).Any(l => l.Contains("3 'Date' lines") && l.Contains("'Sun, 6 Dec 2026 11:00:00 +0800'"))
+       && !Notes(thrice.Log).Any(l => l.Contains("'From' lines")),
+       "three of a line are counted however its name is capitalised; one written in another alphabet's code is given as it reads; one that only repeats the first is not given again; and a line that comes once raises nothing");
+    var same = ThirdWith("<p>I agree.</p>", none, headers: new[] { from, from, to, subject, date });
+    Ok(Notes(same.Log).Any(l => l.Contains("2 'From' lines") && l.Contains("says the same")) && !Marks(same.Log).Any(), "two lines that say the same are noted as saying the same; the note is a plain one and does not mark the file");
+    var once = ThirdWith("<p>I agree.</p>", none, headers: new[] { "From: Alex Sample <alex.sample@example.org>, Sam Example <sam.example@example.net>", to, "To: sam.example@example.net", subject, date });
+    Ok(!Notes(once.Log).Any(l => l.Contains("lines, where an email has one")) && once.Page.Contains("To: office@example.net, sam.example@example.net"), "one From line naming two people is not a line given twice, and two To lines are both shown, as before");
+
+    // ---- Who else an email names: the one who sent it for another, and where replies are to go.
+    var named = ThirdWith("<p>I agree.</p>", none, headers: new[] { from, "Sender: Office of Alex Sample <office@example.org>", "Reply-To: Accounts <accounts@example.org>", to, subject, date });
+    Ok(named.Page.Contains("From: Alex Sample <alex.sample@example.org>\nSender: Office of Alex Sample <office@example.org>\nReply-To: Accounts <accounts@example.org>\nTo: office@example.net\n"),
+       "an email that names a sender other than its author, and an address for replies, has both shown on the page, beneath 'From'" + " - got: " + named.Page.Split("Sent:")[0].Replace("\n", " | "));
+    var severalReplies = ThirdWith("<p>I agree.</p>", none, headers: new[] { from, "Reply-To: =?utf-8?Q?Zo=C3=AB?= <zoe@example.org>", "reply-to: accounts@example.org", "SENDER: alex.sample@example.org", to, subject, date });
+    Ok(severalReplies.Page.Contains("\nSender: alex.sample@example.org\nReply-To: Zo\u00EB <zoe@example.org>, accounts@example.org\n"), "addresses for replies given on two lines are both shown; a name in another alphabet's code is read; and a sender is shown though it is the author again");
+    Ok(!twice.Page.Contains("Sender:") && !twice.Page.Contains("Reply-To:"), "an email that names neither has neither line on its page");
+    // An Outlook message sent by one person for another keeps the two apart: the one it is from, and the one who sent it.
+    MsgMaker Message() => new MsgMaker().Text(0x0037, "The fence").Text(0x1000, "I agree.").Recipient(1, "Office", "office@example.net").Time(0x0039, new DateTimeOffset(2026, 12, 4, 1, 15, 0, TimeSpan.Zero));
+    var forAnother = Outlook(Message().Text(0x0042, "Alex Sample").Text(0x0064, "SMTP").Text(0x0065, "alex.sample@example.org").Text(0x0C1A, "Sam Example").Text(0x0C1E, "SMTP").Text(0x0C1F, "sam.example@example.org")
+        .Text(0x0050, "Accounts"));
+    Ok(forAnother.Page.Contains("From: Alex Sample <alex.sample@example.org>\nSender: Sam Example <sam.example@example.org>\nReply-To: Accounts\n"),
+       "an Outlook message sent by one person on behalf of another shows the one it is from as 'From', the one who sent it as 'Sender', and the name replies go to" + " - got: " + forAnother.Page.Split("Sent:")[0].Replace("\n", " | "));
+    var forSelf = Outlook(Message().Text(0x0042, "Alex Sample").Text(0x0064, "EX").Text(0x0065, "/o=Example/cn=alexsample").Text(0x0C1A, "Alex Sample").Text(0x5D01, "alex.sample@example.org"));
+    Ok(forSelf.Page.Contains("From: Alex Sample <alex.sample@example.org>\nTo: ") && !forSelf.Page.Contains("Sender:") && !forSelf.Page.Contains("Reply-To:"),
+       "a message whose sender and author are the one person shows that person once, with the address the file holds for either, as before" + " - got: " + forSelf.Page.Split("Sent:")[0].Replace("\n", " | "));
+    var fromServers = Outlook(Message().Text(0x0C1A, "Alex Sample").Text(0x5D01, "alex.sample@example.org")
+        .Text(0x007D, "From: Alex Sample <alex.sample@example.org>\r\nSender: The list <list@example.org>\r\nReply-To: list@example.org\r\nSubject: The fence\r\nSubject: The gate\r\nDate: Fri, 4 Dec 2026 09:15:00 +0800\r\n"));
+    Ok(fromServers.Page.Contains("\nSender: The list <list@example.org>\nReply-To: list@example.org\n") && Notes(fromServers.Log).Any(l => l.Contains("2 'Subject' lines") && l.Contains("Outlook stored") && l.Contains("'The gate'")),
+       "where the lines the mail servers wrote name a sender or an address for replies, an Outlook message shows them too; a line given twice among them is noted, with what the page shows instead");
+
+    // ---- Bytes that are not valid text. Each became the mark for 'not a character', and nothing said so.
+    string head = string.Join("\r\n", from, to, subject, date, "MIME-Version: 1.0");
+    var invalid = Raw(head + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nI agree to pay ", new byte[] { 0xFF }, "5,000 by Friday", new byte[] { 0xE2, 0x82 }, ".\r\n");
+    Ok(invalid.Page.Contains("I agree to pay \uFFFD5,000 by Friday\uFFFD."), "bytes that are not valid in the character set an email names are each shown as the mark for a character that cannot be read, as before");
+    Ok(Notes(invalid.Log).Any(l => l.Contains("2 place(s)") && l.Contains("plain-text body") && l.Contains("not valid") && l.Contains("'utf-8'") && l.Contains("original email")),
+       "and the log now notes it: how many places, in which body, in which character set, and that they are to be compared with the original");
+    var otherSet = Raw(head + "\r\nContent-Type: text/html; charset=shift_jis\r\n\r\n<p>I agree ", new byte[] { 0x82 }, " to pay.</p>\r\n");
+    var inSubject = Raw(string.Join("\r\n", from, to, "Subject: =?utf-8?Q?The_=FF_fence?=", date, "MIME-Version: 1.0") + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nI agree.\r\n");
+    Ok(Notes(otherSet.Log).Any(l => l.Contains("place(s)") && l.Contains("HTML body") && l.Contains("'shift_jis'")) && Notes(inSubject.Log).Any(l => l.Contains("1 place(s)") && l.Contains("subject") && l.Contains("not valid")) && inSubject.Page.Contains("The \uFFFD fence"),
+       "the same is noted for another character set, and for the subject and the addresses of an email");
+    var genuine = Raw(head + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe letter showed a ", new byte[] { 0xEF, 0xBF, 0xBD }, " where the name should be.\r\n");
+    var clean = Raw(head + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nCaf", new byte[] { 0xC3, 0xA9 }, " at noon.\r\n");
+    Ok(!Notes(genuine.Log).Any(l => l.Contains("not valid")) && genuine.Page.Contains("showed a \uFFFD where") && !Notes(clean.Log).Any(l => l.Contains("not valid")) && clean.Page.Contains("Caf\u00E9 at noon."),
+       "an email that itself holds that mark, properly written, raises no such note: nothing was replaced; nor does an email of valid letters");
+    var inMessage = Outlook(Message().Text(0x0C1A, "Alex Sample").Number(0x3FDE, 65001).Bytes(0x1013, System.Text.Encoding.Latin1.GetBytes("<p>I agree to pay \u00FF5,000.</p>")));
+    Ok(inMessage.Page.Contains("I agree to pay \uFFFD5,000.") && Notes(inMessage.Log).Any(l => l.Contains("1 place(s)") && l.Contains("HTML body") && l.Contains("not valid")), "and so is an Outlook message whose HTML holds such a byte");
+
+    // ---- A mark that turns the order of the letters about. It was dropped, and nothing said so.
+    var turned = ThirdWith("<p>Pay \u202E000,5$\u202C by Friday.</p>", none);
+    Ok(turned.Page.Contains("Pay 000,5$ by Friday."), "a mark that makes a mail program show the letters after it from right to left is dropped, and the letters are written in the order the email stores them, as before");
+    Ok(Notes(turned.Log).Any(l => l.Contains("1 place(s)") && l.Contains("in the body") && l.Contains("order") && l.Contains("'000,5$'") && l.Contains("original email")),
+       "and the log now notes it: how many places, where, the letters that follow the first of them, and that a mail program shows them in another order");
+    var turnedElsewhere = ThirdWith("<p>I agree.</p>", new[] { ("invoice\u202Efdp.exe", "", new byte[] { 1 }) }, headers: new[] { from, to, "Subject: The \u202Eecnef", date });
+    Ok(Notes(turnedElsewhere.Log).Any(l => l.Contains("2 place(s)") && l.Contains("in the subject or the addresses: 1") && l.Contains("in the name of an attachment: 1")) && SavedWith(turnedElsewhere.Result).ContainsKey("invoicefdp.exe.attachment"),
+       "one in the subject and one in the name of an attachment are counted and placed, and the attachment is saved under the name as its letters are stored");
+    var asElement = ThirdWith("<p>Pay <bdo dir=\"rtl\">000,5$</bdo> by <span style=\"unicode-bidi: bidi-override; direction: rtl\">yadirF</span>.</p><p>&#x202E;won</p>", none);
+    Ok(Notes(asElement.Log).Any(l => l.Contains("3 place(s)") && l.Contains("in the body")) && asElement.Page.Contains("Pay 000,5$ by yadirF."), "the same asked for by an element, by a style, or by the mark written as a number, is counted in the same way");
+    var notOverrides = ThirdWith("<p>Left\u200E to\u200F right, <bdo dir=\"ltr\">as written</bdo>, <span dir=\"rtl\">and set to the right</span>.</p><div style=\"display:none\">\u202Eneddih</div>", none);
+    Ok(!Notes(notOverrides.Log).Any(l => l.Contains("turns the order")) && !Notes(twice.Log).Any(l => l.Contains("turns the order")),
+       "a mark that only says which way a word leans, an element that asks for left to right, a paragraph set to the right, and an override inside a hidden passage are none of them counted");
+    var inPlain = Raw(head + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPay ", System.Text.Encoding.UTF8.GetBytes("\u202E000,5$\u202C"), " by Friday.\r\n");
+    Ok(inPlain.Page.Contains("Pay 000,5$ by Friday.") && Notes(inPlain.Log).Any(l => l.Contains("1 place(s)") && l.Contains("in the body")), "one in a plain-text body is counted too");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

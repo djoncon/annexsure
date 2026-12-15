@@ -451,6 +451,20 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {body.StruckPassages} passage(s) of the email are struck through. This program cannot draw a line through words, so each is shown on the page as "
                 + $"'{MailBody.StruckOpens}...{MailBody.StruckCloses}'. They hold {body.StruckWordCount:N0} word(s): " + string.Join(", ", body.FirstStruckWords.Select(w => $"'{w}'"))
                 + (body.StruckWordCount > body.FirstStruckWords.Count ? $" (the first {body.FirstStruckWords.Count})" : "") + ". Compare the PDF with the original email.");
+        // A mark that turns the order of the letters about is dropped, and the page has the letters as they are stored. A reader of the email sees them the other way about.
+        var itsLines = new[] { mail.Subject, mail.From, mail.Sender, mail.ReplyTo, mail.To, mail.Cc, mail.Bcc };
+        int turnedInLines = itsLines.Sum(TurnedAbout.Count), turnedInNames = mail.Attachments.Sum(a => TurnedAbout.Count(a.Name));
+        if (turnedInLines + body.OrderTurned + turnedInNames > 0)
+        {
+            string first = itsLines.Select(TurnedAbout.After).Append(body.FirstTurned).Concat(mail.Attachments.Select(a => TurnedAbout.After(a.Name))).FirstOrDefault(letters => letters.Length > 0) ?? "";
+            var where = new List<string>();
+            if (turnedInLines > 0) where.Add($"in the subject or the addresses: {turnedInLines:N0}");
+            if (body.OrderTurned > 0) where.Add($"in the body: {body.OrderTurned:N0}");
+            if (turnedInNames > 0) where.Add($"in the name of an attachment: {turnedInNames:N0}");
+            notes.Add($"{turnedInLines + body.OrderTurned + turnedInNames:N0} place(s) in the email hold a mark or an instruction that turns the order of the letters after it about, so that a mail program shows them from right to left "
+                + $"({string.Join("; ", where)}). This program drops it and writes the letters in the order the email stores them, which is not the order a reader of the email sees. "
+                + (first.Length > 0 ? $"The letters after the first of them, as stored: {LogText.Quoted(first)}. " : "") + "Compare the PDF with the original email.");
+        }
         if (body.RaisedOrLowered > 0)
             notes.Add($"{body.RaisedOrLowered} piece(s) of raised or lowered text hold figures. So that they are not read as part of the figures beside them, raised text is written after '^' and lowered text after '_' "
                 + "(a raised 2 after 'm' as 'm^2', a lowered 2 in the formula for water as 'H_2O').");
