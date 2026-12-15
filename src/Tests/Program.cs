@@ -3590,6 +3590,43 @@ Console.WriteLine("--- the third review: lines given twice, characters that coul
     Ok(inPlain.Page.Contains("Pay 000,5$ by Friday.") && Notes(inPlain.Log).Any(l => l.Contains("1 place(s)") && l.Contains("in the body")), "one in a plain-text body is counted too");
 }
 
+Console.WriteLine("--- the invented email that the 'sample' command and the self-test turn into a PDF ---");
+{
+    string dir = Path.Combine(root, "sample email");
+    Directory.CreateDirectory(dir);
+    // Here the attachment is any bytes: the tests have no PDF library. The Windows program attaches a real PDF of one page.
+    byte[] receipt = System.Text.Encoding.ASCII.GetBytes("%PDF-1.4 an invented receipt, standing in for a PDF " + new string('x', 5000));
+    string path = Path.Combine(dir, SampleEmail.FileName);
+    SampleEmail.Write(path, receipt);
+    var read = EmlReader.Read(path);
+    Ok(read.Subject == SampleEmail.Subject && read.From == SampleEmail.From && read.To == SampleEmail.To && read.Sent == new DateTimeOffset(2026, 11, 2, 10, 5, 0, TimeSpan.FromHours(11)) && read.SentHasZone
+       && read.HtmlBody.Contains("<table>") && read.TextBody.Contains("Thank you for the bond.") && read.Attachments.Count == 1 && read.Attachments[0].Name == SampleEmail.AttachmentName && read.Attachments[0].Data.SequenceEqual(receipt),
+       "the invented email is read as it is meant: its subject, who it is from and to, its sent time with the zone it records, its body as plain text and as HTML, and its one attachment byte for byte");
+    bool refused = false;
+    try { SampleEmail.Write(path, receipt); } catch (IOException) { refused = true; }
+    Ok(refused && File.ReadAllBytes(path).SequenceEqual(SampleEmail.Bytes(receipt)), "it is written as a new file only, and never takes the place of one already there");
+    string all = System.Text.Encoding.UTF8.GetString(SampleEmail.Bytes(Array.Empty<byte>()));
+    var domains = System.Text.RegularExpressions.Regex.Matches(all, @"@([A-Za-z0-9.\-]+)").Select(m => m.Groups[1].Value.TrimEnd('.')).Distinct().ToList();
+    Ok(domains.Count > 0 && domains.All(d => d is "example.org" or "example.net"), "every address in it is at example.org or example.net, which belong to nobody - found: " + string.Join(", ", domains));
+
+    var mail = new FakeMail();
+    var run = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "Australia/Sydney"), new DateTime(2026, 12, 15, 9, 0, 0), mail);
+    string log = string.Join("\n", run.Log);
+    string pdf = run.OutputFolder == null ? "" : Path.Combine(run.OutputFolder, SampleEmail.PdfName);
+    string saved = run.OutputFolder == null ? "" : Path.Combine(run.OutputFolder, SampleEmail.AttachmentsFolder, SampleEmail.AttachmentName);
+    string page = mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]);
+    Ok(run.ExitCode == 0 && File.Exists(pdf) && File.Exists(saved) && File.ReadAllBytes(saved).SequenceEqual(receipt),
+       "converted, it gives the PDF and the attachments folder under the names the sample and the self-test look for, and the attachment is saved byte for byte");
+    Ok(page.Contains("Receipt for your bond") && page.Contains("From: " + SampleEmail.From) && page.Contains("To: " + SampleEmail.To) && page.Contains("Sent: 2 November 2026, 10:05 am (UTC+11:00)")
+       && page.Contains("As recorded in the email: Mon, 2 Nov 2026 10:05:00 +1100") && page.Contains("Attachments (1):") && page.Contains($"1. {SampleEmail.AttachmentName}") && page.Contains("Thank you for the bond. The receipt is attached.")
+       && mail.Pages.Count == 1 && mail.Pages[0].OfType<MailTable>().Count() == 1,
+       "its page gives the subject, who it is from and to, the sent time in the zone chosen with the time as recorded beneath, the attachment by name, and the body with its table");
+    Ok(log.Contains("The page was drawn from the email's HTML body.") && log.Contains("Text check: all") && !log.Contains("CHECK THIS FILE") && !log.Contains("not in the same order") && !log.Contains("NOT CONVERTED")
+       && log.Contains("marked as having come from the internet"),
+       "its log marks nothing for checking and notes no difference between the plain text and the HTML, which say the same; it says the page was drawn from the HTML, that the text check passed, and that the attachment was marked");
+    Ok(Converter.MadeFrom(SampleEmail.PdfName) == "an email" && ListMaker.Describe(SampleEmail.PdfName) == "Email from the agent",
+       "the PDF's name says it was converted from an email, so that a build log points it out; on a list it is described as 'Email from the agent'");
+}
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

@@ -20,7 +20,7 @@ public static class Cli
           Annexsure convert "path" --timezone "+10:00"     the same, with the sent times of emails shown in that time zone
                                                            (an offset, a place such as "Australia/Perth", or Windows' name for the zone)
           Annexsure setup                                  make, or find, your service's defaults spreadsheet
-          Annexsure sample                                 build a sample bundle from invented documents, to see what comes out
+          Annexsure sample                                 turn an invented email into a PDF and build a sample bundle, to see what comes out
         """;
 
     /// <param name="openFolder">Called with the output folder after a successful build (the Windows program opens it in Explorer).</param>

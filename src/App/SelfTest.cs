@@ -285,6 +285,63 @@ public static class SelfTest
                        "a Word document is not opened or converted: the log says to save it as a PDF in Word and to check every date, and nothing is made but that log");
                 }
 
+                // An invented email with an attachment, taken the whole way: turned into a PDF by the real page drawer, its attachment saved beside it,
+                // and the PDF then put into a bundle of its own. It is the email that 'Annexsure sample' converts.
+                string emailPdf = "";
+                {
+                    string withDir = Path.Combine(dir, "email with an attachment");
+                    Directory.CreateDirectory(withDir);
+                    string eml = Path.Combine(withDir, SampleEmail.FileName);
+                    byte[] receipt = PdfBytes(1, 595, 842, "Stand-in for a receipt, attached to an invented email");
+                    SampleEmail.Write(eml, receipt);
+                    string emlBefore = Builder.Sha256(eml);
+                    var run = Converter.Run(new[] { eml }, engine, new ConvertOptions(TimeZone: "Australia/Sydney"), null, new MailRenderer());
+                    string runLog = string.Join("\n", run.Log);
+                    emailPdf = run.OutputFolder == null ? "" : Path.Combine(run.OutputFolder, SampleEmail.PdfName);
+                    string saved = run.OutputFolder == null ? "" : Path.Combine(run.OutputFolder, SampleEmail.AttachmentsFolder, SampleEmail.AttachmentName);
+                    bool made = File.Exists(emailPdf), kept = File.Exists(saved);
+                    string words = made ? string.Concat(MailRenderer.ReadBack(emailPdf)).Replace(" ", "") : "";
+                    bool Reads(string text) => words.Contains(text.Replace(" ", ""));
+                    // On a drive that keeps no mark of where a file came from, the log marks the file for that and for nothing else.
+                    bool marked = kept && AttachmentFiles.IsMarked(saved);
+                    int toCheck = runLog.Split('\n').Count(l => l.Contains("CHECK THIS FILE"));
+                    Ok(run.ExitCode == 0 && made && runLog.Contains("Text check: all") && toCheck == (marked ? 0 : 1) && engine.Inspect(emailPdf).Pages.Count == 1
+                       && Reads(SampleEmail.Subject) && Reads("From: " + SampleEmail.From) && Reads("To: " + SampleEmail.To) && Reads("Sent: 2 November 2026, 10:05 am (UTC+11:00)")
+                       && Reads("As recorded in the email: Mon, 2 Nov 2026 10:05:00 +1100") && Reads($"Attachments (1): 1. {SampleEmail.AttachmentName}") && Reads("The receipt is attached.") && Reads("Item Sum Bond $1,600 Rent in advance $800"),
+                       "an invented email with an attachment is turned into a PDF of one page by the real page drawer: read back from the PDF are its subject, who it is from and to, when it was sent in the zone chosen, "
+                       + "the time as the email records it, its attachment by name, and its body with the table; the text check passes and nothing in the email is marked for checking"
+                       + (run.ExitCode == 0 ? "" : " - " + runLog.Split('\n').FirstOrDefault(l => l.Contains("NOT CONVERTED"))));
+                    Ok(kept && File.ReadAllBytes(saved).SequenceEqual(receipt) && engine.Inspect(saved).Pages.Count == 1 && runLog.Contains(Builder.Sha256(saved))
+                       && runLog.Contains(marked ? "Each saved attachment is marked as having come from the internet" : "could not be marked as having come from the internet"),
+                       "its attachment, a PDF of one page, is saved in a folder beside the email's PDF, byte for byte as the email holds it, with its fingerprint in the log; "
+                       + (marked ? "it carries the mark of a file that came from the internet, and the log says so" : "this drive keeps no mark of where a file came from, and the log marks the file and says so"));
+                    Ok(Builder.Sha256(eml) == emlBefore && Directory.GetFileSystemEntries(withDir).Length == 2 && run.OutputFolder != null
+                       && Directory.GetFileSystemEntries(run.OutputFolder).Select(f => Path.GetFileName(f)).OrderBy(n => n, StringComparer.Ordinal)
+                           .SequenceEqual(new[] { SampleEmail.AttachmentsFolder, SampleEmail.PdfName, Converter.LogName }.OrderBy(n => n, StringComparer.Ordinal)),
+                       "the email itself is unchanged, and the run made one new folder beside it, holding the PDF, the folder of attachments, and the log, and nothing else");
+
+                    // Into a bundle: the PDF is put in a folder with a list, as a person does once it has been checked against the email, and the bundle is built.
+                    bool inBundle = false;
+                    if (made)
+                    {
+                        string bundleDir = Path.Combine(withDir, "bundle");
+                        Directory.CreateDirectory(bundleDir);
+                        File.Copy(emailPdf, Path.Combine(bundleDir, SampleEmail.PdfName));
+                        var filled = new ServiceDefaults();
+                        filled.Values["Deponent"] = "Alex Sample";
+                        filled.Values["Place"] = "Sydney";
+                        filled.Values["Date"] = "1 December 2026";
+                        filled.Values["Output name"] = "Email bundle";
+                        string emailList = Path.Combine(bundleDir, "Bundle list.xlsx");
+                        ListMaker.Write(emailList, new[] { SampleEmail.PdfName }, filled);
+                        var built = Builder.Run(emailList, engine);
+                        string builtPdf = built.OutputFolder == null ? "" : Path.Combine(built.OutputFolder, "Email bundle.pdf");
+                        inBundle = built.ExitCode == 0 && File.Exists(builtPdf) && engine.Inspect(builtPdf).Pages.Count == 1
+                            && string.Join("\n", built.Log).Contains($"{SampleEmail.PdfName} was converted from an email (its name says so). Check it against the original, which remains the record.");
+                    }
+                    Ok(inBundle, "that PDF, put in a folder with a list, goes into a bundle as an annexure of one page, and the build log points it out as converted from an email, to be checked against the original");
+                }
+
                 output.WriteLine();
                 output.WriteLine("Now open the bundle and look at it: " + bundle);
                 output.WriteLine("  - Page 1 is the index. Its title should show Chinese and Korean characters, and clicking an entry should jump to it.");
@@ -296,6 +353,14 @@ public static class SelfTest
                 if (engine.CanRasterise) output.WriteLine("  - Annexure G's photograph should be tall, with the word TOP readable along its top edge.");
                 output.WriteLine("  - Each annexure's first page should have its heading above the document, not over it.");
                 output.WriteLine("  - Page numbers should run 8 to 16 at the foot (the replaced page shows whatever the scan shows).");
+                if (emailPdf.Length > 0)
+                {
+                    output.WriteLine();
+                    output.WriteLine("Then open the invented email's page and look at it: " + emailPdf);
+                    output.WriteLine("  - At the top: the subject, 'Receipt for your bond', then who it is from and to, when it was sent, the time as the email records it,");
+                    output.WriteLine("    the subject again, and one attachment, 'Receipt for the bond.pdf'. Then a line across the page.");
+                    output.WriteLine("  - Beneath the line: the letter, with the word 'attached' in bold, and a table of two columns and three rows. Nothing runs off the page.");
+                }
                 FolderWindow.Show(result.OutputFolder);
             }
         }
@@ -335,7 +400,22 @@ public static class SelfTest
 
     internal static void MakePdf(string path, int pages, double w, double h, int rotate, string label, bool crop = false, bool comment = false, string? password = null)
     {
-        using var doc = new PdfDocument();
+        using var doc = Drawn(pages, w, h, rotate, label, crop, comment, password);
+        doc.Save(path);
+    }
+
+    /// <summary>The same invented document as bytes and not as a file: what an invented email carries as its attachment.</summary>
+    internal static byte[] PdfBytes(int pages, double w, double h, string label)
+    {
+        using var doc = Drawn(pages, w, h, 0, label, false, false, null);
+        using var made = new MemoryStream();
+        doc.Save(made, false);
+        return made.ToArray();
+    }
+
+    static PdfDocument Drawn(int pages, double w, double h, int rotate, string label, bool crop, bool comment, string? password)
+    {
+        var doc = new PdfDocument();
         for (int i = 0; i < pages; i++)
         {
             var page = doc.AddPage();
@@ -365,7 +445,7 @@ public static class SelfTest
             if (rotate != 0) page.Rotate = rotate;
         }
         if (password != null) doc.SecuritySettings.UserPassword = password;
-        doc.Save(path);
+        return doc;
     }
 
     /// <summary>A photograph as a phone saves it when held upright: stored on its side, with a note saying so, and camera notes.</summary>
