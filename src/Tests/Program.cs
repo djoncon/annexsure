@@ -4355,6 +4355,41 @@ Console.WriteLine("--- the fourth review: text struck through by a style sheet -
        "where an email strikes text through in both ways, the log has both notes");
 }
 
+Console.WriteLine("--- the fourth review: an Outlook message that holds only a link to an attachment ---");
+{
+    string dir = Path.Combine(root, "linked attachments");
+    Directory.CreateDirectory(dir);
+    byte[] receipt = System.Text.Encoding.ASCII.GetBytes("An invented receipt.");
+    MsgMaker Message(string subject) => new MsgMaker().Text(0x0037, subject).Text(0x1000, "The file is on the shared drive.").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\n");
+    const string linked = "(a linked file, not held in the message: the message holds only a link to it)";
+    File.WriteAllBytes(Path.Combine(dir, "1 Only a link.msg"), Message("Only a link").LinkedAttachment("Lease.pdf", @"S:\Shared\Lease.pdf").Build());
+    File.WriteAllBytes(Path.Combine(dir, "2 A file and two links.msg"),
+        Message("A file and two links").LinkedAttachment("Lease.pdf", @"S:\Shared\Lease.pdf").Attachment("Receipt.pdf", receipt, "application/pdf").LinkedAttachment("Plan of the fence.pdf", "https://example.org/files/plan.pdf").Build());
+    File.WriteAllBytes(Path.Combine(dir, "3 A link and an email.msg"),
+        Message("A link and an email").AttachedMessage("Earlier: the bond", new MsgMaker().Text(0x0037, "Earlier: the bond").Text(0x1000, "Earlier words.")).LinkedAttachment("Lease\r\nReceipt.pdf", @"S:\Shared\Lease.pdf").Build());
+    File.WriteAllBytes(Path.Combine(dir, "4 Nothing attached.msg"), Message("Nothing attached").Build());
+    var mail = new FakeMail();
+    var res = Converter.Run(new[] { dir }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 6, 9, 0, 0), mail);
+    string log = string.Join("\n", res.Log);
+    bool SaysNone(int page) => mail.Lines(page).Any(l => l.StartsWith("Attachments: none"));
+    Ok(res.ExitCode == 0 && mail.Pages.Count == 4 && !SaysNone(0) && mail.Lines(0).Contains($"Attachments (1):\n1. Lease.pdf {linked}"),
+       "the page of an Outlook message that holds only a link to an attachment does not say 'Attachments: none': it names the attachment, as a linked file that is not held in the message");
+    Ok(mail.Lines(1).Contains($"Attachments (3):\n1. Receipt.pdf (20 bytes)\n2. Lease.pdf {linked}\n3. Plan of the fence.pdf {linked}"),
+       "where a message holds a file and two links, the page lists the file that was saved and then each linked one by name, and counts all three");
+    Ok(mail.Lines(2).Contains($"Attachments (2):\n1. Earlier: the bond (an attached email, not extracted: it is in the original email only)\n2. Lease Receipt.pdf {linked}"),
+       "an attached email and a linked file are each named for what they are, in the order the message holds them; a line break in a linked file's name does not begin a new line of the list");
+    Ok(SaysNone(3), "a message with nothing attached still says 'Attachments: none'");
+    Ok(Marks(log).Count(l => l.Contains("the email holds only a link to this attachment") && l.Contains("There was nothing to save.")) == 4 && Marks(log).Any(l => l.Contains("Attachment 'Plan of the fence.pdf'") && l.Contains("'https://example.org/files/plan.pdf'"))
+       && log.Split('\n').Count(l => l.Contains("Attachments: none was saved. The notes below say why.")) == 2 && log.Split('\n').Count(l => l.TrimEnd().EndsWith("Attachments: none.")) == 1,
+       "the log is as it was: each linked attachment has its mark, with where the link leads, and an email of which nothing was saved says so");
+    Ok(Directory.GetDirectories(res.OutputFolder!).Select(Path.GetFileName).SequenceEqual(new[] { "2 A file and two links (from msg) - attachments" })
+       && Directory.GetFiles(Path.Combine(res.OutputFolder!, "2 A file and two links (from msg) - attachments")).Select(Path.GetFileName).SequenceEqual(new[] { "Receipt.pdf" }),
+       "nothing is saved for a linked attachment, and nothing a link points to is opened: only the file the message holds is beside the PDF");
+    var read = MsgReader.Parse(Message("Kinds").LinkedAttachment("Lease.pdf", @"S:\Shared\Lease.pdf").Attachment("Receipt.pdf", receipt).Attachment("Empty.pdf", Array.Empty<byte>()).Build());
+    Ok(read.Attachments.Select(a => a.LinkedOnly).SequenceEqual(new[] { true, false, false }) && read.Attachments.All(a => !a.AttachedEmail),
+       "only an attachment that the message says is a link is read as one: a file it holds, and an attachment with nothing in it, are not");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

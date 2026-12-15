@@ -9,7 +9,8 @@ namespace AnnexureTools;
 /// <param name="Inline">True if the email marks it as part of the body, not as a separate file.</param>
 /// <param name="Note">Anything about it that the log should say.</param>
 /// <param name="AttachedEmail">True for an email kept inside an Outlook message, which this program does not take out. It has no data.</param>
-public sealed record MailAttachment(string Name, byte[] Data, string ContentType = "", string ContentId = "", bool Inline = false, string Note = "", bool AttachedEmail = false);
+/// <param name="LinkedOnly">True for an attachment of which an Outlook message holds only a link (a path or an address), not the file. It has no data, and what the link points to is never opened.</param>
+public sealed record MailAttachment(string Name, byte[] Data, string ContentType = "", string ContentId = "", bool Inline = false, string Note = "", bool AttachedEmail = false, bool LinkedOnly = false);
 
 /// <summary>One email, read from a file, in a form that does not depend on what kind of file it was.</summary>
 public sealed class Mail

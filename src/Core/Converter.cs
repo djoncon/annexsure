@@ -322,7 +322,7 @@ public static class Converter
         // Everything is made in a folder apart, and moved beside the user's documents only when the PDF is finished.
         string staging = Path.Combine(work.Folder, "attachments");
         var savedAs = AttachmentFiles.Save(toSave, staging);
-        var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml, attachments.Where(a => a.AttachedEmail).ToList(), renderer.CanWrite);
+        var page = MailLayout.Build(mail, zone, toSave, savedAs, body, fromHtml, attachments.Where(a => a.AttachedEmail || a.LinkedOnly).ToList(), renderer.CanWrite);
         string made = Path.Combine(work.Folder, "made.pdf");
         var blocks = MailLayout.WithoutOversizeTables(page.Blocks, out int tablesSetOut);
         var readBack = renderer.Render(blocks, page.Title, made);

@@ -210,7 +210,7 @@ public static class MailLayout
     public sealed record Page(List<MailBlock> Blocks, string Title, MailBody Body, bool FromHtml, List<MailAttachment> Listed, List<string> Notes);
 
     /// <param name="savedAs">The name each attachment in 'listed' was saved under, in the same order.</param>
-    /// <param name="notExtracted">Emails kept inside this one, which are named on the page but not saved.</param>
+    /// <param name="notExtracted">What the email has attached but does not hold as a file: an email kept inside it, or a file it only links to. Each is named on the page and not saved.</param>
     /// <param name="canWrite">Says whether a font can draw a character. Null: every character can be drawn.</param>
     public static Page Build(Mail mail, MailZone zone, IReadOnlyList<MailAttachment> listed, IReadOnlyList<string> savedAs, MailBody body, bool fromHtml, IReadOnlyList<MailAttachment>? notExtracted = null,
         Func<int, bool>? canWrite = null)
@@ -246,7 +246,9 @@ public static class MailLayout
             var runs = new List<MailRun> { new($"Attachments ({listed.Count + notExtracted.Count}):", Bold: true) };
             for (int i = 0; i < listed.Count; i++) runs.Add(new MailRun($"\n{i + 1}. {savedAs[i]} ({Size(listed[i].Data.Length)})"));
             for (int i = 0; i < notExtracted.Count; i++)
-                runs.Add(new MailRun($"\n{listed.Count + i + 1}. {OneLine(notExtracted[i].Name)} (an attached email, not extracted: it is in the original email only)"));
+                runs.Add(new MailRun($"\n{listed.Count + i + 1}. {OneLine(notExtracted[i].Name)} " + (notExtracted[i].LinkedOnly
+                    ? "(a linked file, not held in the message: the message holds only a link to it)"
+                    : "(an attached email, not extracted: it is in the original email only)")));
             blocks.Add(new MailParagraph(runs));
         }
         blocks.Add(new MailRule());
