@@ -4243,6 +4243,51 @@ Console.WriteLine("--- an email that names no character set and is not UTF-8: th
        "such a message whose text is UTF-8 is read as UTF-8, as an email is, and nothing is said of it or of one that names its code page");
 }
 
+Console.WriteLine("--- the fourth review: more than 400 elements open at once, one inside another ---");
+{
+    // One sentence that the email hides a word of, strikes a figure of, and raises and lowers figures in, set inside more and more elements.
+    const string said = "I do <span style=\"display:none\">not</span> agree to pay <s>$500</s> $5,000. The fee is $5<sup>00</sup> and the gas is CO<sub>2</sub>.";
+    const string asTheEmailShowsIt = "I do agree to pay [struck through: $500] $5,000. The fee is $5^00 and the gas is CO_2.";
+    const string asOrdinaryWords = "I do not agree to pay $500 $5,000. The fee is $500 and the gas is CO2.";
+    string Times(string s, int n) => string.Concat(Enumerable.Repeat(s, n));
+    string TooDeep((string Page, string Log, ConvertResult Result) d) => Marks(d.Log).FirstOrDefault(l => l.Contains("more than 400 elements open at once")) ?? "";
+    // Read as the email has it: the hidden word left out and given in the log, the struck figure marked, the raised and lowered figures written apart, and no word of depth.
+    bool ReadRightly((string Page, string Log, ConvertResult Result) d) => d.Page.Contains(asTheEmailShowsIt) && TooDeep(d).Length == 0 && d.Log.Contains("marked in the email as not to be displayed") && d.Log.Contains("'not'")
+        && Marks(d.Log).Any(l => l.Contains("struck through")) && d.Log.Contains("2 piece(s) of raised or lowered text");
+    // Read as words only, and the log says so.
+    bool SaidSo((string Page, string Log, ConvertResult Result) d) => d.Page.Contains(asOrdinaryWords) && TooDeep(d).Contains("hides, strikes through, raises, or lowers") && TooDeep(d).Contains("was not read as such")
+        && TooDeep(d).Contains("Compare the PDF with the original email.");
+
+    var divs400 = Third(Times("<div>", 400) + said + Times("</div>", 400));
+    var divs401 = Third(Times("<div>", 401) + said + Times("</div>", 401));
+    Ok(ReadRightly(divs400), "inside 400 'div' elements, one inside another, a hidden word, a struck-through figure, and raised and lowered figures are read as such, and the log says nothing of depth");
+    Ok(SaidSo(divs401), "inside 401, they are on the page as ordinary words ('I do not agree to pay $500'), and the log marks the file: text that the email hides, strikes through, raises, or lowers beyond that depth was not read as such");
+    Ok(TooDeep(divs401).Contains("4 element(s)") && TooDeep(divs401).Contains("The words that follow the first such place: 'not', 'agree', 'to', 'pay', '500', '5,000'"),
+       "the note counts the elements passed over, and gives the words that follow the first of them, so that the place can be found in the email");
+
+    // Tables one inside another: each is three elements (the table, a row, a cell).
+    string tableOpens = "<table><tr><td>", tableCloses = "</td></tr></table>";
+    Ok(ReadRightly(Third(Times(tableOpens, 133) + said + Times(tableCloses, 133))) && ReadRightly(Third(Times(tableOpens, 133) + "<div>" + said + "</div>" + Times(tableCloses, 133))),
+       "inside 133 tables, one inside another (399 elements), and inside those with one 'div' more (400), the sentence is read rightly and nothing is said of depth");
+    Ok(SaidSo(Third(Times(tableOpens, 133) + "<div><div>" + said + "</div></div>" + Times(tableCloses, 133))) && SaidSo(Third(Times(tableOpens, 134) + said + Times(tableCloses, 134))),
+       "inside 133 tables and two 'div' elements (401), and inside 134 tables, it is read as ordinary words and the log marks the file");
+
+    // A reply quoted inside a reply: each level is two elements (a block around the quotation, and the quotation), with a line saying who wrote it.
+    string quoteOpens = "<div class=\"quote\"><div>On 1 March 2026, Sam Example wrote:</div><blockquote>", quoteCloses = "</blockquote></div>";
+    var quoted200 = Third(Times(quoteOpens, 200) + said + Times(quoteCloses, 200));
+    Ok(ReadRightly(quoted200) && quoted200.Page.Split('\n').Count(l => l == "On 1 March 2026, Sam Example wrote:") == 200,
+       "inside 200 replies, each quoted in the next (400 elements), the sentence is read rightly and nothing is said of depth");
+    Ok(SaidSo(Third(Times(quoteOpens, 200) + "<div>" + said + "</div>" + Times(quoteCloses, 200))) && SaidSo(Third(Times(quoteOpens, 201) + said + Times(quoteCloses, 201))),
+       "inside 200 quoted replies and one 'div' (401), and inside 201 quoted replies, it is read as ordinary words and the log marks the file");
+
+    // Where a link leads.
+    string link = "See <a href=\"https://example.org/lease\">the lease</a> today.";
+    var link400 = Third(Times("<div>", 400) + link + Times("</div>", 400));
+    var link401 = Third(Times("<div>", 401) + link + Times("</div>", 401));
+    Ok(link400.Page.Contains("See the lease <https://example.org/lease> today.") && TooDeep(link400).Length == 0 && link401.Page.Contains("See the lease today.") && TooDeep(link401).Contains("Where a link there leads is not written"),
+       "a link inside 400 elements has its address written after its words; one inside 401 has not, and the same note says that where a link there leads is not written");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

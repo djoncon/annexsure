@@ -430,6 +430,13 @@ public static class Converter
                 + "A mail program shows the HTML, and the plain-text version may not say the same. The notes below say what was found in the HTML. Compare the PDF with the original email.");
         if (body.CutShortBy.Length > 0)
             notes.Add($"CHECK THIS FILE: the email's HTML {body.CutShortBy}. What follows was left out of the page. Compare the PDF with the original email.");
+        // Beyond a depth that no real email has, an element's words are read and nothing else about it. A reader must know, because what is hidden there is then on the page.
+        if (body.PassedOverTooDeep > 0)
+            notes.Add($"CHECK THIS FILE: the email's HTML has more than {MailBody.DeepestRead} elements open at once, one inside another. Beyond that depth this program reads an element's words and nothing else about it, "
+                + $"and {body.PassedOverTooDeep:N0} element(s) were passed over in that way. Text that the email hides, strikes through, raises, or lowers there was not read as such, and is on the page as ordinary words. "
+                + "Where a link there leads is not written, and the page may differ from the email in other ways from that place on. "
+                + (body.FirstWordsTooDeep.Count > 0 ? "The words that follow the first such place: " + string.Join(", ", body.FirstWordsTooDeep.Select(w => $"'{w}'")) + ". " : "")
+                + "Compare the PDF with the original email.");
         // These are about the HTML, and are said whether the page was drawn from it or, in its stead, from the plain text.
         if (inHtml.LeftOutElements.Count > 0)
             notes.Add($"CHECK THIS FILE: words inside {inHtml.LeftOutElements.Values.Sum()} element(s) of a kind this program does not draw were left out of the page ("

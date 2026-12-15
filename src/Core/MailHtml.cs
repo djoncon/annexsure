@@ -61,6 +61,15 @@ public sealed class MailBody
     /// of the body was left out.
     /// </summary>
     public string CutShortBy = "";
+    /// <summary>How many elements may be open at once, one inside another, before the next is passed over. No real email comes near it.</summary>
+    public const int DeepestRead = 400;
+    /// <summary>
+    /// Elements passed over because more than that many were open. Only the words of such an element are read: what the email says of it
+    /// (that it is hidden, struck through, raised or lowered, or where a link leads) is not. The first words read after the first of them
+    /// are kept for the log, so that the place can be found in the email.
+    /// </summary>
+    public int PassedOverTooDeep;
+    public List<string> FirstWordsTooDeep = new();
     /// <summary>Elements this program does not draw (a drawing, an embedded page) that held words, by name, with how many of each. The words are not on the page.</summary>
     public Dictionary<string, int> LeftOutElements = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Passages holding words that the email wrote for one mail program only (inside a conditional comment). They are not on the page.</summary>
@@ -337,6 +346,12 @@ public static class MailHtml
                 if (afterSpace) text = text.TrimStart(' ');
             }
             if (text.Length == 0) return;
+            if (body.PassedOverTooDeep > 0 && body.FirstWordsTooDeep.Count < MailBody.HiddenWordsKept)
+                foreach (Match word in HiddenWord.Matches(text))
+                {
+                    if (body.FirstWordsTooDeep.Count >= MailBody.HiddenWordsKept) break;
+                    body.FirstWordsTooDeep.Add(word.Value);
+                }
             // Raised or lowered figures would otherwise read as part of the figures beside them ('$5' and a raised '00' as '$500').
             if (now.Raise is { Decided: false } raise && text.Trim(' ', '\u00A0').Length > 0)
             {
@@ -772,7 +787,8 @@ public static class MailHtml
                 case "img": Picture(attributes); continue;
             }
             if (Void.Contains(tag)) continue;
-            if (open.Count > 400) continue;                                 // nesting no real email has: what is inside is still read, as text
+            // Nesting no real email has. What is inside is still read, as text, and the log is told, because what the email says of the element is not read.
+            if (open.Count > MailBody.DeepestRead) { body.PassedOverTooDeep++; continue; }
             if (Blocky.Contains(tag)) Flush();
             if (EndsParagraph.Contains(tag)) EndImplied(Paragraph, AroundParagraph);        // a paragraph ends where a block begins
             if (tag == "li") EndImplied(Item, AroundItem);
