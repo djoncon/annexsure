@@ -3157,6 +3157,64 @@ Console.WriteLine("--- the third review: a picture too large to unpack, and a pi
     Ok(differentPlaces.Count == 2 && !ReferenceEquals(differentPlaces[0].Data, differentPlaces[1].Data) && !differentPlaces[0].Data.SequenceEqual(differentPlaces[1].Data), "two pictures that differ are not taken for one");
 }
 
+Console.WriteLine("--- the third review: small inputs that were still slow ---");
+{
+    // Each is converted whole, as an email, apart from the other tests and waited for no longer than 40 seconds. An input twice the size is tried too:
+    // work that grows with the square of the input passes a generous time limit at one size and not at the next.
+    (double Seconds, string Page, string Log) Timed(string html)
+    {
+        (string Page, string Log, ConvertResult Result) got = ("", "", null!);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var apart = new Thread(() => { try { got = Third(html); } catch (ToolException) { } }, 64 * 1024 * 1024) { IsBackground = true };
+        apart.Start();
+        bool finished = apart.Join(TimeSpan.FromSeconds(40));
+        return (finished ? watch.Elapsed.TotalSeconds : 999, finished ? got.Page : "", finished ? got.Log : "");
+    }
+    string Rows(int n, Func<int, string> row) => "<table>" + string.Concat(Enumerable.Range(1, n).Select(row)) + "</table>";
+
+    // The reviewer's three: a two-column table of 50,000 rows (27.5 s, and 142 s for 100,000); '<b>&nbsp;</b>&nbsp;' 200,000 times (16.9 s);
+    // 100,000 different characters, each with a skin-tone mark (22.9 s).
+    var table = Timed(Rows(50_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
+    var tableTwice = Timed(Rows(100_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
+    Ok(table.Seconds < 4 && tableTwice.Seconds < 8, $"a two-column table of 50,000 rows is converted at once, and so is one of 100,000 (they took {table.Seconds:0.0} s and {tableTwice.Seconds:0.0} s)");
+    Ok(table.Page.Contains("Item 1\n$1\n") && table.Page.Contains("Item 50000\n$50000\n") && table.Page.Split('\n').Count(l => l.StartsWith("Item ")) == 50_000 && table.Log.Contains("Text check: all"),
+       "and every row of it is on the page, in order");
+    var empties = Timed("<p>Dear Sam," + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "I agree.</p><p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "Regards, Alex</p>");
+    var emptiesTwice = Timed("<p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "I agree.</p><p>Regards, Alex" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "</p>");
+    Ok(empties.Seconds < 4 && emptiesTwice.Seconds < 8, $"200,000 empty pieces of bold text at the start of a paragraph are read at once, and so are 400,000 (they took {empties.Seconds:0.0} s and {emptiesTwice.Seconds:0.0} s)");
+    Ok(empties.Page.Contains("Dear Sam,") && empties.Page.Contains("I agree.\n\u00A0Regards, Alex\n") && emptiesTwice.Page.Contains("\n\u00A0I agree.\nRegards, Alex\n"),
+       "and the words among them are kept, with the empty pieces before a paragraph's first word and after its last dropped as before (a space that must not break, written beside a word, stays with the word)");
+    string Toned(int n, int from) => string.Concat(Enumerable.Range(0, n).Select(i => char.ConvertFromUtf32(from + i) + "\U0001F3FD"));
+    var tones = Timed("<p>" + Toned(100_000, 0x20000) + "</p>");
+    var tonesTwice = Timed("<p>" + Toned(200_000, 0x20000) + "</p>");
+    Ok(tones.Seconds < 4 && tonesTwice.Seconds < 8, $"100,000 different characters, each with a skin-tone mark, are read at once, and so are 200,000 (they took {tones.Seconds:0.0} s and {tonesTwice.Seconds:0.0} s)");
+    Ok(Marks(tones.Log).Any(l => l.Contains("several joined into one picture") && l.Contains("and 99980 more")), "and the log still marks the file and counts every one of them: the first twenty are given, and 99,980 more are counted");
+
+    // Variations. Rows of uneven length, the widest last; six columns; a table set out as paragraphs because one cell is too long; a table inside a table.
+    var uneven = Timed(Rows(60_000, i => i == 60_000 ? "<tr><td>a</td><td>b</td><td>c</td><td>last</td></tr>" : $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
+    var six = Timed(Rows(40_000, i => $"<tr><td>{i}</td><td>b</td><td>c</td><td>d</td><td>e</td><td>f</td></tr>"));
+    string longCell = string.Join("<br>", Enumerable.Range(1, 60).Select(i => $"Line {i} of the schedule."));
+    var setOut = Timed(Rows(50_000, i => i == 7 ? $"<tr><td>Schedule</td><td>{longCell}</td></tr>" : $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
+    var nested = Timed(Rows(20_000, i => $"<tr><td>Item {i}</td><td><table><tr><td>${i}</td></tr></table></td></tr>"));
+    Ok(uneven.Seconds < 5 && six.Seconds < 5 && setOut.Seconds < 5 && nested.Seconds < 5 && uneven.Page.Contains("last") && six.Page.Split('\n').Count(l => l == "f") == 40_000
+       && setOut.Log.Contains("set out as ordinary paragraphs") && setOut.Page.Contains("Line 60 of the schedule.") && setOut.Page.Contains("Item 50000") && nested.Page.Contains("$20000"),
+       $"so are tables of other shapes: 60,000 rows with the widest last ({uneven.Seconds:0.0} s), 40,000 rows of six columns ({six.Seconds:0.0} s), 50,000 rows set out as paragraphs because one cell is too long ({setOut.Seconds:0.0} s), and 20,000 rows each holding a table ({nested.Seconds:0.0} s)");
+    // Empty pieces in other places: at the end of a paragraph, in the cells of a table, in a list, and struck through.
+    var inCells = Timed(Rows(2, i => "<tr><td>" + string.Concat(Enumerable.Repeat("<i> </i><u>&nbsp;</u>", 100_000)) + $"Cell {i}</td><td>x</td></tr>"));
+    var inList = Timed("<ul>" + string.Concat(Enumerable.Range(1, 3).Select(i => "<li>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b><br>", 100_000)) + $"Point {i}</li>")) + "</ul>");
+    var struckEmpties = Timed("<p><s>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 150_000)) + "$500</s> $5,000</p>");
+    Ok(inCells.Seconds < 5 && inList.Seconds < 5 && struckEmpties.Seconds < 5 && inCells.Page.Contains("Cell 1") && inCells.Page.Contains("Cell 2") && inList.Page.Contains("\u2022 Point 3")
+       && struckEmpties.Page.Contains("[struck through: \u00A0$500] $5,000"),
+       $"and empty pieces in other places: in the cells of a table ({inCells.Seconds:0.0} s), at the head of each item of a list ({inList.Seconds:0.0} s), and inside struck-through words ({struckEmpties.Seconds:0.0} s)");
+    // Joined emoji of other kinds: flags, figures in keys, and families.
+    string flags = string.Concat(Enumerable.Range(0, 26 * 26).Select(i => char.ConvertFromUtf32(0x1F1E6 + i / 26) + char.ConvertFromUtf32(0x1F1E6 + i % 26)));
+    var manyFlags = Timed("<p>" + string.Concat(Enumerable.Repeat(flags + " ", 150)) + "</p>");
+    var keys = Timed("<p>" + string.Concat(Enumerable.Range(0, 120_000).Select(i => char.ConvertFromUtf32(0x4E00 + i % 20_000) + "\uFE0F\u20E3")) + "</p>");
+    var families = Timed("<p>" + string.Concat(Enumerable.Range(0, 60_000).Select(i => char.ConvertFromUtf32(0x20000 + i) + "\u200D" + char.ConvertFromUtf32(0x1F466 + i % 4))) + "</p>");
+    Ok(manyFlags.Seconds < 5 && keys.Seconds < 5 && families.Seconds < 5 && Marks(manyFlags.Log).Any(l => l.Contains("and 656 more")) && Marks(keys.Log).Any(l => l.Contains("and 19980 more")) && Marks(families.Log).Any(l => l.Contains("and 59980 more")),
+       $"and joined emoji of other kinds, each different one counted once: 101,400 flags of 676 kinds ({manyFlags.Seconds:0.0} s), 120,000 figures in keys of 20,000 kinds ({keys.Seconds:0.0} s), and 60,000 different pairs joined into one ({families.Seconds:0.0} s)");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

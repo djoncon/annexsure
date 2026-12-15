@@ -226,7 +226,10 @@ public static class MailHtml
             // Spaces at either end of a paragraph, and paragraphs with nothing to read in them, are dropped.
             Settle();
             ended++;
-            while (runs.Count > 0 && runs[0].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(0);
+            // The empty runs at the start are counted and taken away together. Taken one at a time from the front of the list, 200,000 of them took a quarter of a minute.
+            int empty = 0;
+            while (empty < runs.Count && runs[empty].Text.Trim(' ', '\n', '\u00A0').Length == 0) empty++;
+            if (empty > 0) runs.RemoveRange(0, empty);
             while (runs.Count > 0 && runs[^1].Text.Trim(' ', '\n', '\u00A0').Length == 0) runs.RemoveAt(runs.Count - 1);
             if (runs.Count > 0)
             {

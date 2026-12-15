@@ -159,6 +159,8 @@ public static class MailSymbols
     public static List<string> Joined(string text)
     {
         var found = new List<string>();
+        // Which have been found already is looked up, not searched for along the list: a hundred thousand different ones took twenty seconds to search.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         var all = All(text).ToList();
         for (int i = 0; i < all.Count; i++)
         {
@@ -176,7 +178,7 @@ public static class MailSymbols
             if (parts.Count > 1 && !(IsTone(all[i]) || all[i] == Keycap || all[i] == Joiner))
             {
                 string whole = string.Concat(all.GetRange(i, end - i + 1).Select(Written));
-                if (!found.Contains(whole)) found.Add(whole);
+                if (seen.Add(whole)) found.Add(whole);
             }
             if (parts.Count > 1) i = end;
         }
@@ -282,7 +284,10 @@ public static class MailLayout
         setOut = 0;
         foreach (var block in blocks)
         {
-            if (block is not MailTable table || !every && !table.Rows.Any(row => row.Any(cell => Lines(cell, Math.Max(1, table.Rows.Max(r => r.Count))) > MostLinesInACell)))
+            if (block is not MailTable table) { made.Add(block); continue; }
+            // How many columns the table has is worked out once. Worked out afresh for every cell, a table of 50,000 rows took half a minute.
+            int columns = table.Rows.Count == 0 ? 1 : Math.Max(1, table.Rows.Max(r => r.Count));
+            if (!every && !table.Rows.Any(row => row.Any(cell => Lines(cell, columns) > MostLinesInACell)))
             {
                 made.Add(block);
                 continue;
