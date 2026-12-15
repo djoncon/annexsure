@@ -459,6 +459,10 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {body.StruckPassages} passage(s) of the email are struck through. This program cannot draw a line through words, so each is shown on the page as "
                 + $"'{MailBody.StruckOpens}...{MailBody.StruckCloses}'. They hold {body.StruckWordCount:N0} word(s): " + string.Join(", ", body.FirstStruckWords.Select(w => $"'{w}'"))
                 + (body.StruckWordCount > body.FirstStruckWords.Count ? $" (the first {body.FirstStruckWords.Count})" : "") + ". Compare the PDF with the original email.");
+        // A style sheet is not read. One that holds the setting that strikes text through may strike words that are then on the page as ordinary words.
+        if (body.StyleSheetsThatStrike > 0)
+            notes.Add("CHECK THIS FILE: a style sheet in the email holds the setting that strikes text through ('line-through'). This program does not read style sheets, so it cannot tell which words "
+                + "the email strikes through in that way, if any: they are on the page as ordinary words, with no mark. Compare the PDF with the original email.");
         // A mark that turns the order of the letters about is dropped, and the page has the letters as they are stored. A reader of the email sees them the other way about.
         var itsLines = new[] { mail.Subject, mail.From, mail.Sender, mail.ReplyTo, mail.To, mail.Cc, mail.Bcc };
         int turnedInLines = itsLines.Sum(TurnedAbout.Count), turnedInNames = mail.Attachments.Sum(a => TurnedAbout.Count(a.Name));

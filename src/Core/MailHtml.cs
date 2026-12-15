@@ -59,6 +59,11 @@ public sealed class MailBody
     public List<string> FirstStruckWords = new();
     public const string StruckOpens = "[struck through: ", StruckCloses = "]";
     /// <summary>
+    /// Style sheets in the email that hold 'line-through', the setting that strikes text through. Style sheets are not read, so which words
+    /// such a sheet strikes, if any, is not known: they are on the page as ordinary words, and the log says so.
+    /// </summary>
+    public int StyleSheetsThatStrike;
+    /// <summary>
     /// Empty, or why the reading of the HTML stopped before its end, in words that follow 'the email's HTML': it opens
     /// an element (a script, say) or a comment and never closes it, or it holds more elements than are read. The rest
     /// of the body was left out.
@@ -718,7 +723,12 @@ public static class MailHtml
                 }
                 // A comment written for one mail program only ('[if mso]', say): that program shows what is inside, and others do not.
                 string comment = html[(i + 4)..end];
-                if (comment.TrimStart().StartsWith("[if", StringComparison.OrdinalIgnoreCase) && HasWords(comment[(comment.IndexOf('>') + 1)..], forOffice: true)) body.ForOneProgramOnly++;
+                if (comment.TrimStart().StartsWith("[if", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (HasWords(comment[(comment.IndexOf('>') + 1)..], forOffice: true)) body.ForOneProgramOnly++;
+                    // The mail program it is written for reads a style sheet inside it.
+                    if (HoldsSheetThatStrikes(comment)) body.StyleSheetsThatStrike++;
+                }
                 i = end + endLength;
                 continue;
             }
@@ -783,6 +793,8 @@ public static class MailHtml
                 // Everything up to the matching end is passed over. With no end, nothing after it is trusted as text.
                 // The search starts where the element's contents begin, in the email as it stands: no copy of the rest of it is made.
                 var end = EndOf(tag).Match(html, i);
+                // A style sheet is passed over like the rest, unread. Whether it holds the setting that strikes text through is all that is looked for.
+                if (tag == "style" && html.AsSpan(i, (end.Success ? end.Index : n) - i).Contains(StrikesThrough, StringComparison.OrdinalIgnoreCase)) body.StyleSheetsThatStrike++;
                 if (!end.Success && html.AsSpan(i).Trim().Length > 0) body.CutShortBy = $"opens a '{tag}' element and never closes it, so what follows it could not be told apart from it";
                 else if (!NeverWords.Contains(tag) && !now.Hidden && end.Success && end.Index > i && HasWords(html[i..end.Index]))
                     body.LeftOutElements[tag] = body.LeftOutElements.GetValueOrDefault(tag) + 1;
@@ -853,6 +865,26 @@ public static class MailHtml
         string text = Regex.Replace(html, @"<(script|style|title)\b.*?(</\1(?=[\s/>])[^>]*>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         text = Regex.Replace(text, @"<!--(?!\s*\[if).*?(--!?>|$)|<[^>]*(>|$)", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         return Decode(text).Any(char.IsLetterOrDigit);
+    }
+
+    /// <summary>The setting by which a style strikes text through.</summary>
+    const string StrikesThrough = "line-through";
+
+    /// <summary>Whether a piece of HTML that is not read element by element (a comment written for one mail program) holds a style sheet with that setting in it.</summary>
+    static bool HoldsSheetThatStrikes(string html)
+    {
+        if (!html.Contains(StrikesThrough, StringComparison.OrdinalIgnoreCase)) return false;
+        int at = 0;
+        while ((at = html.IndexOf("<style", at, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            at += 6;
+            if (at < html.Length && char.IsAsciiLetterOrDigit(html[at])) continue;       // an element of another name that begins the same way
+            var end = EndOf("style").Match(html, at);
+            int to = end.Success ? end.Index : html.Length;
+            if (html.AsSpan(at, to - at).Contains(StrikesThrough, StringComparison.OrdinalIgnoreCase)) return true;
+            at = to;
+        }
+        return false;
     }
 
     /// <summary>Whether a piece of HTML holds any words a reader would see, once its elements and anything that is only instructions are taken away.</summary>

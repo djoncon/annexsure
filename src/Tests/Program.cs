@@ -4313,6 +4313,48 @@ Console.WriteLine("--- the fourth review: figures raised or lowered by a style -
        "as with 'sup' and 'sub': letters raised after a figure ('1st') are written as they read, and figures raised with a space or bold inside are still marked; where an element and its own style disagree, the style decides");
 }
 
+Console.WriteLine("--- the fourth review: text struck through by a style sheet ---");
+{
+    // Style sheets are not read. One that holds the setting that strikes text through marks the file, because the words it strikes are then on the page as ordinary words.
+    string BySheet((string Page, string Log, ConvertResult Result) d) => Marks(d.Log).FirstOrDefault(l => l.Contains("style sheet") && l.Contains("'line-through'")) ?? "";
+    string Letter(string sheet, string words = "<p>I agree to pay <span class=\"x\">$500</span> $5,000.</p>") => $"<html><head>{sheet}</head><body>{words}</body></html>";
+    var struck = Third(Letter("<style>.x{text-decoration:line-through}</style>"));
+    Ok(struck.Page.Contains("I agree to pay $500 $5,000.") && !struck.Page.Contains("[struck through"),
+       "a figure struck through by a style sheet ('.x{text-decoration:line-through}') is on the page as an ordinary figure, as before: style sheets are still not read");
+    Ok(BySheet(struck).Contains("does not read style sheets") && BySheet(struck).Contains("ordinary words") && BySheet(struck).Contains("Compare the PDF with the original email."),
+       "and the log now marks the file: a style sheet in the email holds the setting that strikes text through, and this program does not read style sheets");
+    var sheets = new[]
+    {
+        "<style type=\"text/css\">\r\n<!--\r\n span.gone { color: red; TEXT-DECORATION: LINE-THROUGH; }\r\n-->\r\n</style>",
+        "<style>.x{text-decoration-line:line-through}</style>",
+        "<style>p{margin:0}</style><style media=\"screen\">.x{text-decoration:underline line-through}</style>",
+        "<STYLE>del, .x { text-decoration : line-through !important }</STYLE >",
+    };
+    var unmarked = sheets.Where(s => BySheet(Third(Letter(s))).Length == 0).ToList();
+    Ok(unmarked.Count == 0 && BySheet(Third("<p>I agree to pay <span class=\"x\">$500</span> $5,000.</p><style>.x{text-decoration:line-through}</style>")).Length > 0,
+       "the same however the style sheet is written: in capitals, inside a comment of its own, as 'text-decoration-line', beside other settings, the second of two sheets, or after the words it strikes"
+       + (unmarked.Count == 0 ? "" : " - not so for: " + string.Join(" | ", unmarked)));
+    Ok(BySheet(Third(Letter("<!--[if mso]><style>.x{text-decoration:line-through}</style><![endif]-->"))).Length > 0,
+       "so is a style sheet that the email wrote for one mail program only (inside a conditional comment), since that program reads it");
+    var quiet = new[]
+    {
+        Letter("<style>.x{text-decoration:underline} a{text-decoration:none}</style>"),
+        Letter(""),
+        Letter("", "<p>The setting is called line-through, and a style sheet may hold it.</p>"),
+        Letter("<!-- <style>.x{text-decoration:line-through}</style> -->"),
+        Letter("<title>line-through</title><script>var s = 'line-through';</script>"),
+    };
+    var wrongly = quiet.Where(q => BySheet(Third(q)).Length > 0).ToList();
+    Ok(wrongly.Count == 0, "nothing of the kind is said of a style sheet that strikes nothing, of an email with no style sheet, of the word 'line-through' in the body, a title or a script, or of a style sheet inside an ordinary comment"
+       + (wrongly.Count == 0 ? "" : " - said of: " + string.Join(" | ", wrongly)));
+    var own = Third(Letter("", "<p>I agree to pay <span style=\"text-decoration:line-through\">$500</span> $5,000.</p>"));
+    Ok(own.Page.Contains("[struck through: $500]") && BySheet(own).Length == 0 && Marks(own.Log).Any(l => l.Contains("1 passage(s) of the email are struck through")),
+       "a figure struck through by its own style is marked on the page and in the log as before, and that note is the only one");
+    var both = Third(Letter("<style>.x{text-decoration:line-through}</style>", "<p>I agree to pay <s>$400</s> <span class=\"x\">$500</span> $5,000.</p>"));
+    Ok(both.Page.Contains("[struck through: $400] $500 $5,000.") && BySheet(both).Length > 0 && Marks(both.Log).Any(l => l.Contains("1 passage(s) of the email are struck through")),
+       "where an email strikes text through in both ways, the log has both notes");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
