@@ -58,9 +58,11 @@ public static class EmlReader
             if (when == null) mail.Notes.Add("The Date header could not be read; it is shown as written.");
             else if (!hasZone) mail.Notes.Add("The Date header has no time zone; it is shown as written.");
         }
-        var body = Walk(top, 0, mail);
+        var found = new Secured.Found();
+        var body = Walk(top, 0, mail, found);
         mail.TextBody = body.Text ?? "";
         mail.HtmlBody = body.Html ?? "";
+        Secured.Say(mail, found, bodyThere: mail.TextBody.Trim().Length > 0 || mail.HtmlBody.Trim().Length > 0);
         // The two versions of the body are compared, as the bodies of an Outlook message are. A mail program set to show plain text shows the plain text.
         if (mail.TextBody.Trim().Length > 0 && mail.HtmlBody.Trim().Length > 0)
             MsgReader.NoteDifference(mail, MsgReader.HtmlWords(mail.HtmlBody), MsgReader.PlainWords(mail.TextBody), "plain text", "HTML", "A mail program set to show plain text shows the plain text.", mark: false);
@@ -162,7 +164,7 @@ public static class EmlReader
         return (subject.Length > 0 ? subject : "attached message") + ".eml";
     }
 
-    static Piece Walk(Entity e, int depth, Mail mail)
+    static Piece Walk(Entity e, int depth, Mail mail, Secured.Found found)
     {
         int notValidInDetails = 0;
         var (type, typeDetails) = Details(e.Header("Content-Type") ?? "text/plain", ref notValidInDetails);
@@ -184,7 +186,11 @@ public static class EmlReader
                     : "CHECK THIS FILE: the email says it is made of several parts, but they could not be told apart. What it holds is shown as plain text.");
                 return new Piece(Newlines(Charsets.DecodeLoose(Transfer(e, encoding))), null);
             }
-            var pieces = parts.Select(p => Walk(p, depth + 1, mail)).ToList();
+            // An email encrypted in the way that uses two parts, and one signed with its signature as a part of its own. The parts are read as any are:
+            // what is encrypted is kept as an attachment, and the contents that a signature stands beside are the body.
+            if (type == "multipart/encrypted") found.Encrypted.Add(Secured.Way(typeDetails.GetValueOrDefault("protocol")));
+            if (type == "multipart/signed") found.Signed.Add(Secured.Way(typeDetails.GetValueOrDefault("protocol")));
+            var pieces = parts.Select(p => Walk(p, depth + 1, mail, found)).ToList();
             if (type == "multipart/alternative")
             {
                 // Versions of one body, the fullest last. A mail program shows the last it can, so the last of each kind is the one read here.
@@ -220,6 +226,25 @@ public static class EmlReader
             if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ({LogText.Quoted(charset)}). It was read as Western European, so some letters may be wrong.");
             if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, type == "text/plain" ? "plain-text body" : "HTML body", $"the character set the email names for it ({LogText.Quoted(charset)})"));
             return type == "text/plain" ? new Piece(Newlines(text), null) : new Piece(null, text);
+        }
+
+        // The kind of part that stands in for an email's whole contents, encrypted or held inside a signature. It is the email's own where it is the whole
+        // email, or is named as mail programs name such a part. A signed document that someone attached under a name of its own is an attachment like any other.
+        if (type is "application/pkcs7-mime" or "application/x-pkcs7-mime" && (depth == 0 || string.IsNullOrWhiteSpace(fileName) || fileName!.Trim().Equals("smime.p7m", StringComparison.OrdinalIgnoreCase)))
+        {
+            // The email says which it is, or the part does in its first bytes. A whole email of this kind that says neither is still not one that can be read.
+            var told = Secured.Of(content);
+            var holds = (typeDetails.GetValueOrDefault("smime-type") ?? "").Trim().ToLowerInvariant() switch
+            {
+                "enveloped-data" or "authenveloped-data" => Secured.Holds.Encrypted,
+                "signed-data" => Secured.Holds.InsideSignature,
+                "compressed-data" => Secured.Holds.Otherwise,
+                "certs-only" => Secured.Holds.Nothing,
+                _ => told == Secured.Holds.Nothing && depth == 0 ? Secured.Holds.Otherwise : told,
+            };
+            if (holds == Secured.Holds.Encrypted) found.Encrypted.Add("S/MIME");
+            else if (holds == Secured.Holds.InsideSignature) found.InsideSignature.Add("S/MIME");
+            else if (holds == Secured.Holds.Otherwise) found.Otherwise++;
         }
 
         // Everything else travels with the email as a file: nothing is left out without being listed.

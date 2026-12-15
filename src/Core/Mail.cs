@@ -39,6 +39,11 @@ public sealed class Mail
     /// <summary>The body as plain text. Empty if there is none.</summary>
     public string TextBody = "";
     public List<MailAttachment> Attachments = new();
+    /// <summary>
+    /// Set where the email's own contents, or a part of them, could not be read at all: they are encrypted, or held inside a signature in a
+    /// form this program does not open. It is what the page says in their place. Empty for an ordinary email.
+    /// </summary>
+    public string NotRead = "";
     /// <summary>Things noticed while reading that the log should say.</summary>
     public List<string> Notes = new();
 }

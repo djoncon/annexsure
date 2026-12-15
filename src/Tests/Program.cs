@@ -3841,6 +3841,130 @@ Console.WriteLine("--- the program file is held against the notices: every packa
        "the project file hands the version it holds .NET at to each of the three places a .NET SDK takes its own choice from: the libraries, the pack they are copied from, and the part that starts the program");
 }
 
+Console.WriteLine("--- an email that is encrypted, and one that carries a digital signature ---");
+{
+    string securedDir = Path.Combine(root, "encrypted and signed");
+    Directory.CreateDirectory(securedDir);
+    int securedRun = 0;
+    // Invented bytes that begin as an encrypted part and as a signed one begin (each says which it is in its first few bytes), and carry on as nothing at all.
+    byte[] Wrapper(byte kind) => new byte[] { 0x30, 0x80, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, kind, 0xA0, 0x80, 0x30, 0x80, 0x02, 0x01, 0x00 }
+        .Concat(Enumerable.Range(0, 60).Select(i => (byte)(i * 7 + 3))).ToArray();
+    byte[] encryptedBytes = Wrapper(0x03), signedBytes = Wrapper(0x02);
+    string[] top = { "From: Alex Sample <alex.sample@example.org>", "To: Example Property Agents <office@example.net>", "Subject: The bond", "Date: Fri, 4 Dec 2026 09:15:00 +1100", "MIME-Version: 1.0" };
+    (string Page, string Log, string Folder) Run(string path)
+    {
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 6, 9, 0, 0).AddMinutes(securedRun), mail);
+        string folder = Directory.GetDirectories(res.OutputFolder ?? securedDir, "* - attachments").FirstOrDefault() ?? "";
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), folder);
+    }
+    (string Page, string Log, string Folder) Eml(params string[] lines)
+    {
+        string path = Path.Combine(securedDir, $"Email {++securedRun}.eml");
+        File.WriteAllText(path, string.Join("\r\n", top.Concat(lines)) + "\r\n");
+        return Run(path);
+    }
+    (string Page, string Log, string Folder) Msg(MsgMaker maker)
+    {
+        string path = Path.Combine(securedDir, $"Message {++securedRun}.msg");
+        File.WriteAllBytes(path, maker.Text(0x0037, "The bond").Text(0x0C1A, "Alex Sample").Text(0x5D01, "alex.sample@example.org").Recipient(1, "Example Property Agents", "office@example.net")
+            .Time(0x0039, new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero)).Build());
+        return Run(path);
+    }
+    List<string> Notes(string log) => log.Split('\n').Where(l => l.StartsWith("  note: ")).ToList();
+    bool Saved(string folder, string name, byte[] bytes) => folder.Length > 0 && File.Exists(Path.Combine(folder, name)) && File.ReadAllBytes(Path.Combine(folder, name)).SequenceEqual(bytes);
+    const string encryptedOnPage = "[This email is encrypted. Its contents could not be read, and are not on this page.]";
+    const string insideSignatureOnPage = "[This email's contents are held inside its digital signature, in a form this program does not read. They are not on this page.]";
+    const string noBody = "[The email has no body.]";
+
+    // An encrypted email, as a mail program sends one: the whole of its contents is one encrypted part.
+    var encrypted = Eml("Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"", "Content-Disposition: attachment; filename=\"smime.p7m\"", "Content-Transfer-Encoding: base64", "",
+        Convert.ToBase64String(encryptedBytes));
+    Ok(encrypted.Page.Contains(encryptedOnPage) && !encrypted.Page.Contains(noBody),
+       "the page of an encrypted email says plainly that the email is encrypted and that its contents could not be read; it does not say that the email has no body");
+    Ok(Marks(encrypted.Log).Count(l => l.Contains("the email is encrypted (S/MIME), and its contents could not be read")) == 1 && Marks(encrypted.Log).Single(l => l.Contains("is encrypted")).Contains("saved with the attachments, still encrypted"),
+       "the log marks the file, once, and says that what is encrypted is saved with the attachments, still encrypted");
+    Ok(Saved(encrypted.Folder, "smime.p7m", encryptedBytes) && encrypted.Page.Contains("From: Alex Sample <alex.sample@example.org>") && encrypted.Page.Contains("Subject: The bond") && encrypted.Page.Contains("1. smime.p7m"),
+       "the encrypted part is saved byte for byte and listed on the page, and what is outside the encryption (who, when, the subject) is shown as before");
+    Ok(!encrypted.Log.Contains("was drawn from the email's") && Notes(encrypted.Log).Count(l => l.Contains("No body could be read, so the page was drawn without one.")) == 1,
+       "the log of an encrypted email does not say that the page was drawn from a body: it says that no body could be read");
+
+    // Told by how the part begins, where the email does not say which kind it is; and under the older name for the kind of part, with no file name.
+    var unsaid = Eml("Content-Type: application/pkcs7-mime; name=\"smime.p7m\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(encryptedBytes));
+    var older = Eml("Content-Type: application/x-pkcs7-mime", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(encryptedBytes));
+    Ok(unsaid.Page.Contains(encryptedOnPage) && Marks(unsaid.Log).Any(l => l.Contains("is encrypted (S/MIME)")) && older.Page.Contains(encryptedOnPage) && Marks(older.Log).Any(l => l.Contains("is encrypted (S/MIME)")) && !older.Page.Contains(noBody),
+       "an encrypted part is known by how it begins where the email does not say which kind it is, and under the older name for such a part with no file name");
+
+    // The other way of encrypting an email (OpenPGP): two parts, the first saying only which way it is, the second holding everything.
+    var pgp = Eml("Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"enc\"", "", "--enc", "Content-Type: application/pgp-encrypted", "", "Version: 1", "",
+        "--enc", "Content-Type: application/octet-stream; name=\"encrypted.asc\"", "", "-----BEGIN PGP MESSAGE-----", "", "aW52ZW50ZWQ=", "-----END PGP MESSAGE-----", "--enc--");
+    Ok(pgp.Page.Contains(encryptedOnPage) && !pgp.Page.Contains(noBody) && Marks(pgp.Log).Count(l => l.Contains("the email is encrypted (OpenPGP), and its contents could not be read")) == 1 && File.Exists(Path.Combine(pgp.Folder, "encrypted.asc")),
+       "an email encrypted the other way (OpenPGP) is said to be encrypted on its page and marked in the log, and its encrypted part is saved");
+
+    // An Outlook message that Outlook marks as encrypted: no body of its own, and the encrypted part kept as an attachment.
+    var outlook = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME").Attachment("smime.p7m", encryptedBytes, "application/pkcs7-mime"));
+    Ok(outlook.Page.Contains(encryptedOnPage) && !outlook.Page.Contains(noBody) && Marks(outlook.Log).Count(l => l.Contains("the email is encrypted (S/MIME), and its contents could not be read")) == 1 && Saved(outlook.Folder, "smime.p7m", encryptedBytes),
+       "an Outlook message marked as encrypted, holding no body of its own, is said to be encrypted on its page and marked in the log");
+
+    // An encrypted part with something readable beside it (a line a mailing list added, say): the page says that part of the email is encrypted, and shows the rest.
+    var partly = Eml("Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"", "Content-Transfer-Encoding: base64", "",
+        Convert.ToBase64String(encryptedBytes), "--mix", "Content-Type: text/plain; charset=utf-8", "", "Sent through the invented tenants' list.", "--mix--");
+    Ok(partly.Page.Contains("[Part of this email is encrypted. That part could not be read, and is not on this page.]") && partly.Page.Contains("Sent through the invented tenants' list.") && !partly.Page.Contains(encryptedOnPage)
+       && Marks(partly.Log).Count(l => l.Contains("part of the email is encrypted (S/MIME), and that part could not be read")) == 1,
+       "where an encrypted part has readable words beside it, the page says that part of the email is encrypted and shows the words, and the log marks the file");
+
+    // A signed email, as most are sent: the contents in the clear, and the signature as a part of its own.
+    var signed = Eml("Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256; boundary=\"sig\"", "", "--sig", "Content-Type: text/plain; charset=utf-8", "", "The bond was lodged on Tuesday.", "",
+        "--sig", "Content-Type: application/pkcs7-signature; name=\"smime.p7s\"", "Content-Disposition: attachment; filename=\"smime.p7s\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(signedBytes), "--sig--");
+    var signedNote = Notes(signed.Log).Where(l => l.Contains("digital signature")).ToList();
+    Ok(signedNote.Count == 1 && signedNote[0].Contains("The email carries a digital signature (S/MIME), which was not checked.") && !signedNote[0].Contains("CHECK THIS FILE") && Marks(signed.Log).Count == 0,
+       "the log of a signed email says, in a plain note, that the email carries a digital signature and that it was not checked; the file is not marked");
+    Ok(signed.Page.Contains("The bond was lodged on Tuesday.") && !signed.Page.Contains("encrypted") && !signed.Page.Contains("not on this page") && Saved(signed.Folder, "smime.p7s", signedBytes),
+       "its words are on the page as any email's are, and the signature is saved with the attachments");
+    Ok(signed.Log.Contains("The page was drawn from the email's plain-text body.") && !signed.Log.Contains("No body could be read"),
+       "and its log says which body the page was drawn from, as any email's does");
+    var pgpSigned = Eml("Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; micalg=pgp-sha256; boundary=\"sig\"", "", "--sig", "Content-Type: text/plain; charset=utf-8", "", "The bond was lodged on Tuesday.", "",
+        "--sig", "Content-Type: application/pgp-signature; name=\"signature.asc\"", "", "-----BEGIN PGP SIGNATURE-----", "", "aW52ZW50ZWQ=", "-----END PGP SIGNATURE-----", "--sig--");
+    Ok(Notes(pgpSigned.Log).Count(l => l.Contains("The email carries a digital signature (OpenPGP), which was not checked.")) == 1 && Marks(pgpSigned.Log).Count == 0 && pgpSigned.Page.Contains("The bond was lodged on Tuesday."),
+       "a signature of the other kind (OpenPGP) is noted in the same way");
+
+    // Signed the other way: the contents are inside the signature, which this program does not open. That is not 'encrypted', and the page does not say so.
+    var inside = Eml("Content-Type: application/pkcs7-mime; smime-type=signed-data; name=\"smime.p7m\"", "Content-Disposition: attachment; filename=\"smime.p7m\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(signedBytes));
+    Ok(inside.Page.Contains(insideSignatureOnPage) && !inside.Page.Contains("encrypted") && !inside.Page.Contains(noBody)
+       && Marks(inside.Log).Count(l => l.Contains("the email's contents are held inside its digital signature (S/MIME), in a form this program does not read")) == 1 && Saved(inside.Folder, "smime.p7m", signedBytes),
+       "an email whose contents are held inside its signature is not called encrypted: the page says that its contents are inside the signature and not on the page, and the log marks the file");
+
+    // Outlook's own way with a signed message: marked as signed, with the whole of it kept as one attachment and no body beside it. And one that does hold a body.
+    byte[] kept = System.Text.Encoding.ASCII.GetBytes("Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=\"sig\"\r\n\r\n--sig\r\nContent-Type: text/plain\r\n\r\nThe bond was lodged on Tuesday.\r\n--sig--\r\n");
+    var outlookSigned = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").Attachment("smime.p7m", kept, "multipart/signed"));
+    Ok(outlookSigned.Page.Contains(insideSignatureOnPage) && !outlookSigned.Page.Contains("encrypted") && !outlookSigned.Page.Contains(noBody) && Marks(outlookSigned.Log).Count(l => l.Contains("held inside its digital signature")) == 1
+       && Saved(outlookSigned.Folder, "smime.p7m", kept),
+       "an Outlook message marked as signed that holds no body of its own says on its page that its contents are inside the signature and not on the page, and the log marks the file");
+    var outlookWithBody = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").Text(0x1000, "The bond was lodged on Tuesday.").Attachment("smime.p7m", kept, "multipart/signed"));
+    Ok(outlookWithBody.Page.Contains("The bond was lodged on Tuesday.") && !outlookWithBody.Page.Contains("not on this page") && Marks(outlookWithBody.Log).Count == 0
+       && Notes(outlookWithBody.Log).Count(l => l.Contains("The email carries a digital signature (S/MIME), which was not checked.")) == 1,
+       "one that does hold a body is drawn from it, with the plain note that it carries a signature which was not checked");
+    var outlookMarkedWithBody = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME").Text(0x1000, "The bond was lodged on Tuesday.").Attachment("smime.p7m", signedBytes, "application/pkcs7-mime"));
+    Ok(outlookMarkedWithBody.Page.Contains("The bond was lodged on Tuesday.") && !outlookMarkedWithBody.Page.Contains("not on this page") && !outlookMarkedWithBody.Page.Contains("encrypted") && Marks(outlookMarkedWithBody.Log).Count == 0
+       && Notes(outlookMarkedWithBody.Log).Count(l => l.Contains("Outlook marks this message as one that is signed or encrypted. The file holds a body, and the page was drawn from it. No signature was checked.")) == 1,
+       "an Outlook message with the other such mark that holds a body is drawn from it, and is not called encrypted: a plain note says how Outlook marks it, and that no signature was checked");
+
+    // What must not be taken for either: a signed document that someone attached to an ordinary email, and an ordinary email.
+    var attached = Eml("Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "The signed lease is attached.", "--mix",
+        "Content-Type: application/pkcs7-mime; name=\"Lease.pdf.p7m\"", "Content-Disposition: attachment; filename=\"Lease.pdf.p7m\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(signedBytes), "--mix--");
+    var ordinary = Eml("Content-Type: text/plain; charset=utf-8", "", "The bond was lodged on Tuesday.");
+    Ok(attached.Page.Contains("The signed lease is attached.") && !attached.Page.Contains("not on this page") && Marks(attached.Log).Count == 0 && !Notes(attached.Log).Any(l => l.Contains("digital signature") || l.Contains("encrypted"))
+       && Saved(attached.Folder, "Lease.pdf.p7m", signedBytes) && !Notes(ordinary.Log).Any(l => l.Contains("digital signature") || l.Contains("encrypted")) && !ordinary.Page.Contains("not on this page"),
+       "a signed document attached to an ordinary email is an attachment like any other, and neither it nor an ordinary email is said to be encrypted or signed");
+
+    // A stated limit: OpenPGP's own text written into the body, not sent as a part of its own. It is shown as it is written, and nothing is said of it.
+    var written = Eml("Content-Type: text/plain; charset=utf-8", "", "-----BEGIN PGP MESSAGE-----", "", "aW52ZW50ZWQgd29yZHM=", "=AbCd", "-----END PGP MESSAGE-----");
+    var writtenSigned = Eml("Content-Type: text/plain; charset=utf-8", "", "-----BEGIN PGP SIGNED MESSAGE-----", "Hash: SHA256", "", "The bond was lodged on Tuesday.", "-----BEGIN PGP SIGNATURE-----", "", "aW52ZW50ZWQ=", "-----END PGP SIGNATURE-----");
+    Ok(written.Page.Contains("-----BEGIN PGP MESSAGE-----") && written.Page.Contains("aW52ZW50ZWQgd29yZHM=") && !written.Page.Contains("not on this page") && Marks(written.Log).Count == 0 && !Notes(written.Log).Any(l => l.Contains("encrypted"))
+       && writtenSigned.Page.Contains("-----BEGIN PGP SIGNED MESSAGE-----") && writtenSigned.Page.Contains("The bond was lodged on Tuesday.") && !Notes(writtenSigned.Log).Any(l => l.Contains("digital signature")),
+       "a stated limit: encrypted or signed text written into the body itself (OpenPGP's lines of letters) is shown on the page as it is written, and the log says nothing of it");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

@@ -397,7 +397,8 @@ public static class Converter
         }
 
         // Only a time that was converted is said to be shown in the zone. One written without a zone is shown as written, and the email's own notes say so.
-        notes.Add($"The page was drawn from the email's {(fromHtml ? "HTML" : "plain-text")} body."
+        // An email whose contents could not be read at all has no body that the page was drawn from, and the log does not say that it has.
+        notes.Add((mail.NotRead.Length > 0 && body.Blocks.Count == 0 ? "No body could be read, so the page was drawn without one." : $"The page was drawn from the email's {(fromHtml ? "HTML" : "plain-text")} body.")
             + (mail.Sent is DateTimeOffset sent && mail.SentHasZone ? $" The sent time is shown in the time zone '{zone.Name}' ({MailTime.OffsetAt(zone.Zone, sent)} on that date)." : ""));
         notes.Add($"Text check: all {check.Words:N0} words given to the page ({check.Characters:N0} characters) were read back from the finished PDF, in order.");
         if (firstProblem.Length > 0)

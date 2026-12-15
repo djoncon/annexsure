@@ -152,10 +152,34 @@ public static class MsgReader
             mail.Attachments.Add(Attachment(a, mail.HtmlBody));
             notValid += a.NotValid;
         }
+        SignedOrEncrypted(mail, p.First(0x001A));
         notValid += p.NotValid;
         if (notValid > 0)
             mail.Notes.Add(Charsets.NotValidNote(notValid, "text of the message (its subject, its names and addresses, its plain-text body, or the names of its attachments)", $"the character set the message names for it (code page {p.CodePage})"));
         return mail;
+    }
+
+    /// <summary>
+    /// Outlook marks a message that is encrypted or signed by its class, and keeps what was sent as one attachment. Such a message may hold no body
+    /// of its own at all. Where it holds none, the page says why; where it holds one, the page is drawn from it and the log notes the signature.
+    /// </summary>
+    static void SignedOrEncrypted(Mail mail, string kind)
+    {
+        if (!kind.StartsWith("IPM.Note.SMIME", StringComparison.OrdinalIgnoreCase)) return;
+        var found = new Secured.Found();
+        bool bodyThere = mail.TextBody.Trim().Length > 0 || mail.HtmlBody.Trim().Length > 0;
+        bool saysSigned = kind.EndsWith(".MultipartSigned", StringComparison.OrdinalIgnoreCase);
+        var held = mail.Attachments.Where(a => a.Data.Length > 0).Select(a => Secured.Of(a.Data)).ToList();
+        if (bodyThere && saysSigned) found.Signed.Add("S/MIME");
+        else if (bodyThere)
+        {
+            mail.Notes.Add("Outlook marks this message as one that is signed or encrypted. The file holds a body, and the page was drawn from it. No signature was checked.");
+            return;
+        }
+        else if (held.Contains(Secured.Holds.Encrypted)) found.Encrypted.Add("S/MIME");
+        else if (saysSigned || held.Contains(Secured.Holds.InsideSignature)) found.InsideSignature.Add("S/MIME");
+        else found.Otherwise++;
+        Secured.Say(mail, found, bodyThere);
     }
 
     static string Person(string name, string address)

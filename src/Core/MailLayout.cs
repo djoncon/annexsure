@@ -250,7 +250,9 @@ public static class MailLayout
             blocks.Add(new MailParagraph(runs));
         }
         blocks.Add(new MailRule());
-        if (body.Blocks.Count == 0) blocks.Add(new MailParagraph(new List<MailRun> { new("[The email has no body.]", Italic: true) }));
+        // An email whose contents could not be read is not one with no body: the page says which it is.
+        if (mail.NotRead.Length > 0) blocks.Add(new MailParagraph(new List<MailRun> { new($"[{mail.NotRead}]", Italic: true) }));
+        else if (body.Blocks.Count == 0) blocks.Add(new MailParagraph(new List<MailRun> { new("[The email has no body.]", Italic: true) }));
         blocks.AddRange(body.Blocks);
 
         string all = Text(blocks);

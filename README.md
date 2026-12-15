@@ -144,6 +144,7 @@ words concerned. The main reasons are:
   having come from the internet
 - the email does not agree with itself: an earlier version of its body differs from the one drawn, or an
   Outlook message holds two sent times that differ
+- the email is encrypted, or its contents are held inside its digital signature, so they are not on the page
 - the email file changed while it was being converted
 
 **NOT CONVERTED** means that no PDF was made of that file, and the line says why: the text check failed, say,
@@ -382,9 +383,14 @@ Pictures:
 What is read of an email:
 
 - An email attached to an Outlook message (`.msg`) is not extracted. The page and the log name it.
-- An encrypted email is not decrypted: its page says that the email has no body, and the encrypted part is
-  saved with the attachments. A digital signature is not checked, and is saved as an attachment like any
-  other. The log says nothing about either.
+- An encrypted email is not decrypted. Its page says that the email is encrypted and that its contents could
+  not be read, the log marks the file, and the encrypted part is saved with the attachments, still encrypted.
+- A digital signature is not checked. A note in the log says that the email carries one, and the signature is
+  saved with the attachments. Where an email's contents are held inside its signature, not beside it, they
+  are not read: the page says so, and the log marks the file. The same is done for an Outlook message
+  (`.msg`) that is marked as signed and holds no body of its own.
+- Encrypted or signed text that is written into the body itself (an OpenPGP message set out as lines of
+  letters) is shown on the page as it is written. The log says nothing about it.
 - Where an `.eml` holds several versions of its body, the page is drawn from the last HTML version, or from
   the last plain-text version if there is no HTML. Differences between the versions are noted in the log.
 - An Outlook message can hold its body as HTML, as rich text, and as plain text. The page is drawn from the
