@@ -3627,6 +3627,45 @@ Console.WriteLine("--- the invented email that the 'sample' command and the self
     Ok(Converter.MadeFrom(SampleEmail.PdfName) == "an email" && ListMaker.Describe(SampleEmail.PdfName) == "Email from the agent",
        "the PDF's name says it was converted from an email, so that a build log points it out; on a list it is described as 'Email from the agent'");
 }
+Console.WriteLine("--- what the program tells a person about emails: the 'How to use' sheet and the instructions ---");
+{
+    string dir = Path.Combine(root, "how to use");
+    Directory.CreateDirectory(Path.Combine(dir, "inner"));
+    File.WriteAllText(Path.Combine(dir, "a.pdf"), "1");
+    string sheet = string.Join("\n", XlsxReader.Read(ListMaker.FromFolder(dir))["How to use"].Select(r => r.Count > 0 ? r[0]?.ToString() ?? "" : ""));
+    Ok(sheet.Contains("Emails (.eml, .msg) have to be turned into PDFs first: drag them onto Annexsure.exe.") && sheet.Contains("'Converted to PDF' folder beside the emails")
+       && sheet.Contains("The PDF is a reading copy: the email itself remains the record.") && sheet.Contains("Check each PDF against its email") && sheet.Contains("CHECK THIS FILE")
+       && sheet.Contains("move the PDF into this folder and list it") && sheet.Contains("NOT CONVERTED") && sheet.Contains("print it to a PDF from there"),
+       "the 'How to use' sheet of a new list says how an email becomes a PDF and where the PDF appears, that the PDF is a reading copy and the email remains the record, to check each against its email and to read "
+       + "what the log marks, how the PDF gets onto the list, and what to do with an email that was not converted");
+    Ok(sheet.Contains("Word documents have to be saved as PDFs by hand: open each in Word and save it as a PDF.") && sheet.Contains("Word fills in an automatic date with today's date")
+       && sheet.Contains("check every date in the PDF against the original") && !sheet.Contains("must be converted to PDF first"),
+       "it says that a Word document is saved as a PDF by hand in Word, and to check every date, since Word fills in an automatic date with today's; it no longer says only that emails must be converted first");
+    // What the sheet says is what the program does: the folder's name, the two marks in the log, and the advice for an email that is not converted.
+    string struckLog = Third("<p>I agree to pay <s>$500</s> $5,000.</p>").Log;
+    string lostLog = ThirdWith("<p>Dear Sam, the fence is down.</p>", Array.Empty<(string Name, string Id, byte[] Data)>(), new FakeMail { Drop = "fence" }).Log;
+    Ok(Converter.FolderPrefix == "Converted to PDF" && struckLog.Contains("  note: CHECK THIS FILE: ") && lostLog.Contains("  NOT CONVERTED: the text check failed") && lostLog.Contains("print it to a PDF from there")
+       && Converter.WordAdvice.Contains("Word fills in an automatic date with today's date"),
+       "the words the sheet uses are the program's own: the name of the folder, the two marks as a log writes them, the advice a log gives for an email that is not converted, and the caution about Word's dates");
+
+    // The instructions name every option 'convert' takes, and the option for the folders inside a folder does what they say.
+    Ok(Cli.Usage.Contains("--recursive") && Cli.Usage.Contains("--timezone") && Cli.Usage.Contains("in a new folder beside them") && Cli.Usage.Contains("turn an invented email into a PDF and build a sample bundle"),
+       "the instructions name both options of 'convert' (the folders inside a folder, and the time zone), say that the PDFs go in a new folder beside the emails, and say that the sample converts an invented email");
+    string[] email = { "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +1100", "", "The fence is down.", "" };
+    File.WriteAllText(Path.Combine(dir, "Outer.eml"), string.Join("\r\n", email));
+    File.WriteAllText(Path.Combine(dir, "inner", "Inner.eml"), string.Join("\r\n", email));
+    var said = new StringWriter();
+    int without = Cli.Run(new[] { "convert", dir, "--timezone", "UTC" }, new FakeEngine(), said, null, null, new FakeMail());
+    var first = Directory.GetDirectories(dir, Converter.FolderPrefix + "*").Single();
+    bool outerOnly = File.Exists(Path.Combine(first, "Outer (from eml).pdf")) && !File.Exists(Path.Combine(first, "Inner (from eml).pdf"));
+    Directory.Delete(first, true);
+    said = new StringWriter();
+    int with = Cli.Run(new[] { "convert", dir, "--recursive", "--timezone", "UTC" }, new FakeEngine(), said, null, null, new FakeMail());
+    var second = Directory.GetDirectories(dir, Converter.FolderPrefix + "*").Single();
+    Ok(without == 0 && outerOnly && with == 0 && File.Exists(Path.Combine(second, "Outer (from eml).pdf")) && File.Exists(Path.Combine(second, "Inner (from eml).pdf"))
+       && said.ToString().Contains("To use a PDF in a bundle, move it into the folder with the bundle's other documents."),
+       "'convert' given a folder converts the emails in it and leaves those in the folders inside it alone; given '--recursive' it converts those too, into the one new folder; and it ends by saying how a PDF is used in a bundle");
+}
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

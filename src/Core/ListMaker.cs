@@ -25,7 +25,12 @@ public static class ListMaker
         "The two Certificate styles also make a 'pages to sign' PDF. Leave Place and Date blank to get lines to write them in by hand.",
         "Replace pages sheet: swap in a scanned page after signing. Give EITHER a Bundle page (position in the finished PDF)",
         "    OR an Annexure letter and Page (1 = that annexure's first page).",
-        "Word documents and emails must be converted to PDF first.",
+        "Emails (.eml, .msg) have to be turned into PDFs first: drag them onto Annexsure.exe. Each PDF, and the email's attachments, appear in a new",
+        "    'Converted to PDF' folder beside the emails, with a log. The PDF is a reading copy: the email itself remains the record.",
+        "    Check each PDF against its email, and read what the log says wherever it says CHECK THIS FILE. Then move the PDF into this folder and list it.",
+        "    An email the log lists as NOT CONVERTED has no PDF. Open it in a mail program, print it to a PDF from there, and check that PDF.",
+        "Word documents have to be saved as PDFs by hand: open each in Word and save it as a PDF. Word fills in an automatic date with today's date",
+        "    when it opens a document, so check every date in the PDF against the original.",
         "Always open the finished bundle and check it before it is filed or served.",
     };
 
