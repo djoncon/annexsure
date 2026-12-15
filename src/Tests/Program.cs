@@ -4286,6 +4286,12 @@ Console.WriteLine("--- the fourth review: more than 400 elements open at once, o
     var link401 = Third(Times("<div>", 401) + link + Times("</div>", 401));
     Ok(link400.Page.Contains("See the lease <https://example.org/lease> today.") && TooDeep(link400).Length == 0 && link401.Page.Contains("See the lease today.") && TooDeep(link401).Contains("Where a link there leads is not written"),
        "a link inside 400 elements has its address written after its words; one inside 401 has not, and the same note says that where a link there leads is not written");
+
+    // Words in blocks of their own. A block that is passed over still parts its words from the words before it: '$5' and '00' in two paragraphs are not '$500'.
+    string blocks = "I agree<div>to pay</div><p>$5<p>00<ul><li>one<li>two</ul><table><tr><td>three<td>four</table>";
+    var blocks401 = Third(Times("<div>", 401) + blocks + Times("</div>", 401));
+    Ok(blocks401.Page.Contains("I agree\nto pay\n$5\n00\none\ntwo\nthree\nfour\n") && TooDeep(blocks401).Length > 0,
+       "inside 401 elements, the words of a paragraph, a list item, or a table's cell are still set apart from the words before them: '$5' and '00' in two paragraphs are not drawn as '$500'");
 }
 
 Console.WriteLine("--- emoji ---");

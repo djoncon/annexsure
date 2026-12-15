@@ -788,7 +788,13 @@ public static class MailHtml
             }
             if (Void.Contains(tag)) continue;
             // Nesting no real email has. What is inside is still read, as text, and the log is told, because what the email says of the element is not read.
-            if (open.Count > MailBody.DeepestRead) { body.PassedOverTooDeep++; continue; }
+            // A block that is passed over still ends the paragraph before it, so that its words do not run into the words before them.
+            if (open.Count > MailBody.DeepestRead)
+            {
+                body.PassedOverTooDeep++;
+                if (Blocky.Contains(tag)) Flush();
+                continue;
+            }
             if (Blocky.Contains(tag)) Flush();
             if (EndsParagraph.Contains(tag)) EndImplied(Paragraph, AroundParagraph);        // a paragraph ends where a block begins
             if (tag == "li") EndImplied(Item, AroundItem);
