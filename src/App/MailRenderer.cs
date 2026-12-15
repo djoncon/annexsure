@@ -228,7 +228,7 @@ public sealed class MailRenderer : IMailRenderer
             var renderer = new PdfDocumentRenderer { Document = document };
             renderer.RenderDocument();
             int placed = 0;
-            for (int number = 1; number <= renderer.DocumentRenderer.FormattedDocument.PageCount && frames.Count > 0; number++)
+            for (int number = 1; number <= renderer.PdfDocument.PageCount && frames.Count > 0; number++)
             {
                 XGraphics? onPage = null;
                 try
