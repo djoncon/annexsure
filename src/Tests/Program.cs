@@ -4061,6 +4061,44 @@ Console.WriteLine("--- an email that names no character set and is not UTF-8: th
        && !Notes(notKnown.Log).Any(l => l.Contains("names no character set")),
        "where a body names a character set this program does not know, the note that marks the file also counts a byte dropped, and the plain note is not given as well");
 
+    // The same holds outside the body: a subject, a name, or an attachment's name in a character set this program does not know marks the file.
+    List<string> NotKnown(string log) => Marks(log).Where(l => l.Contains("in a character set this program does not know")).ToList();
+    var wordNotKnown = Raw("From: =?x-invented-set?Q?Ren=E9e_Sample?= <renee.sample@example.org>\r\nSubject: =?x-invented-set?Q?The_caf=E9_bill?=\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\nPlain words.\r\n");
+    Ok(wordNotKnown.Page.Contains("Subject: The caf\u00E9 bill") && NotKnown(wordNotKnown.Log).Count == 1
+       && NotKnown(wordNotKnown.Log)[0].Contains("an encoded word in a header line (the subject, a name, or an attachment's name, say) is in a character set this program does not know ('x-invented-set'). It was read as Western European, so some letters may be wrong."),
+       "a subject and a name written in a character set this program does not know are read as best they can be, and the email is marked to be checked, once");
+    var wordNotKnownUtf8 = Raw("From: alex.sample@example.org\r\nSubject: =?x-invented-set?Q?The_caf=C3=A9_bill?=\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\nContent-Type: text/plain; charset=x-invented-set\r\n\r\nThe caf\u00C3\u00A9 bill.\r\n");
+    Ok(wordNotKnownUtf8.Page.Contains("Subject: The caf\u00E9 bill") && wordNotKnownUtf8.Page.Contains("The caf\u00E9 bill.") && NotKnown(wordNotKnownUtf8.Log).Count == 2
+       && NotKnown(wordNotKnownUtf8.Log).All(l => l.Contains("It was read as UTF-8, which its bytes are valid as, so some letters may be wrong.") && !l.Contains("Western European")),
+       "where what is in such a character set is valid UTF-8, the notes say that it was read as UTF-8, for the subject and for the body");
+    var detailNotKnown = Raw(head, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nAttached.\r\n",
+        "--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename*=x-invented-set''r%E9sum%E9\u0025\u0039\u0030.pdf\r\n\r\n%PDF-1.4 invented\r\n--m--\r\n");
+    Ok(detailNotKnown.Page.Contains("1. r\u00E9sum\u00E9.pdf") && NotKnown(detailNotKnown.Log).Count == 1
+       && NotKnown(detailNotKnown.Log)[0].Contains("an attachment's name, or another detail of a header line, is in a character set this program does not know ('x-invented-set'). It was read as Western European, so some letters may be wrong." + one),
+       "an attachment's name in a character set this program does not know marks the email to be checked, and a byte dropped from it is counted");
+    var messageNotKnown = Msg(new MsgMaker { Unicode = false }.Number(0x3FFD, 4999).Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid in full at the caf\u00E9."));
+    Ok(messageNotKnown.Page.Contains("Subject: The caf\u00E9 bill") && NotKnown(messageNotKnown.Log).Count == 1
+       && NotKnown(messageNotKnown.Log)[0].Contains("the message's text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments) is in a character set this program does not know (code page 4999). It was read as Western European, so some letters may be wrong."),
+       "an Outlook message that names a code page this program does not know for its text marks the email to be checked");
+    var messageHtmlNotKnown = Msg(new MsgMaker().Text(0x0037, "The bond").Number(0x3FDE, 4999).Bytes(0x1013, System.Text.Encoding.Latin1.GetBytes("<p>The caf\u00E9 bill.</p>")));
+    Ok(messageHtmlNotKnown.Page.Contains("The caf\u00E9 bill.") && NotKnown(messageHtmlNotKnown.Log).Count == 1
+       && NotKnown(messageHtmlNotKnown.Log)[0].Contains("the message's HTML body is in a character set this program does not know (code page 4999). It was read as Western European, so some letters may be wrong."),
+       "and so does one that names such a code page for its HTML body");
+    Ok(NotKnown(plain.Log).Count == 0 && NotKnown(namedSet.Log).Count == 0 && NotKnown(oneDropped.Log).Count == 0, "nothing of the kind is said where no character set is named, or one that is known");
+    // Text that is several pieces, each read by itself: one note, which says so where the pieces were read in different ways.
+    var pieces = new Charsets.Assumed();
+    pieces.AddNotKnown("the message's text", "code page 4999", new byte[] { 0x63, 0x61, 0x66, 0xC3, 0xA9 }, western: false, dropped: 0);
+    pieces.AddNotKnown("the message's text", "code page 4999", new byte[] { 0x63, 0x61, 0x66, 0xE9, 0x81 }, western: true, dropped: 1);
+    pieces.AddNotKnown("the message's text", "code page 4999", new byte[] { 0x63, 0x61, 0x66 }, western: false, dropped: 0);
+    var plainOnly = new Charsets.Assumed();
+    plainOnly.AddNotKnown("the message's text", "code page 4999", new byte[] { 0x63, 0x61, 0x66 }, western: false, dropped: 0);
+    plainOnly.AddNotKnown("the message's text", "code page 4999", new byte[] { 0x63, 0x61, 0x66, 0xE9 }, western: true, dropped: 0);
+    Ok(pieces.NotKnownNotes().ToList() is { Count: 1 } mixed
+       && mixed[0] == "CHECK THIS FILE: the message's text is in a character set this program does not know (code page 4999). It was read as UTF-8 where its bytes are valid UTF-8, and as Western European where they are not, so some letters may be wrong. 1 byte that is no letter in that set was dropped."
+       && plainOnly.NotKnownNotes().ToList() is { Count: 1 } western && western[0].Contains("It was read as Western European, so some letters may be wrong.") && pieces.Note() == null,
+       "where such text is several pieces read in different ways, one note says so; a piece in plain ASCII, which reads the same either way, does not count as read another way");
+
     // An Outlook message.
     var messageHtml = Msg(new MsgMaker().Text(0x0037, "The bond").Bytes(0x1013, System.Text.Encoding.Latin1.GetBytes("<p>The caf\u00E9\u0081 bill.</p>")));
     Ok(messageHtml.Page.Contains("The caf\u00E9 bill.") && Only(messageHtml.Log).EndsWith(said + "the HTML body." + one),

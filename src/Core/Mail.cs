@@ -166,7 +166,38 @@ public static class Charsets
         public string? Note() => _places.Count == 0 ? null
             : $"Part of the email is not UTF-8 and names no character set to read it by, so it was read as Western European (Windows-1252): {string.Join("; ", _places)}. "
               + (Dropped == 0 ? "No byte was dropped." : Dropped == 1 ? "1 byte that is no letter in that set was dropped." : $"{Dropped:N0} bytes that are no letter in that set were dropped.");
+
+        // What names a character set this program does not know, each with how it was read and how many bytes were dropped.
+        readonly List<(string What, string Named, bool Western, bool Utf8, int Dropped)> _notKnown = new();
+
+        /// <summary>Notes something outside the body that names a character set this program does not know. One thing may be several pieces of text, each read by itself.</summary>
+        /// <param name="what">What it is, in words that begin the note.</param>
+        /// <param name="named">The name it gives, as the note is to show it.</param>
+        /// <param name="western">True if this piece was read as Western European; false if as UTF-8.</param>
+        public void AddNotKnown(string what, string named, byte[] bytes, bool western, int dropped)
+        {
+            // A piece in plain ASCII reads the same either way, and does not say which way the rest was read.
+            bool utf8 = !western && bytes.Any(b => b >= 0x80);
+            int at = _notKnown.FindIndex(k => k.What == what && k.Named == named);
+            if (at < 0) _notKnown.Add((what, named, western, utf8, dropped));
+            else _notKnown[at] = (what, named, _notKnown[at].Western || western, _notKnown[at].Utf8 || utf8, _notKnown[at].Dropped + dropped);
+        }
+
+        /// <summary>What the log says of each: a note that marks the file.</summary>
+        public IEnumerable<string> NotKnownNotes() => _notKnown.Select(k => NotKnownNote(k.What, k.Named, k.Western, k.Utf8, k.Dropped));
     }
+
+    /// <summary>
+    /// What the log says where a character set is named that this program does not know. Such text is read as UTF-8 if it is valid UTF-8,
+    /// otherwise as Western European. Either may be wrong, so the file is marked.
+    /// </summary>
+    /// <param name="western">True if any of it was read as Western European.</param>
+    /// <param name="utf8">True if any of it that is not plain ASCII was read as UTF-8.</param>
+    public static string NotKnownNote(string what, string named, bool western, bool utf8, int dropped) =>
+        $"CHECK THIS FILE: {what} is in a character set this program does not know ({named}). It was read as "
+        + (western && utf8 ? "UTF-8 where its bytes are valid UTF-8, and as Western European where they are not" : western ? "Western European" : "UTF-8, which its bytes are valid as")
+        + ", so some letters may be wrong."
+        + (dropped == 0 ? "" : dropped == 1 ? " 1 byte that is no letter in that set was dropped." : $" {dropped:N0} bytes that are no letter in that set were dropped.");
 
     /// <summary>Reads bytes in the named character set. If the name is not known, reads them loosely and says so through 'unknown'.</summary>
     public static string Decode(byte[] bytes, string? charset, out bool unknown) => Decode(bytes, charset, out unknown, out _);

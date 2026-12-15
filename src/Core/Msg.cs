@@ -52,22 +52,21 @@ public static class MsgReader
                 _fixed.TryAdd(BitConverter.ToUInt16(table, at + 2), (BitConverter.ToUInt16(table, at), BitConverter.ToInt64(table, at + 8)));
         }
 
-        const string OneByteText = "text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments), for which the message names no code page";
+        const string OneByteText = "text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments)";
 
         public string? Text(int id)
         {
             if (_storage.Child($"__substg1.0_{id:X4}001F") is CfbEntry wide) return Encoding.Unicode.GetString(wide.Data, 0, wide.Data.Length & ~1).TrimEnd('\0');
             if (_storage.Child($"__substg1.0_{id:X4}001E") is CfbEntry narrow)
             {
-                if (!CodePageNamed)
-                {
-                    string read = Charsets.DecodeLoose(narrow.Data, out bool assumed, out int dropped);
-                    if (assumed) Assumed?.Add(OneByteText, dropped);
-                    return read.TrimEnd('\0');
-                }
                 Encoding? encoding = null;
-                try { encoding = CodePage == 65001 ? Encoding.UTF8 : Encoding.GetEncoding(CodePage); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
-                return Charsets.Counted(encoding ?? Charsets.Find("windows-1252")!, narrow.Data, ref NotValid).TrimEnd('\0');
+                try { if (CodePageNamed) encoding = CodePage == 65001 ? Encoding.UTF8 : Encoding.GetEncoding(CodePage); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
+                if (encoding != null) return Charsets.Counted(encoding, narrow.Data, ref NotValid).TrimEnd('\0');
+                // No code page is named, or one this program does not know. The text is read as an email's is, and the log says which.
+                string read = Charsets.DecodeLoose(narrow.Data, out bool assumed, out int dropped);
+                if (!CodePageNamed) { if (assumed) Assumed?.Add(OneByteText + ", for which the message names no code page", dropped); }
+                else if (narrow.Data.Any(b => b != 0)) Assumed?.AddNotKnown("the message's " + OneByteText, $"code page {CodePage}", narrow.Data, assumed, dropped);
+                return read.TrimEnd('\0');
             }
             return null;
         }
@@ -168,6 +167,7 @@ public static class MsgReader
         }
         SignedOrEncrypted(mail, p.First(0x001A));
         if (assumed.Note() is string assumedNote) mail.Notes.Add(assumedNote);
+        mail.Notes.AddRange(assumed.NotKnownNotes());
         notValid += p.NotValid;
         if (notValid > 0)
             mail.Notes.Add(Charsets.NotValidNote(notValid, "text of the message (its subject, its names and addresses, its plain-text body, or the names of its attachments)", $"the character set the message names for it (code page {p.CodePage})"));
@@ -335,8 +335,8 @@ public static class MsgReader
             bool htmlAssumed = false;
             int htmlDropped = 0;
             mail.HtmlBody = encoding != null ? Charsets.Counted(encoding, html, ref notValid) : Charsets.DecodeLoose(html, out htmlAssumed, out htmlDropped);
-            // Said only where the message names no code page at all. One it names that this program does not know is another matter.
-            if (htmlAssumed && page == 0) p.Assumed?.Add("the HTML body", htmlDropped);
+            if (encoding == null && page != 0) p.Assumed?.AddNotKnown("the message's HTML body", $"code page {page}", html, htmlAssumed, htmlDropped);
+            else if (htmlAssumed) p.Assumed?.Add("the HTML body", htmlDropped);
             if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, "HTML body", $"the character set the message names for it (code page {page})"));
         }
         else if (p.Text(0x1013) is string htmlText) mail.HtmlBody = htmlText;

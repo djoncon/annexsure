@@ -65,6 +65,7 @@ public static class EmlReader
         mail.TextBody = body.Text ?? "";
         mail.HtmlBody = body.Html ?? "";
         if (assumed.Note() is string assumedNote) mail.Notes.Add(assumedNote);
+        mail.Notes.AddRange(assumed.NotKnownNotes());
         Secured.Say(mail, found, bodyThere: mail.TextBody.Trim().Length > 0 || mail.HtmlBody.Trim().Length > 0);
         // The two versions of the body are compared, as the bodies of an Outlook message are. A mail program set to show plain text shows the plain text.
         if (mail.TextBody.Trim().Length > 0 && mail.HtmlBody.Trim().Length > 0)
@@ -250,8 +251,7 @@ public static class EmlReader
                 if (declared.Success) charset = declared.Groups[1].Value;
             }
             string text = Charsets.Decode(content, charset, out bool unknown, out int notValid, out bool bodyAssumed, out int bodyDropped);
-            if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ({LogText.Quoted(charset)}). It was read as Western European, so some letters may be wrong."
-                + (bodyDropped == 0 ? "" : bodyDropped == 1 ? " 1 byte that is no letter in that set was dropped." : $" {bodyDropped:N0} bytes that are no letter in that set were dropped."));
+            if (unknown) mail.Notes.Add(Charsets.NotKnownNote("part of the email", LogText.Quoted(charset), bodyAssumed, !bodyAssumed, bodyDropped));
             else if (bodyAssumed)
                 assumed.Add((type == "text/plain" ? "the plain-text body" : "the HTML body") + (Charsets.IsAscii(charset) ? " (which names plain ASCII, and holds bytes that are not ASCII)" : ""), bodyDropped);
             if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, type == "text/plain" ? "plain-text body" : "HTML body", $"the character set the email names for it ({LogText.Quoted(charset)})"));
@@ -447,8 +447,10 @@ public static class EmlReader
                 bytes.AddRange(run.Groups[2].Value is "b" or "B" ? Base64(text) : QuotedPrintable(text, underscoreIsSpace: true));
                 last = run;
             }
-            result.Append(Charsets.Decode(bytes.ToArray(), charset, out bool unknown, out int notValid, out bool wordAssumed, out int wordDropped));
-            if (wordAssumed && !unknown)
+            byte[] joined = bytes.ToArray();
+            result.Append(Charsets.Decode(joined, charset, out bool unknown, out int notValid, out bool wordAssumed, out int wordDropped));
+            if (unknown) assumed?.AddNotKnown("an encoded word in a header line (the subject, a name, or an attachment's name, say)", LogText.Quoted(charset), joined, wordAssumed, wordDropped);
+            else if (wordAssumed)
                 assumed?.Add("an encoded word in a header line" + (Charsets.IsAscii(charset) ? " (which names plain ASCII, and holds bytes that are not ASCII)" : ", which names no character set"), wordDropped);
             replaced += notValid;
             at = last.Index + last.Length;
@@ -538,8 +540,10 @@ public static class EmlReader
                     else bytes.AddRange(Encoding.UTF8.GetBytes(piece[c].ToString()));
                 }
             }
-            details[group.Key] = Charsets.Decode(bytes.ToArray(), charset ?? "utf-8", out bool unknown, out int notValid, out bool detailAssumed, out int detailDropped);
-            if (detailAssumed && !unknown)
+            byte[] detail = bytes.ToArray();
+            details[group.Key] = Charsets.Decode(detail, charset ?? "utf-8", out bool unknown, out int notValid, out bool detailAssumed, out int detailDropped);
+            if (unknown) assumed?.AddNotKnown("an attachment's name, or another detail of a header line,", LogText.Quoted(charset), detail, detailAssumed, detailDropped);
+            else if (detailAssumed)
                 assumed?.Add("an attachment's name, or another detail of a header line, written in the form that names a character set but naming " + (Charsets.IsAscii(charset) ? "plain ASCII" : "none"), detailDropped);
             replaced += notValid;
         }

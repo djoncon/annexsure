@@ -402,6 +402,9 @@ What is read of an email:
   they are no letter in that set, if any. Where an email does name its character set, a byte not valid in it
   is shown as the mark for an unreadable character, and a note in the log counts them. One case has no note:
   where an email itself names Western European, a byte that is no letter in that set is dropped.
+- Where an email names a character set this program does not know, for its body, its subject, a name, or an
+  attachment's name, that text is read as UTF-8 if it is UTF-8 and as Western European if not. Some letters
+  may then be wrong, and the log marks the file.
 - Of two From, Subject, or Date lines the page shows the first, and a note in the log gives the other.
 - A character that no font on the computer has a shape for is drawn as an empty box or not at all, and the
   log marks the file. Where the PDF then fails its text check, the email is not converted.
