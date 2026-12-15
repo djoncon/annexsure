@@ -3066,7 +3066,7 @@ Console.WriteLine("--- the third review: smaller ways the page could differ from
 
 // Converts an email whose body is the HTML given and which carries the parts given: each a file's name, the ID the body calls it by (or none), and its bytes.
 // Gives back the words on its page, its log, the result, and the page drawer that was used.
-(string Page, string Log, ConvertResult Result, FakeMail Mail) ThirdWith(string html, (string Name, string Id, byte[] Data)[] parts, FakeMail? with = null, string[]? headers = null)
+(string Page, string Log, ConvertResult Result, FakeMail Mail) ThirdWith(string html, (string Name, string Id, byte[] Data)[] parts, FakeMail? with = null, string[]? headers = null, string? workRoot = null)
 {
     string path = Path.Combine(thirdDir, $"Email {++thirdRun}.eml");
     var lines = new List<string>(headers ?? new[] { "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800" });
@@ -3077,7 +3077,7 @@ Console.WriteLine("--- the third review: smaller ways the page could differ from
     lines.AddRange(new[] { "--rel--", "" });
     File.WriteAllText(path, string.Join("\r\n", lines));
     var mail = with ?? new FakeMail();
-    var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 9, 0, 0).AddMinutes(thirdRun), mail);
+    var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 5, 9, 0, 0).AddMinutes(thirdRun), mail);
     return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), res, mail);
 }
 // The files saved beside an email's PDF as its attachments, by name.
@@ -3284,6 +3284,54 @@ Console.WriteLine("--- the third review: a saved attachment held open by another
        "an attachment that could be put in its place and then could not be read, because another program had it open, stays in its place: the log marks the file and says its fingerprint could not be taken");
     var none = ConvertWhileHolding(Email("None held.eml", "first.txt"), -1, 400, FileShare.None);
     Ok(none.Result.ExitCode == 0 && Marks(none.Log).Count == 0 && !none.Log.Contains("NOT SAVED") && none.Seconds < 3, "an email none of whose attachments is held raises nothing of the kind, and is not kept waiting");
+}
+
+Console.WriteLine("--- the third review: endings that were not on the list, and how many attachments were given the harmless ending ---");
+{
+    bool Harmless(string name) => AttachmentFiles.SafeName(name).EndsWith(AttachmentFiles.HarmlessEnding, StringComparison.Ordinal);
+    // The reviewer's eleven.
+    string[] eleven = { "x.accdr", "x.accda", "x.desklink", "x.mapimail", "x.iqy", "x.slk", "x.msh1", "x.pl", "x.crt", "x.one", "x.ppkg" };
+    var notChanged = eleven.Where(n => !Harmless(n)).ToList();
+    Ok(notChanged.Count == 0, "eleven more kinds that Windows acts on are saved under the harmless ending: two kinds of Access database, two 'send to' targets, a web query, a spreadsheet in the SYLK form, "
+        + "an old shell script, a Perl script, a certificate, a OneNote section, and a package of settings" + (notChanged.Count == 0 ? "" : " - not changed: " + string.Join(", ", notChanged)));
+    // Their kin: the other endings of the same families.
+    string[] kin = { "x.msh", "x.msh2", "x.mshxml", "x.msh1xml", "x.msh2xml", "x.dqy", "x.oqy", "x.rqy", "x.cer", "x.der", "x.onepkg", "x.accdt", "x.accdc", "x.accdu", "x.zfsendtotarget", "x.pyo" };
+    var kinLeft = kin.Where(n => !Harmless(n)).ToList();
+    Ok(kinLeft.Count == 0, "so are the other endings of the same families: the other old shell scripts, the other kinds of query, the other forms of certificate, a OneNote package, the other kinds of Access file, and the third 'send to' target"
+        + (kinLeft.Count == 0 ? "" : " - not changed: " + string.Join(", ", kinLeft)));
+    // And however the ending is written: in capitals, with a dot or a space after it, behind another ending, with a mark that cannot be seen inside it, at the end of a long name.
+    string[] written = { "Rates.IQY", "Rates.Iqy", "key.crt.", "key.crt ", "report.pdf.one", "notes.o\u200Bne", "x.sl\u200Dk", new string('a', 200) + ".ppkg", "Send to desktop.DeskLink", "..\\..\\x.pl", "a/b/c.msh1" };
+    var writtenLeft = written.Where(n => !Harmless(n)).ToList();
+    Ok(writtenLeft.Count == 0 && written.All(n => AttachmentFiles.SafeName(n).Length <= AttachmentFiles.MaxLength && !AttachmentFiles.SafeName(n).Contains('\\') && !AttachmentFiles.SafeName(n).Contains('/')),
+       "and however the ending is written: in capitals, with a dot or a space after it, behind another ending, with a mark that cannot be seen inside it, at the end of a long name, or behind folders"
+       + (writtenLeft.Count == 0 ? "" : " - not changed: " + string.Join(", ", writtenLeft)));
+    string[] ordinary = { "one.pdf", "The one.docx", "plan.pl.pdf", "slk", "iqy.txt", "certificate.pdf", "crt", "My.crt.txt", "notes.onenote.txt", "ledger.xlsx", "data.csv" };
+    Ok(ordinary.All(n => AttachmentFiles.SafeName(n) == n), "a name that only holds such letters, and does not end in them, is left as it is");
+
+    // The reviewer's second trigger: three attachments all named 'pay.lnk'. The note counted one and named one.
+    var three = ThirdWith("<p>Three files.</p>", new[] { ("pay.lnk", "", new byte[] { 1 }), ("pay.lnk", "", new byte[] { 2 }), ("pay.lnk", "", new byte[] { 3 }) });
+    var threeNote = Marks(three.Log).FirstOrDefault(l => l.Contains("'.attachment'")) ?? "";
+    Ok(SavedWith(three.Result).Keys.OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] { "pay.lnk (2).attachment", "pay.lnk (3).attachment", "pay.lnk.attachment" })
+       && threeNote.Contains("3 attachment(s)") && threeNote.Contains("'pay.lnk.attachment', 'pay.lnk (2).attachment', 'pay.lnk (3).attachment'"),
+       "three attachments all named 'pay.lnk' are each saved under the harmless ending, and the log's note counts all three and names all three" + (threeNote.Length == 0 ? " - no note" : " - got: " + threeNote[..Math.Min(threeNote.Length, 90)]));
+    // Names that differ only in capitals are one name on disk; and among ordinary attachments only those given the ending are counted.
+    var mixed = ThirdWith("<p>Five files.</p>", new[] { ("PAY.LNK", "", new byte[] { 1 }), ("Signed contract.pdf", "", new byte[] { 2 }), ("pay.lnk", "", new byte[] { 3 }), ("Rates.iqy", "", new byte[] { 4 }), ("notes.txt", "", new byte[] { 5 }) });
+    var mixedNote = Marks(mixed.Log).FirstOrDefault(l => l.Contains("'.attachment'")) ?? "";
+    Ok(mixedNote.Contains("3 attachment(s)") && mixedNote.Contains("'PAY.LNK.attachment', 'pay.lnk (2).attachment', 'Rates.iqy.attachment'") && !mixedNote.Contains("contract") && !mixedNote.Contains("notes.txt") && SavedWith(mixed.Result).Count == 5,
+       "of five attachments, two with one name in different capitals and one a web query, the note counts the three given the ending, in the order of the email, and none of the others");
+    // An attachment that came already named with the ending was not given it by this program, and the note does not say it was.
+    var already = ThirdWith("<p>Two files.</p>", new[] { ("old.lnk.attachment", "", new byte[] { 1 }), ("new.lnk", "", new byte[] { 2 }) });
+    var alreadyNote = Marks(already.Log).FirstOrDefault(l => l.Contains("'.attachment'")) ?? "";
+    Ok(alreadyNote.Contains("1 attachment(s)") && alreadyNote.Contains("'new.lnk.attachment'") && !alreadyNote.Contains("old.lnk") && SavedWith(already.Result).ContainsKey("old.lnk.attachment"),
+       "an attachment the email itself names 'old.lnk.attachment' is saved under that name, which Windows does nothing with, and is not counted among those this program renamed");
+    // One of them gone before it is in its place: the note speaks only of those that are there.
+    var goneMail = new FakeMail();
+    string goneRoot = Path.Combine(root, "third endings work");
+    goneMail.BeforeDrawing = _ => { foreach (string file in Directory.GetFiles(goneRoot, "pay.lnk (2).attachment", SearchOption.AllDirectories)) File.Delete(file); };
+    var oneGone = ThirdWith("<p>Three files.</p>", new[] { ("pay.lnk", "", new byte[] { 1 }), ("pay.lnk", "", new byte[] { 2 }), ("pay.lnk", "", new byte[] { 3 }) }, goneMail, workRoot: goneRoot);
+    var goneNote = Marks(oneGone.Log).FirstOrDefault(l => l.Contains("'.attachment'")) ?? "";
+    Ok(goneNote.Contains("2 attachment(s)") && goneNote.Contains("'pay.lnk.attachment', 'pay.lnk (3).attachment'") && Marks(oneGone.Log).Any(l => l.Contains("gone before") && l.Contains("'pay.lnk (2).attachment'")),
+       "where one of the three is gone before it is in its place, the note counts the two that are there, and the one that is gone is named in its own note");
 }
 
 Console.WriteLine("--- emoji ---");

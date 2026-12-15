@@ -43,6 +43,10 @@ public static class AttachmentFiles
         ".maq", ".mar", ".mas", ".mat", ".mau", ".mav", ".maw", ".mda", ".mdb", ".mde", ".mdt", ".mdw", ".mdz", ".ade", ".adp", ".accde", ".bas", ".pcd", ".prf", ".prg",
         ".rdp", ".wsb", ".pyz", ".pyzw", ".vsto", ".appcontent-ms", ".accdb", ".msrcincident", ".cdxml",
         ".py", ".pyc", ".pyw", ".osd", ".plg", ".udl", ".vsmacros", ".vsw", ".webpnp", ".xnk", ".mcf", ".grp", ".ops", ".its", ".fxp",
+        // Found by a third review, each with the other endings of its family: Access files, 'send to' targets, queries that fetch when opened,
+        // a spreadsheet form that is opened without the usual care, old shell scripts, Perl, certificates, OneNote, and a package of settings.
+        ".accdr", ".accda", ".accdt", ".accdc", ".accdu", ".desklink", ".mapimail", ".zfsendtotarget", ".iqy", ".dqy", ".oqy", ".rqy", ".slk",
+        ".msh", ".msh1", ".msh2", ".mshxml", ".msh1xml", ".msh2xml", ".pl", ".pyo", ".crt", ".cer", ".der", ".one", ".onepkg", ".ppkg",
     };
     /// <summary>Whole names that Windows reads for instructions when it shows a folder or a drive.</summary>
     static readonly HashSet<string> ActedOnByName = new(StringComparer.OrdinalIgnoreCase) { "desktop.ini", "autorun.inf", "thumbs.db" };
@@ -80,8 +84,17 @@ public static class AttachmentFiles
     }
     const string MarkName = ":Zone.Identifier";
 
-    public static string SafeName(string? name)
+    public static string SafeName(string? name) => Safe(name, out _);
+
+    /// <summary>
+    /// Whether the name an email gives is one this program saves under the harmless ending. It is asked of the name as the email gave it:
+    /// the name as saved may carry a number, and an attachment the email itself named with the ending was not given it here.
+    /// </summary>
+    public static bool GivenHarmlessEnding(string? name) { Safe(name, out bool given); return given; }
+
+    static string Safe(string? name, out bool givenHarmlessEnding)
     {
+        givenHarmlessEnding = false;
         var kept = new StringBuilder();
         foreach (char c in name ?? "")
         {
@@ -119,6 +132,7 @@ public static class AttachmentFiles
                 safe = safe[..keep].TrimEnd(' ', '.') + ext;
             }
             safe += HarmlessEnding;
+            givenHarmlessEnding = true;
         }
         return safe;
     }

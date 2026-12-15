@@ -481,6 +481,8 @@ public static class Converter
         // From here on, only the attachments that are in their place are spoken of.
         var emails = Enumerable.Range(0, savedAs.Count).Where(i => prints.ContainsKey(savedAs[i]) && (toSave[i].ContentType.Equals("message/rfc822", StringComparison.OrdinalIgnoreCase) || IsEmail(savedAs[i])))
             .Select(i => savedAs[i]).ToList();
+        // Asked of each name as the email gave it, before the list is narrowed: several attachments of one name are saved under numbered names, and each of them counts.
+        var madeHarmless = Enumerable.Range(0, savedAs.Count).Where(i => prints.ContainsKey(savedAs[i]) && AttachmentFiles.GivenHarmlessEnding(toSave[i].Name)).Select(i => savedAs[i]).ToList();
         savedAs = savedAs.Where(prints.ContainsKey).ToList();
         if (savedAs.Count > unmarked.Count)
             notes.Add((unmarked.Count == 0 ? "Each saved attachment is" : $"{savedAs.Count - unmarked.Count} of the {savedAs.Count} saved attachments are")
@@ -488,7 +490,6 @@ public static class Converter
         if (unmarked.Count > 0)
             notes.Add($"CHECK THIS FILE: {unmarked.Count} saved attachment(s) could not be marked as having come from the internet, most likely because the drive they are on keeps no such marks: "
                 + string.Join(", ", unmarked.Select(n => $"'{n}'")) + ". Windows will give no warning before opening one. Take the care due to any file that came with an email.");
-        var madeHarmless = savedAs.Where(n => n.EndsWith(AttachmentFiles.HarmlessEnding, StringComparison.Ordinal) && AttachmentFiles.ActedOnByWindows(n[..^AttachmentFiles.HarmlessEnding.Length])).ToList();
         if (madeHarmless.Count > 0)
             notes.Add($"CHECK THIS FILE: {madeHarmless.Count} attachment(s) are of a kind that Windows acts on when the file is opened, or when its folder is merely looked at (a shortcut, a script, a program, and the like). "
                 + $"Each was saved with '{AttachmentFiles.HarmlessEnding}' added to the end of its name, so that Windows does nothing with it: " + string.Join(", ", madeHarmless.Select(n => $"'{n}'"))
