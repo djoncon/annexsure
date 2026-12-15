@@ -4439,6 +4439,53 @@ Console.WriteLine("--- the fourth review: two sentences of the log that were unt
        "nor is an email with no body at all, an Outlook message or an .eml, said to have its page drawn from a plain-text body: the log says that it holds no body");
 }
 
+Console.WriteLine("--- the fourth review: the folders that '--recursive' passes over are named in the log ---");
+{
+    var engine = new FakeEngine();
+    string dir = Path.Combine(root, "Emails of the matter");
+    // An email in the folder itself and in each folder inside it. The title of each says where it lies.
+    var inside = new[] { "Letters", "Converted to PDF 2026-12-01 0900", "converted to pdf notes", "Output 2026-12-01 0900", "OUTPUT old", "Outputs", "Outputting", Path.Combine("Letters", "Converted to PDF copies"), Path.Combine("Letters", "Kept") };
+    Directory.CreateDirectory(dir);
+    MakeEmail(Path.Combine(dir, "Email.eml"), "In the folder itself");
+    foreach (string folder in inside)
+    {
+        Directory.CreateDirectory(Path.Combine(dir, folder));
+        MakeEmail(Path.Combine(dir, folder, "Email.eml"), "In " + folder.Replace('\\', '/'));
+    }
+    var when = new DateTime(2026, 12, 8, 9, 0, 0);
+    var mail = new FakeMail();
+    var res = Converter.Run(new[] { dir }, engine, new ConvertOptions(Recursive: true, TimeZone: "UTC"), when, mail);
+    string log = string.Join("\n", res.Log);
+    Ok(res.ExitCode == 0 && mail.Titles.SequenceEqual(new[] { "In the folder itself", "In Letters", "In Letters/Kept", "In Outputs", "In Outputting" }),
+       "which folders are passed over is as it was: any whose name begins 'Converted to PDF' or 'Output ', in capitals or not, at any depth; a folder named 'Outputs' or 'Outputting' is not one of them");
+    string Named(string folder, string begins) => $"  'Emails of the matter\\{folder}': its name begins '{begins}', which is how this program names ";
+    Ok(log.Contains("Folders inside that were passed over: 5. No email in them was converted, and nothing in them was looked at.")
+       && log.Contains(Named("Converted to PDF 2026-12-01 0900", "Converted to PDF") + "a folder of converted emails.") && log.Contains(Named("converted to pdf notes", "Converted to PDF") + "a folder of converted emails.")
+       && log.Contains(Named("Letters\\Converted to PDF copies", "Converted to PDF") + "a folder of converted emails.")
+       && log.Contains(Named("Output 2026-12-01 0900", "Output ") + "a bundle's output folder.") && log.Contains(Named("OUTPUT old", "Output ") + "a bundle's output folder."),
+       "the log names each folder that was passed over, by where it lies in the folder given, and says why: which of the two names its own begins with");
+    Ok(res.Log.Count(l => l.Contains("its name begins")) == 5 && !log.Contains("'Emails of the matter\\Outputs'") && !log.Contains("'Emails of the matter\\Letters\\Kept'"), "a folder that was looked in is not named, and each folder passed over is named once");
+    int heading = res.Log.FindIndex(l => l.StartsWith("Folders inside that were passed over"));
+    Ok(File.ReadAllLines(Path.Combine(res.OutputFolder!, "Conversion log.txt")).SequenceEqual(res.Log) && heading >= 0 && heading < res.Log.FindIndex(l => l == "Email.eml"),
+       "those lines are in the log as it is saved, before the first email's entry");
+
+    // Without '--recursive' no folder inside is looked in, and none is spoken of.
+    mail.Titles.Clear();
+    var flat = Converter.Run(new[] { dir }, engine, new ConvertOptions(TimeZone: "UTC"), when.AddMinutes(1), mail);
+    Ok(flat.ExitCode == 0 && mail.Titles.SequenceEqual(new[] { "In the folder itself" }) && !flat.Log.Any(l => l.Contains("passed over")), "without '--recursive' the folders inside are not looked in at all, and the log says nothing of folders passed over");
+
+    // The fourth review's own case: the only email lies in a folder whose name merely begins 'converted to pdf'.
+    string only = Path.Combine(root, "Only in a folder passed over");
+    Directory.CreateDirectory(Path.Combine(only, "converted to pdf notes"));
+    MakeEmail(Path.Combine(only, "converted to pdf notes", "Email.eml"), "In converted to pdf notes");
+    mail.Titles.Clear();
+    var nothing = Converter.Run(new[] { only }, engine, new ConvertOptions(Recursive: true, TimeZone: "UTC"), when, mail);
+    string nothingLog = string.Join("\n", nothing.Log);
+    Ok(nothing.ExitCode == 1 && mail.Titles.Count == 0 && nothingLog.Contains("No emails (.eml, .msg) were found.") && nothingLog.Contains("Folders inside that were passed over: 1.")
+       && nothingLog.Contains("  'Only in a folder passed over\\converted to pdf notes': its name begins 'Converted to PDF', which is how this program names a folder of converted emails."),
+       "where the only email lies in a folder that is passed over, it is still not converted, and the log that says no email was found now names the folder and says why it was passed over");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

@@ -67,7 +67,15 @@ public static class Converter
         var started = now ?? DateTime.Now;
         var log = new List<string> { $"Annexsure {Builder.Version} - converting to PDF", $"Run: {started:d MMMM yyyy HH:mm}", "" };
         WorkFolder.Sweep(options.WorkRoot);
-        var files = Gather(targets, options.Recursive);
+        var passedOver = new List<(string Folder, string Why)>();
+        var files = Gather(targets, options.Recursive, passedOver);
+        // Said before anything else, and also where no email was found: an email that lies in a folder passed over is not converted, and a person must be able to see why.
+        if (passedOver.Count > 0)
+        {
+            log.Add($"Folders inside that were passed over: {passedOver.Count}. No email in them was converted, and nothing in them was looked at.");
+            log.AddRange(passedOver.Select(p => $"  '{p.Folder}': {p.Why}."));
+            log.Add("");
+        }
         if (files.Count == 0)
         {
             log.Add("No emails (.eml, .msg) were found. Nothing was converted.");
@@ -534,24 +542,32 @@ public static class Converter
         return notes;
     }
 
-    /// <summary>The files to convert: those named, and those found in any folder named. Earlier output folders are passed over.</summary>
-    static List<string> Gather(IReadOnlyList<string> targets, bool recursive)
+    /// <summary>
+    /// The files to convert: those named, and those found in any folder named. A folder inside whose name begins as the name of one of this
+    /// program's own output folders does is passed over, and nothing in it is looked at.
+    /// </summary>
+    /// <param name="passedOver">Each folder passed over is added here, by where it lies in the folder given, with why it was passed over, for the log.</param>
+    static List<string> Gather(IReadOnlyList<string> targets, bool recursive, List<(string Folder, string Why)> passedOver)
     {
         var files = new List<string>();
-        void Folder(string dir)
+        void Folder(string dir, string shown)
         {
             files.AddRange(Directory.GetFiles(dir).Where(NeedsConverting).OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase));
             if (!recursive) return;
             foreach (var sub in Directory.GetDirectories(dir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
             {
                 string name = Path.GetFileName(sub);
-                if (!name.StartsWith(FolderPrefix, StringComparison.OrdinalIgnoreCase) && !name.StartsWith("Output ", StringComparison.OrdinalIgnoreCase)) Folder(sub);
+                bool ofEmails = name.StartsWith(FolderPrefix, StringComparison.OrdinalIgnoreCase), ofABundle = name.StartsWith("Output ", StringComparison.OrdinalIgnoreCase);
+                if (!ofEmails && !ofABundle) Folder(sub, Path.Combine(shown, name));
+                else passedOver.Add((Path.Combine(shown, name), ofEmails
+                    ? $"its name begins '{FolderPrefix}', which is how this program names a folder of converted emails"
+                    : "its name begins 'Output ', which is how this program names a bundle's output folder"));
             }
         }
         foreach (var raw in targets)
         {
             string target = Path.GetFullPath(raw.Trim('"'));
-            if (Directory.Exists(target)) Folder(target);
+            if (Directory.Exists(target)) Folder(target, new DirectoryInfo(target).Name);
             else if (File.Exists(target)) files.Add(target);
             else throw new ToolException($"Not found: {target}");
         }
