@@ -14,6 +14,10 @@ namespace AnnexureTools.Tests;
 /// those that is someone else's, with its version. This shows that they name what is really there: that the file holds no package the
 /// table leaves out, none at another version, and no library that came from somewhere else.
 ///
+/// .NET itself is the one thing the notices name without a patch number ('10.0'): each build takes in the fixes to .NET 10 that are
+/// current when it is made, so the patch number differs from one release to the next. Its libraries and the part of it that starts the
+/// program must still be .NET 10.0, a finished release, and of one version with each other. Every other package is held to its whole version.
+///
 /// Three things in the file are read. The build's own record of the packages it used (the file ending '.deps.json'), which gives
 /// each package's name and version and the libraries that came from it. Each library, for the version written into it, so that the
 /// record is not simply believed. And the part of the file that is not packed at all: the part of .NET that starts the program, which
@@ -29,6 +33,16 @@ public static class ProgramFile
 
     /// <summary>The package the part of .NET that starts the program comes from. It is in no record inside the file, so it is read for itself.</summary>
     public const string HostPackage = "Microsoft.NETCore.App.Host.win-x64";
+
+    /// <summary>True for the two packages that are .NET itself: its libraries, and the part of it that starts the program.</summary>
+    public static bool IsDotNetItself(string package) => package == HostPackage || package.StartsWith("Microsoft.NETCore.App.Runtime.", StringComparison.Ordinal);
+
+    /// <summary>
+    /// True if a package at this version is what the notices name. For every package but .NET itself that is the same version, to the letter.
+    /// .NET itself may be named by its first two numbers alone, and is then any finished release that begins with them.
+    /// </summary>
+    public static bool Agrees(string package, string named, string held) =>
+        named == held || (IsDotNetItself(package) && Regex.IsMatch(named, @"^\d+\.\d+$") && Regex.IsMatch(held, "^" + Regex.Escape(named) + @"\.\d+$"));
 
     /// <summary>The heading in the notices that the table of packages follows.</summary>
     public const string Heading = "## What the program file holds";
@@ -212,7 +226,7 @@ public static class ProgramFile
         {
             var named = table.Where(r => r.Package == name).Select(r => r.Version).ToList();
             if (named.Count == 0) wrong.Add($"The program file holds {name} {version}, and the notices do not name {name}.");
-            else if (!named.Contains(version)) wrong.Add($"The program file holds {name} {version}, and the notices name {name} {named[0]}.");
+            else if (!named.Any(n => Agrees(name, n, version))) wrong.Add($"The program file holds {name} {version}, and the notices name {name} {named[0]}.");
         }
         foreach (var (name, version) in table)
             if (name != HostPackage && !packages.Any(p => p.Name == name))
@@ -243,7 +257,7 @@ public static class ProgramFile
         else
         {
             if (hostNamed.Count == 0) wrong.Add($"The part of .NET that starts the program is {host[0]}, and the notices do not name {HostPackage}.");
-            else if (hostNamed[0] != host[0]) wrong.Add($"The part of .NET that starts the program is {host[0]}, and the notices name {HostPackage} {hostNamed[0]}.");
+            else if (!Agrees(HostPackage, hostNamed[0], host[0])) wrong.Add($"The part of .NET that starts the program is {host[0]}, and the notices name {HostPackage} {hostNamed[0]}.");
             if (runtime.Count != 1) wrong.Add($"The program file's record holds {runtime.Count} packages of .NET's own libraries, where there should be one.");
             else if (runtime[0] != host[0]) wrong.Add($"The part of .NET that starts the program is {host[0]}, and .NET's libraries in the program file are {runtime[0]}.");
         }

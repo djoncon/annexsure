@@ -13,18 +13,22 @@ is described under its own heading below.
 |---|---|---|
 | `PDFsharp` | 6.2.4 | PDFsharp |
 | `PDFsharp-MigraDoc` | 6.2.4 | MigraDoc |
-| `Microsoft.NETCore.App.Runtime.win-x64` | 10.0.16 | The .NET runtime's libraries |
-| `Microsoft.NETCore.App.Host.win-x64` | 10.0.16 | The part of the .NET runtime that starts the program |
+| `Microsoft.NETCore.App.Runtime.win-x64` | 10.0 | The .NET runtime's libraries |
+| `Microsoft.NETCore.App.Host.win-x64` | 10.0 | The part of the .NET runtime that starts the program |
 | `System.Security.Cryptography.Pkcs` | 10.0.15 | A .NET library that PDFsharp and MigraDoc need |
 | `Microsoft.Extensions.Logging.Abstractions` | 8.0.3 | A .NET library that PDFsharp and MigraDoc need |
 | `Microsoft.Extensions.DependencyInjection.Abstractions` | 8.0.2 | A .NET library that the one above needs |
 | `Microsoft.Windows.SDK.NET.Ref` | 10.0.19041.57 | Two libraries for reaching Windows |
 
-The versions of PDFsharp, MigraDoc, .NET, `System.Security.Cryptography.Pkcs`, and the Windows package are
-held in `src/App/App.csproj`. The two `Microsoft.Extensions` packages are at the versions that PDFsharp 6.2.4
-asks for them at. A step in the build and release workflows reads the built program file and fails if it
-holds a package that this table does not name, holds one at another version than the table gives, or does
-not hold one that the table names.
+The .NET runtime is named without the last part of its version. Each release is built with the fixes to
+.NET 10 that are current when it is built, so that last part differs from one release to the next.
+
+The versions of PDFsharp, MigraDoc, `System.Security.Cryptography.Pkcs`, and the Windows package are held in
+`src/App/App.csproj`. The two `Microsoft.Extensions` packages are at the versions that PDFsharp 6.2.4 asks
+for them at. A step in the build and release workflows reads the built program file and fails if it holds a
+package that this table does not name, holds one at another version than the table gives, or does not hold
+one that the table names. For the .NET runtime that step asks that it is a finished release of .NET 10.0,
+and that its two parts are of one version.
 
 ## PDFsharp 6.2.4
 

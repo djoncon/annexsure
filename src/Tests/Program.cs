@@ -63,7 +63,8 @@ if (args.Length == 3 && args[0] == "program-file")
     if (disagree.Count > 0) return 1;
     Console.WriteLine("PASS  every package in it is in the table in the notices at the version it is there at, and the table names none that is not there: " + ProgramFile.Summary(notices));
     Console.WriteLine("PASS  every library in it is one that its own record of the build lists, and gives the file version of itself that the record gives");
-    Console.WriteLine("PASS  the part of .NET that starts the program gives the version the notices name for it, the same as .NET's libraries beside it");
+    string dotNet = ProgramFile.HostVersions(ProgramFile.Read(File.ReadAllBytes(args[1])).Host).FirstOrDefault() ?? "";
+    Console.WriteLine($"PASS  .NET in the program file is {dotNet}: the notices name .NET without a patch number, and the part that starts the program is of one version with .NET's libraries beside it");
     return 0;
 }
 
@@ -3761,7 +3762,9 @@ Console.WriteLine("--- the program file is held against the notices: every packa
             .Append(("Invented.deps.json", Record(entries))).Append(("Invented.runtimeconfig.json", System.Text.Encoding.UTF8.GetBytes("{}"))));
     string Notices(params (string Package, string Version)[] rows) => "# Third-party notices\n\nWords.\n\n" + ProgramFile.Heading + "\n\nWords before the table.\n\n| Package | Version | What it is |\n|---|---|---|\n"
         + string.Concat(rows.Select(r => $"| `{r.Package}` | {r.Version} | invented |\n")) + "\nWords after the table.\n\n## Another heading\n\n| `Under.Another.Heading` | 9.9.9 | not in the table |\n";
-    string usualNotices = Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0.16"), (ProgramFile.HostPackage, "10.0.16"));
+    // The notices name .NET itself without a patch number, as the real ones do: each build takes in the fixes to .NET 10 that are current when it is made.
+    string usualNotices = Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0"), (ProgramFile.HostPackage, "10.0"));
+    string exactNotices = Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0.16"), (ProgramFile.HostPackage, "10.0.16"));
     IReadOnlyList<string> Held(byte[] program, string notices) => ProgramFile.NotAsNoticed(ProgramFile.Read(program), notices);
 
     var sound = ProgramFile.Read(Built("10.0.16", Usual()));
@@ -3774,22 +3777,34 @@ Console.WriteLine("--- the program file is held against the notices: every packa
     Ok(ProgramFile.Says(library) == (true, "1.0.0.0") && ProgramFile.Says(System.Text.Encoding.ASCII.GetBytes("not a library at all")) == (false, null),
        "the file version written into a library is read from the library itself, and a file that is not .NET code is told apart");
     var rows = ProgramFile.Named(usualNotices);
-    Ok(rows.Count == 3 && rows[0] == ("Invented.Pdf", "6.2.4") && rows[2] == (ProgramFile.HostPackage, "10.0.16") && ProgramFile.Named("# Notices\n\n| `A` | 1.0 |\n").Count == 0,
+    Ok(rows.Count == 3 && rows[0] == ("Invented.Pdf", "6.2.4") && rows[2] == (ProgramFile.HostPackage, "10.0") && ProgramFile.Named("# Notices\n\n| `A` | 1.0 |\n").Count == 0,
        "the packages the notices name are the rows of the one table under its heading: not its headings, its ruled line, or a table under another heading");
     Ok(ProgramFile.NotAsNoticed(sound, usualNotices).Count == 0, "a program file that holds what the notices name, each at the version they name, passes");
 
-    // What this is for: a later .NET SDK puts in a later .NET by itself, and the notices go on naming the earlier one.
-    var later = Held(Built("10.0.17", Usual(dotnet: "10.0.17")), usualNotices);
+    // .NET itself: the notices give no patch number for it, so a build that takes in later fixes to .NET 10 passes. Another .NET than 10.0 does not.
+    Ok(Held(Built("10.0.17", Usual(dotnet: "10.0.17")), usualNotices).Count == 0 && Held(Built("10.0.0", Usual(dotnet: "10.0.0")), usualNotices).Count == 0,
+       "a program file built with later fixes to .NET 10 than the last passes: the notices name .NET 10.0 without a patch number");
+    var other = Held(Built("10.1.0", Usual(dotnet: "10.1.0")), usualNotices);
+    var next = Held(Built("11.0.2", Usual(dotnet: "11.0.2")), usualNotices);
+    var early = Held(Built("10.0.17", Usual(dotnet: "10.0.17-preview.1")), usualNotices);
+    Ok(other.Count == 2 && other.Contains("The program file holds Microsoft.NETCore.App.Runtime.win-x64 10.1.0, and the notices name Microsoft.NETCore.App.Runtime.win-x64 10.0.")
+       && other.Contains("The part of .NET that starts the program is 10.1.0, and the notices name Microsoft.NETCore.App.Host.win-x64 10.0.")
+       && next.Count == 2 && next.Any(l => l.Contains("win-x64 11.0.2, and the notices name")) && early.Any(l => l.Contains("10.0.17-preview.1, and the notices name")),
+       "one built with another .NET than 10.0, or with a .NET 10 that is not a finished release, fails: for .NET's libraries, and for the part of .NET that starts the program");
+    var later = Held(Built("10.0.17", Usual(dotnet: "10.0.17")), exactNotices);
     Ok(later.Count == 2 && later.Contains("The program file holds Microsoft.NETCore.App.Runtime.win-x64 10.0.17, and the notices name Microsoft.NETCore.App.Runtime.win-x64 10.0.16.")
-       && later.Contains("The part of .NET that starts the program is 10.0.17, and the notices name Microsoft.NETCore.App.Host.win-x64 10.0.16."),
-       "a program file built with a later .NET than the notices name fails, twice over: for .NET's libraries, and for the part of .NET that starts the program");
+       && later.Contains("The part of .NET that starts the program is 10.0.17, and the notices name Microsoft.NETCore.App.Host.win-x64 10.0.16.") && Held(Built("10.0.16", Usual()), exactNotices).Count == 0,
+       "were the notices to give a patch number for .NET, the program file would be held to it");
+    var loose = Held(Built("10.0.16", Usual()), Notices(("Invented.Pdf", "6.2"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0"), (ProgramFile.HostPackage, "10.0")));
+    Ok(loose.Count == 1 && loose[0] == "The program file holds Invented.Pdf 6.2.4, and the notices name Invented.Pdf 6.2.",
+       "only .NET itself may be named without a patch number: any other package must be named at its whole version");
     var moved = Held(Built("10.0.16", Usual(pdf: "6.5.0")), usualNotices);
     Ok(moved.Count == 1 && moved[0] == "The program file holds Invented.Pdf 6.5.0, and the notices name Invented.Pdf 6.2.4.", "a package at another version than the notices name fails, and the line gives both versions");
     var unnamed = Usual();
     unnamed.Add(("Invented.Other/8.0.3", "package", "lib/net8.0/Invented.Other.dll", "1.0.0.0"));
     var notNamed = Held(Built("10.0.16", unnamed), usualNotices);
     Ok(notNamed.Count == 1 && notNamed[0] == "The program file holds Invented.Other 8.0.3, and the notices do not name Invented.Other.", "a package the notices do not name at all fails");
-    var gone = Held(Built("10.0.16", Usual()), Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0.16"), (ProgramFile.HostPackage, "10.0.16"), ("Gone.Away", "1.2.3")));
+    var gone = Held(Built("10.0.16", Usual()), Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0"), (ProgramFile.HostPackage, "10.0"), ("Gone.Away", "1.2.3")));
     Ok(gone.Count == 1 && gone[0] == "The notices name Gone.Away 1.2.3, and the program file does not hold Gone.Away.", "a package the notices name that is not in the program file fails: the notices may not say more than is there");
 
     // The record inside the program file is not simply believed: the libraries themselves are counted and read.
@@ -3803,12 +3818,11 @@ Console.WriteLine("--- the program file is held against the notices: every packa
 
     // The part of .NET that starts the program is in no record, so it is read for itself.
     var apart = Held(Built("10.0.17", Usual()), usualNotices);
-    Ok(apart.Count == 2 && apart.Contains("The part of .NET that starts the program is 10.0.17, and the notices name Microsoft.NETCore.App.Host.win-x64 10.0.16.")
-       && apart.Contains("The part of .NET that starts the program is 10.0.17, and .NET's libraries in the program file are 10.0.16."),
-       "the part of .NET that starts the program, at another version than .NET's libraries beside it, fails on both counts");
+    Ok(apart.Count == 1 && apart[0] == "The part of .NET that starts the program is 10.0.17, and .NET's libraries in the program file are 10.0.16.",
+       "the part of .NET that starts the program, with other fixes than .NET's libraries beside it, fails: the two must be of one version, whichever it is");
     var silent = Held(Built(null, Usual()), usualNotices);
     Ok(silent.Count == 1 && silent[0] == "The part of .NET that starts the program does not give its version where this check looks for it.", "a part that starts the program and gives no version fails: what cannot be read is not passed");
-    var noHostRow = Held(Built("10.0.16", Usual()), Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0.16")));
+    var noHostRow = Held(Built("10.0.16", Usual()), Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0")));
     Ok(noHostRow.Count == 1 && noHostRow[0] == "The part of .NET that starts the program is 10.0.16, and the notices do not name Microsoft.NETCore.App.Host.win-x64.", "notices that leave out the package it comes from fail");
 
     // Files that are not what the check expects.
@@ -3822,23 +3836,23 @@ Console.WriteLine("--- the program file is held against the notices: every packa
        "a file that is not a packed .NET program, and one cut short, are refused in plain words and not half-read");
 
     // The real notices and the real project file. Before the program is built there is no program file to read, so this holds the two files against each other:
-    // the table names each package the project file asks for, .NET itself, and the Windows package, each at the version the project file holds it at.
+    // the table names each package the project file asks for, and the Windows package, each at the version the project file holds it at, and .NET itself by the
+    // .NET the project is written for, without a patch number.
     string? top = AppContext.BaseDirectory;
     while (top != null && !File.Exists(Path.Combine(top, "THIRD-PARTY-NOTICES.md"))) top = Path.GetDirectoryName(top.TrimEnd('\\', '/'));
     string realNotices = top == null ? "" : File.ReadAllText(Path.Combine(top, "THIRD-PARTY-NOTICES.md"));
     string project = top == null ? "" : File.ReadAllText(Path.Combine(top, "src", "App", "App.csproj"));
     var named = ProgramFile.Named(realNotices).ToDictionary(r => r.Package, r => r.Version);
     var asked = System.Text.RegularExpressions.Regex.Matches(project, "<PackageReference Include=\"([^\"]+)\" Version=\"([^\"]+)\"").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
-    string heldDotNet = System.Text.RegularExpressions.Regex.Match(project, "<HeldDotNetVersion>([0-9.]+)</HeldDotNetVersion>").Groups[1].Value;
+    string forDotNet = System.Text.RegularExpressions.Regex.Match(project, "<TargetFramework>net([0-9]+\\.[0-9]+)-windows").Groups[1].Value;
     string heldWindows = System.Text.RegularExpressions.Regex.Match(project, "<WindowsSdkPackageVersion>([0-9.]+)</WindowsSdkPackageVersion>").Groups[1].Value;
     Ok(asked.Count == 3 && asked.All(p => named.GetValueOrDefault(p.Key) == p.Value),
        $"THIRD-PARTY-NOTICES.md names each package the project file asks for, at the version it asks for: {string.Join(", ", asked.Select(p => p.Key + " " + p.Value))}");
-    Ok(heldDotNet != "" && named.GetValueOrDefault("Microsoft.NETCore.App.Runtime.win-x64") == heldDotNet && named.GetValueOrDefault(ProgramFile.HostPackage) == heldDotNet
-       && heldWindows != "" && named.GetValueOrDefault("Microsoft.Windows.SDK.NET.Ref") == heldWindows,
-       $"it names .NET ({heldDotNet}: its libraries, and the part that starts the program) and the Windows package ({heldWindows}) at the versions the project file holds them at");
-    Ok(new[] { "KnownFrameworkReference", "KnownRuntimePack", "KnownAppHostPack" }.All(item => System.Text.RegularExpressions.Regex.IsMatch(project,
-           "<" + item + " Update=\"Microsoft\\.NETCore\\.App\">\\s*<(LatestRuntimeFrameworkVersion|AppHostPackVersion) Condition=\"'%\\(TargetFramework\\)' == 'net10\\.0'\">\\$\\(HeldDotNetVersion\\)</")),
-       "the project file hands the version it holds .NET at to each of the three places a .NET SDK takes its own choice from: the libraries, the pack they are copied from, and the part that starts the program");
+    Ok(forDotNet == "10.0" && named.GetValueOrDefault("Microsoft.NETCore.App.Runtime.win-x64") == forDotNet && named.GetValueOrDefault(ProgramFile.HostPackage) == forDotNet,
+       $"it names .NET itself (its libraries, and the part that starts the program) as the .NET the project is written for ({forDotNet}), without a patch number");
+    Ok(heldWindows != "" && named.GetValueOrDefault("Microsoft.Windows.SDK.NET.Ref") == heldWindows, $"it names the Windows package at the version the project file holds it at ({heldWindows})");
+    Ok(!new[] { "KnownFrameworkReference", "KnownRuntimePack", "KnownAppHostPack", "RuntimeFrameworkVersion", "HeldDotNetVersion" }.Any(project.Contains),
+       "the project file does not hold .NET itself at a version, so that each build takes in the fixes to .NET 10 that are current when it is made");
 }
 
 Console.WriteLine("--- an email that is encrypted, and one that carries a digital signature ---");

@@ -33,10 +33,11 @@
 - The tests and the self-test read the program's own code as it was built, and fail if it names anything of
   the network or the registry, or starts a program other than File Explorer. `2 Build program.cmd` runs the
   tests before it builds.
-- The versions of .NET and of Microsoft's Windows package that go into the program file are held in the
-  project file, so that a build with a later .NET SDK holds the same ones. The third-party notices list every
-  package in the program file with its version, and the workflows fail if the built program file and that
-  list disagree.
+- The third-party notices list every package in the program file with its version, and the workflows fail if
+  the built program file and that list disagree. The version of Microsoft's Windows package is held in the
+  project file, so that a build with a later .NET SDK holds the same one. The .NET runtime is not held: each
+  release takes in the fixes to .NET 10 that are current when it is built, and the notices name it as
+  .NET 10.0.
 - The build and release workflows use versions of GitHub's checkout and .NET setup actions that run on
   Node.js 24.
 
