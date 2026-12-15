@@ -73,6 +73,27 @@ if (args.Length == 3 && args[0] == "program-file")
 // added to it is for the smallest times, where the clock's own unsteadiness is larger than the work.
 bool Steady(double once, double twice) => twice <= once * 3 + 1;
 
+// The timing given for work that did not finish in the time it was waited for.
+const double NotFinished = 999;
+
+// How a timed input is judged where a number of seconds would not be steady. On a build machine shared with other work, anything may run several times slower for a
+// while, and a limit in seconds that leaves room for that shows nothing. So the input is timed at one size and at twice that size, and only the growth is judged:
+// twice the input must take about twice as long, not four times (Steady, above).
+// Other work on the machine can still make one of the two timings long by itself. So where the two do not pass, both are taken again, up to three times in all, and
+// the shortest of each is kept: other work only ever adds to a timing, so the shortest is the nearest to the work's own. Work that has really come to grow with the
+// square of its input fails every time it is tried, and work that does not finish while it is waited for is never passed.
+(bool Even, double Once, double Twice, int Tries) Grows(Func<double> once, Func<double> twice)
+{
+    double least = double.MaxValue, leastTwice = double.MaxValue;
+    for (int tries = 1; ; tries++)
+    {
+        least = Math.Min(least, once());
+        leastTwice = Math.Min(leastTwice, twice());
+        bool even = least < NotFinished && leastTwice < NotFinished && Steady(least, leastTwice);
+        if (even || tries == 3) return (even, least, leastTwice, tries);
+    }
+}
+
 int failed = 0, passed = 0;
 void Ok(bool cond, string what)
 {
@@ -141,6 +162,28 @@ string PageText(string pdf, int index)
 Dictionary<string, string> Hashes(string dir) => Directory.GetFiles(dir).Where(f => !f.EndsWith(".xlsx")).ToDictionary(f => f, Builder.Sha256);
 
 // ------------------------------------------------------------------ small pieces
+Console.WriteLine("--- how a timed test is judged: by how the time grows with the input, not by a number of seconds ---");
+{
+    // Invented timings, given in turn, so that the judging can be tried without waiting for a computer to be busy.
+    int asked = 0;
+    Func<double> Timings(params double[] seconds) { int next = 0; return () => { asked++; return seconds[Math.Min(next++, seconds.Length - 1)]; }; }
+    var usual = Grows(Timings(0.5), Timings(0.7));
+    Ok(usual.Even && usual.Tries == 1 && asked == 2, "twice the input in about twice the time passes at the first try, and nothing is timed again");
+    var busy = Grows(Timings(3.2), Timings(5.8));
+    Ok(busy.Even && busy.Tries == 1 && !(3.2 < 3 && 5.8 < 5),
+       "timings like those of a busy computer (3.2 s and 5.8 s, where 0.5 s and 0.7 s are usual) pass, because the time still only doubled; a limit of 3 and 5 seconds failed them");
+    asked = 0;
+    var burst = Grows(Timings(1.0, 1.1, 1.0), Timings(6.0, 2.1, 2.0));
+    Ok(burst.Even && burst.Tries == 2 && burst.Once == 1.0 && burst.Twice == 2.1 && asked == 4,
+       "one timing made long by other work is taken again, and the shortest of each is kept: the second try passes");
+    asked = 0;
+    var squared = Grows(Timings(2.0, 2.1, 1.9), Timings(8.0, 8.4, 7.9));
+    Ok(!squared.Even && squared.Tries == 3 && asked == 6 && squared.Once == 1.9 && squared.Twice == 7.9,
+       "work that takes four times as long for twice the input fails, after three tries and no more");
+    Ok(!Grows(Timings(1.0), Timings(NotFinished)).Even && !Grows(Timings(NotFinished), Timings(5.0)).Even && !Grows(Timings(NotFinished), Timings(NotFinished)).Even,
+       "work that does not finish while it is waited for, at either size, is never passed");
+}
+
 Console.WriteLine("--- small pieces ---");
 Ok(Text.Letter(0) == "A" && Text.Letter(25) == "Z" && Text.Letter(26) == "AA" && Text.Letter(27) == "AB" && Text.Letter(701) == "ZZ", "letters run A to Z, then AA, AB ...");
 Ok(Text.ParsePages("1-3, 5", 6, "x").SequenceEqual(new[] { 0, 1, 2, 4 }) && Text.ParsePages("", 2, "x").Count == 2, "page ranges are read (1-3, 5; blank = all)");
@@ -2234,10 +2277,12 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
 
     // ---- The second review, finding G: three more inputs of about a megabyte that took from 39 seconds to more than 8 minutes.
     MailBody? links = null, moreLinks = null, breaks = null, decorated = null;
-    double manyLinks = Took(() => links = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 45_000)), Array.Empty<MailAttachment>()));
-    double twiceAsMany = Took(() => moreLinks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 90_000)), Array.Empty<MailAttachment>()));
-    Ok(manyLinks < 3 && twiceAsMany < 5 && Steady(manyLinks, twiceAsMany),
-       $"45,000 links in one paragraph, each after a word in bold, are read in under 3 seconds, and 90,000 in under 5, about twice as long and not four times (they took {manyLinks:0.0} s and {twiceAsMany:0.0} s)");
+    // Judged by how the time grows, not by a number of seconds: on a busy computer this once took 3.2 s and 5.8 s against limits of 3 and 5, with nothing wrong.
+    var manyLinks = Grows(
+        () => Took(() => links = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 45_000)), Array.Empty<MailAttachment>())),
+        () => Took(() => moreLinks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 90_000)), Array.Empty<MailAttachment>())));
+    Ok(manyLinks.Even,
+       $"45,000 links in one paragraph, each after a word in bold, are read, and 90,000 in about twice as long, not four times (they took {manyLinks.Once:0.0} s and {manyLinks.Twice:0.0} s)");
     string linkWords = links == null ? "" : MailLayout.Text(links.Blocks).TrimEnd('\n');
     Ok(linkWords == string.Concat(Enumerable.Repeat("xz <q>", 45_000)) && links!.Blocks.Count == 1 && ((MailParagraph)links.Blocks[0]).Runs.Count(r => r.Bold) == 45_000,
        "and nothing is lost or moved: each word, each link's words, and where each link leads, in order, with the bold still on the words it was on");
@@ -3388,14 +3433,23 @@ Console.WriteLine("--- the third review: small inputs that were still slow ---")
     Ok(Marks(tones.Log).Any(l => l.Contains("several joined into one picture") && l.Contains("and 99980 more")), "and the log still marks the file and counts every one of them: the first twenty are given, and 99,980 more are counted");
 
     // Variations. Rows of uneven length, the widest last; six columns; a table set out as paragraphs because one cell is too long; a table inside a table.
-    var uneven = Timed(Rows(60_000, i => i == 60_000 ? "<tr><td>a</td><td>b</td><td>c</td><td>last</td></tr>" : $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
-    var six = Timed(Rows(40_000, i => $"<tr><td>{i}</td><td>b</td><td>c</td><td>d</td><td>e</td><td>f</td></tr>"));
+    // Each is judged by how its time grows from half its rows to all of them, not by a number of seconds: on a busy computer two of these once took 4.8 s and 6.1 s
+    // against a limit of 5, with nothing wrong.
+    string Uneven(int n) => Rows(n, i => i == n ? "<tr><td>a</td><td>b</td><td>c</td><td>last</td></tr>" : $"<tr><td>Item {i}</td><td>${i}</td></tr>");
+    string Six(int n) => Rows(n, i => $"<tr><td>{i}</td><td>b</td><td>c</td><td>d</td><td>e</td><td>f</td></tr>");
     string longCell = string.Join("<br>", Enumerable.Range(1, 60).Select(i => $"Line {i} of the schedule."));
-    var setOut = Timed(Rows(50_000, i => i == 7 ? $"<tr><td>Schedule</td><td>{longCell}</td></tr>" : $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
-    var nested = Timed(Rows(20_000, i => $"<tr><td>Item {i}</td><td><table><tr><td>${i}</td></tr></table></td></tr>"));
-    Ok(uneven.Seconds < 5 && six.Seconds < 5 && setOut.Seconds < 5 && nested.Seconds < 5 && uneven.Page.Contains("last") && six.Page.Split('\n').Count(l => l == "f") == 40_000
+    string SetOut(int n) => Rows(n, i => i == 7 ? $"<tr><td>Schedule</td><td>{longCell}</td></tr>" : $"<tr><td>Item {i}</td><td>${i}</td></tr>");
+    string Nested(int n) => Rows(n, i => $"<tr><td>Item {i}</td><td><table><tr><td>${i}</td></tr></table></td></tr>");
+    (double Seconds, string Page, string Log) uneven = default, six = default, setOut = default, nested = default;
+    var unevenGrows = Grows(() => Timed(Uneven(30_000)).Seconds, () => (uneven = Timed(Uneven(60_000))).Seconds);
+    var sixGrows = Grows(() => Timed(Six(20_000)).Seconds, () => (six = Timed(Six(40_000))).Seconds);
+    var setOutGrows = Grows(() => Timed(SetOut(25_000)).Seconds, () => (setOut = Timed(SetOut(50_000))).Seconds);
+    var nestedGrows = Grows(() => Timed(Nested(10_000)).Seconds, () => (nested = Timed(Nested(20_000))).Seconds);
+    Ok(unevenGrows.Even && sixGrows.Even && setOutGrows.Even && nestedGrows.Even && uneven.Page.Contains("last") && six.Page.Split('\n').Count(l => l == "f") == 40_000
        && setOut.Log.Contains("set out as ordinary paragraphs") && setOut.Page.Contains("Line 60 of the schedule.") && setOut.Page.Contains("Item 50000") && nested.Page.Contains("$20000"),
-       $"so are tables of other shapes: 60,000 rows with the widest last ({uneven.Seconds:0.0} s), 40,000 rows of six columns ({six.Seconds:0.0} s), 50,000 rows set out as paragraphs because one cell is too long ({setOut.Seconds:0.0} s), and 20,000 rows each holding a table ({nested.Seconds:0.0} s)");
+       $"so are tables of other shapes, each taking about twice as long for all its rows as for half of them, not four times: 60,000 rows with the widest last ({unevenGrows.Once:0.0} s for half, {unevenGrows.Twice:0.0} s for all), "
+       + $"40,000 rows of six columns ({sixGrows.Once:0.0} s, {sixGrows.Twice:0.0} s), 50,000 rows set out as paragraphs because one cell is too long ({setOutGrows.Once:0.0} s, {setOutGrows.Twice:0.0} s), "
+       + $"and 20,000 rows each holding a table ({nestedGrows.Once:0.0} s, {nestedGrows.Twice:0.0} s)");
     // Empty pieces in other places: at the end of a paragraph, in the cells of a table, in a list, and struck through.
     var inCells = Timed(Rows(2, i => "<tr><td>" + string.Concat(Enumerable.Repeat("<i> </i><u>&nbsp;</u>", 100_000)) + $"Cell {i}</td><td>x</td></tr>"));
     var inList = Timed("<ul>" + string.Concat(Enumerable.Range(1, 3).Select(i => "<li>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b><br>", 100_000)) + $"Point {i}</li>")) + "</ul>");
