@@ -2265,13 +2265,16 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
 
     // HTML written to take a long time to read.
     MailBody? styles = null, comments = null;
-    double manyStyles = Took(() => styles = MailHtml.FromHtml("<p>Dear Sam,</p>" + string.Concat(Enumerable.Repeat("<style></style>", 80_000)) + "<p>Regards, Alex</p>", Array.Empty<MailAttachment>()));
-    double manyComments = Took(() => comments = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("x<!---->", 200_000)), Array.Empty<MailAttachment>()));
-    double twiceTheStyles = Took(() => MailHtml.FromHtml("<p>Dear Sam,</p>" + string.Concat(Enumerable.Repeat("<style></style>", 160_000)) + "<p>Regards, Alex</p>", Array.Empty<MailAttachment>()));
-    double twiceTheComments = Took(() => MailHtml.FromHtml(string.Concat(Enumerable.Repeat("x<!---->", 400_000)), Array.Empty<MailAttachment>()));
-    Ok(manyStyles < 5 && manyComments < 5 && twiceTheStyles < 10 && twiceTheComments < 10 && Steady(manyStyles, twiceTheStyles) && Steady(manyComments, twiceTheComments),
-       $"80,000 empty style sheets, or 200,000 letters each followed by a comment, are each read in under 5 seconds, and twice as many take about twice as long, not four times "
-       + $"(they took {manyStyles:0.0} s and {manyComments:0.0} s; twice as many, {twiceTheStyles:0.0} s and {twiceTheComments:0.0} s)");
+    // Each timed input in these tests is judged by how its time grows from one size to twice that size, not by a number of seconds (see Grows, at the top).
+    var manyStyles = Grows(
+        () => Took(() => styles = MailHtml.FromHtml("<p>Dear Sam,</p>" + string.Concat(Enumerable.Repeat("<style></style>", 80_000)) + "<p>Regards, Alex</p>", Array.Empty<MailAttachment>())),
+        () => Took(() => MailHtml.FromHtml("<p>Dear Sam,</p>" + string.Concat(Enumerable.Repeat("<style></style>", 160_000)) + "<p>Regards, Alex</p>", Array.Empty<MailAttachment>())));
+    var manyComments = Grows(
+        () => Took(() => comments = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("x<!---->", 200_000)), Array.Empty<MailAttachment>())),
+        () => Took(() => MailHtml.FromHtml(string.Concat(Enumerable.Repeat("x<!---->", 400_000)), Array.Empty<MailAttachment>())));
+    Ok(manyStyles.Even && manyComments.Even,
+       $"80,000 empty style sheets, or 200,000 letters each followed by a comment, are each read, and twice as many take about twice as long, not four times "
+       + $"(they took {manyStyles.Once:0.0} s and {manyComments.Once:0.0} s; twice as many, {manyStyles.Twice:0.0} s and {manyComments.Twice:0.0} s)");
     Ok(styles != null && MailLayout.Text(styles.Blocks).Contains("Regards, Alex") && comments != null && MailLayout.Text(comments.Blocks).Replace("\n", "") == new string('x', 200_000),
        "and nothing is lost in either: the words after the style sheets are there, and so is every one of the letters");
 
@@ -2286,17 +2289,19 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     string linkWords = links == null ? "" : MailLayout.Text(links.Blocks).TrimEnd('\n');
     Ok(linkWords == string.Concat(Enumerable.Repeat("xz <q>", 45_000)) && links!.Blocks.Count == 1 && ((MailParagraph)links.Blocks[0]).Runs.Count(r => r.Bold) == 45_000,
        "and nothing is lost or moved: each word, each link's words, and where each link leads, in order, with the bold still on the words it was on");
-    double manyBreaks = Took(() => breaks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("a<br>", 100_000)) + string.Concat(Enumerable.Repeat("<a href=\"https://example.org/p\">here</a> ", 20_000)), Array.Empty<MailAttachment>()));
+    var manyBreaks = Grows(
+        () => Took(() => breaks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("a<br>", 100_000)) + string.Concat(Enumerable.Repeat("<a href=\"https://example.org/p\">here</a> ", 20_000)), Array.Empty<MailAttachment>())),
+        () => Took(() => MailHtml.FromHtml(string.Concat(Enumerable.Repeat("a<br>", 200_000)) + string.Concat(Enumerable.Repeat("<a href=\"https://example.org/p\">here</a> ", 40_000)), Array.Empty<MailAttachment>())));
     string breakWords = breaks == null ? "" : MailLayout.Text(breaks.Blocks).TrimEnd('\n');
-    double twiceTheBreaks = Took(() => MailHtml.FromHtml(string.Concat(Enumerable.Repeat("a<br>", 200_000)) + string.Concat(Enumerable.Repeat("<a href=\"https://example.org/p\">here</a> ", 40_000)), Array.Empty<MailAttachment>()));
-    Ok(manyBreaks < 3 && twiceTheBreaks < 6 && Steady(manyBreaks, twiceTheBreaks) && breakWords.StartsWith("a\na\na\n") && breakWords.Split('\n').Length == 100_001
+    Ok(manyBreaks.Even && breakWords.StartsWith("a\na\na\n") && breakWords.Split('\n').Length == 100_001
        && System.Text.RegularExpressions.Regex.Matches(breakWords, @"here <https://example\.org/p>").Count == 20_000,
-       $"100,000 lines ended by a line break, then 20,000 links, are read in under 3 seconds, with every line and every link's address there; twice as many take about twice as long, not four times "
-       + $"(they took {manyBreaks:0.0} s and {twiceTheBreaks:0.0} s)");
-    double longStyle = Took(() => decorated = MailHtml.FromHtml("<p style=\"" + string.Concat(Enumerable.Repeat("text-decoration:", 65_000)) + "\">Dear Sam,</p>", Array.Empty<MailAttachment>()));
-    double twiceAsLong = Took(() => MailHtml.FromHtml("<p style=\"" + string.Concat(Enumerable.Repeat("text-decoration:", 130_000)) + "\">Dear Sam,</p>", Array.Empty<MailAttachment>()));
-    Ok(longStyle < 3 && twiceAsLong < 6 && Steady(longStyle, twiceAsLong) && decorated != null && MailLayout.Text(decorated.Blocks).TrimEnd('\n') == "Dear Sam,",
-       $"a style of a megabyte that says 'text-decoration:' over and over is read in under 3 seconds, and one of two megabytes in about twice as long, not four times (they took {longStyle:0.0} s and {twiceAsLong:0.0} s)");
+       $"100,000 lines ended by a line break, then 20,000 links, are read with every line and every link's address there; twice as many take about twice as long, not four times "
+       + $"(they took {manyBreaks.Once:0.0} s and {manyBreaks.Twice:0.0} s)");
+    var longStyle = Grows(
+        () => Took(() => decorated = MailHtml.FromHtml("<p style=\"" + string.Concat(Enumerable.Repeat("text-decoration:", 65_000)) + "\">Dear Sam,</p>", Array.Empty<MailAttachment>())),
+        () => Took(() => MailHtml.FromHtml("<p style=\"" + string.Concat(Enumerable.Repeat("text-decoration:", 130_000)) + "\">Dear Sam,</p>", Array.Empty<MailAttachment>())));
+    Ok(longStyle.Even && decorated != null && MailLayout.Text(decorated.Blocks).TrimEnd('\n') == "Dear Sam,",
+       $"a style of a megabyte that says 'text-decoration:' over and over is read, and one of two megabytes in about twice as long, not four times (they took {longStyle.Once:0.0} s and {longStyle.Twice:0.0} s)");
     bool Underlined(string style) => ((MailParagraph)MailHtml.FromHtml($"<p style=\"{style}\">Dear Sam,</p>", Array.Empty<MailAttachment>()).Blocks[0]).Runs.All(r => r.Underline);
     Ok(Underlined("text-decoration:underline") && Underlined("color:red; TEXT-DECORATION : underline dotted") && Underlined("text-decoration-line: underline overline") && Underlined("text-decoration:none;text-decoration:underline")
        && !Underlined("text-decoration:none") && !Underlined("text-decoration:underline;text-decoration:none") && !Underlined("font-family:'text-decoration:underline'") && !Underlined("text-decoration-color: red"),
@@ -2753,17 +2758,22 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
        "bodies that say the same raise nothing: not for formatting or spacing, and not for the way Outlook writes a link, an address and a picture's place into plain text; where the HTML says more than the others, that is noted as a difference"
        + (Silent(asOutlookWritesIt) ? "" : " - " + asOutlookWritesIt.Notes.FirstOrDefault(n => n.Contains("not in the same order"))));
     string longBody = string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{i} "));
-    var big = Message($"<p>{longBody}</p>", @"{\rtf1\ansi " + string.Concat(Enumerable.Range(0, 60_000).Select(i => $"other{i} ")) + "}", string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{59_999 - i} ")));
-    double threeBodies = reading;
-    Ok(threeBodies < 5 && Says(big, "of the rich text", "60,000 word(s)") && Says(big, "of the plain text"), $"three bodies of 60,000 words each, none like another, are read and compared in under 5 seconds ({threeBodies:0.0} s)");
+    // Timed at half that size as well, and judged by how the time grows, not by a number of seconds.
+    string Numbered(string stem, int n) => string.Concat(Enumerable.Range(0, n).Select(i => $"{stem}{i} "));
+    Mail big = null!;
+    var threeBodies = Grows(
+        () => { Message($"<p>{Numbered("word", 30_000)}</p>", @"{\rtf1\ansi " + Numbered("other", 30_000) + "}", Backwards(30_000)); return reading; },
+        () => { big = Message($"<p>{longBody}</p>", @"{\rtf1\ansi " + Numbered("other", 60_000) + "}", Backwards(60_000)); return reading; });
+    Ok(threeBodies.Even && Says(big, "of the rich text", "60,000 word(s)") && Says(big, "of the plain text"),
+       $"three bodies of 60,000 words each, none like another, are read and compared in about twice the time that three of 30,000 take, not four times ({threeBodies.Once:0.0} s and {threeBodies.Twice:0.0} s)");
     // Two bodies, the one holding the other's words in the opposite order, at that size and at twice that size. Without rich text, which the test's own packing of it would make slow.
     string Backwards(int n) => string.Concat(Enumerable.Range(0, n).Select(i => $"word{n - 1 - i} "));
-    var twoBodies = Message($"<p>{longBody}</p>", null, Backwards(60_000));
-    double once = reading;
-    var twoLonger = Message("<p>" + string.Concat(Enumerable.Range(0, 120_000).Select(i => $"word{i} ")) + "</p>", null, Backwards(120_000));
-    double twice = reading;
-    Ok(once < 5 && twice < 10 && Steady(once, twice) && Says(twoBodies, "of the plain text", "59,999 word(s)") && Says(twoLonger, "of the plain text", "119,999 word(s)"),
-       $"two bodies of 60,000 words, one holding the other's words backwards, are compared in under 5 seconds, and two of 120,000 in about twice as long, not four times ({once:0.0} s and {twice:0.0} s)");
+    Mail twoBodies = null!, twoLonger = null!;
+    var backwards = Grows(
+        () => { twoBodies = Message($"<p>{longBody}</p>", null, Backwards(60_000)); return reading; },
+        () => { twoLonger = Message("<p>" + Numbered("word", 120_000) + "</p>", null, Backwards(120_000)); return reading; });
+    Ok(backwards.Even && Says(twoBodies, "of the plain text", "59,999 word(s)") && Says(twoLonger, "of the plain text", "119,999 word(s)"),
+       $"two bodies of 60,000 words, one holding the other's words backwards, are compared, and two of 120,000 in about twice as long, not four times ({backwards.Once:0.0} s and {backwards.Twice:0.0} s)");
 }
 
 Console.WriteLine("--- the second review: a saved attachment that is gone before it is put in its place ---");
@@ -3412,24 +3422,26 @@ Console.WriteLine("--- the third review: small inputs that were still slow ---")
 
     // The reviewer's three: a two-column table of 50,000 rows (27.5 s, and 142 s for 100,000); '<b>&nbsp;</b>&nbsp;' 200,000 times (16.9 s);
     // 100,000 different characters, each with a skin-tone mark (22.9 s).
-    var table = Timed(Rows(50_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
-    var tableTwice = Timed(Rows(100_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
-    // The limits leave room for a slower computer. Before the fix each of the three took more than half a minute on the computer they were written on, and twice the input more than four times as long.
-    Ok(table.Seconds < 10 && tableTwice.Seconds < 20 && Steady(table.Seconds, tableTwice.Seconds),
-       $"a two-column table of 50,000 rows is converted in under 10 seconds, and one of 100,000 in about twice as long, not four times (they took {table.Seconds:0.0} s and {tableTwice.Seconds:0.0} s)");
+    // Each is judged by how its time grows, not by a number of seconds (see Grows, at the top). Before the fix each of the three took more than half a minute on the
+    // computer they were written on, and twice the input more than four times as long.
+    (double Seconds, string Page, string Log) nothingYet = (NotFinished, "", "");
+    var (table, tableTwice, empties, emptiesTwice, tones, tonesTwice) = (nothingYet, nothingYet, nothingYet, nothingYet, nothingYet, nothingYet);
+    var tableGrows = Grows(() => (table = Timed(Rows(50_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"))).Seconds, () => (tableTwice = Timed(Rows(100_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"))).Seconds);
+    Ok(tableGrows.Even,
+       $"a two-column table of 50,000 rows is converted, and one of 100,000 in about twice as long, not four times (they took {tableGrows.Once:0.0} s and {tableGrows.Twice:0.0} s)");
     Ok(table.Page.Contains("Item 1\n$1\n") && table.Page.Contains("Item 50000\n$50000\n") && table.Page.Split('\n').Count(l => l.StartsWith("Item ")) == 50_000 && table.Log.Contains("Text check: all"),
        "and every row of it is on the page, in order");
-    var empties = Timed("<p>Dear Sam," + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "I agree.</p><p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "Regards, Alex</p>");
-    var emptiesTwice = Timed("<p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "I agree.</p><p>Regards, Alex" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "</p>");
-    Ok(empties.Seconds < 10 && emptiesTwice.Seconds < 20 && Steady(empties.Seconds, emptiesTwice.Seconds),
-       $"200,000 empty pieces of bold text at the start of a paragraph are read in under 10 seconds, and 400,000 in about twice as long, not four times (they took {empties.Seconds:0.0} s and {emptiesTwice.Seconds:0.0} s)");
+    var emptiesGrow = Grows(
+        () => (empties = Timed("<p>Dear Sam," + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "I agree.</p><p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "Regards, Alex</p>")).Seconds,
+        () => (emptiesTwice = Timed("<p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "I agree.</p><p>Regards, Alex" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "</p>")).Seconds);
+    Ok(emptiesGrow.Even,
+       $"200,000 empty pieces of bold text at the start of a paragraph are read, and 400,000 in about twice as long, not four times (they took {emptiesGrow.Once:0.0} s and {emptiesGrow.Twice:0.0} s)");
     Ok(empties.Page.Contains("Dear Sam,") && empties.Page.Contains("I agree.\n\u00A0Regards, Alex\n") && emptiesTwice.Page.Contains("\n\u00A0I agree.\nRegards, Alex\n"),
        "and the words among them are kept, with the empty pieces before a paragraph's first word and after its last dropped as before (a space that must not break, written beside a word, stays with the word)");
     string Toned(int n, int from) => string.Concat(Enumerable.Range(0, n).Select(i => char.ConvertFromUtf32(from + i) + "\U0001F3FD"));
-    var tones = Timed("<p>" + Toned(100_000, 0x20000) + "</p>");
-    var tonesTwice = Timed("<p>" + Toned(200_000, 0x20000) + "</p>");
-    Ok(tones.Seconds < 10 && tonesTwice.Seconds < 20 && Steady(tones.Seconds, tonesTwice.Seconds),
-       $"100,000 different characters, each with a skin-tone mark, are read in under 10 seconds, and 200,000 in about twice as long, not four times (they took {tones.Seconds:0.0} s and {tonesTwice.Seconds:0.0} s)");
+    var tonesGrow = Grows(() => (tones = Timed("<p>" + Toned(100_000, 0x20000) + "</p>")).Seconds, () => (tonesTwice = Timed("<p>" + Toned(200_000, 0x20000) + "</p>")).Seconds);
+    Ok(tonesGrow.Even,
+       $"100,000 different characters, each with a skin-tone mark, are read, and 200,000 in about twice as long, not four times (they took {tonesGrow.Once:0.0} s and {tonesGrow.Twice:0.0} s)");
     Ok(Marks(tones.Log).Any(l => l.Contains("several joined into one picture") && l.Contains("and 99980 more")), "and the log still marks the file and counts every one of them: the first twenty are given, and 99,980 more are counted");
 
     // Variations. Rows of uneven length, the widest last; six columns; a table set out as paragraphs because one cell is too long; a table inside a table.
@@ -3440,7 +3452,7 @@ Console.WriteLine("--- the third review: small inputs that were still slow ---")
     string longCell = string.Join("<br>", Enumerable.Range(1, 60).Select(i => $"Line {i} of the schedule."));
     string SetOut(int n) => Rows(n, i => i == 7 ? $"<tr><td>Schedule</td><td>{longCell}</td></tr>" : $"<tr><td>Item {i}</td><td>${i}</td></tr>");
     string Nested(int n) => Rows(n, i => $"<tr><td>Item {i}</td><td><table><tr><td>${i}</td></tr></table></td></tr>");
-    (double Seconds, string Page, string Log) uneven = default, six = default, setOut = default, nested = default;
+    var (uneven, six, setOut, nested) = (nothingYet, nothingYet, nothingYet, nothingYet);
     var unevenGrows = Grows(() => Timed(Uneven(30_000)).Seconds, () => (uneven = Timed(Uneven(60_000))).Seconds);
     var sixGrows = Grows(() => Timed(Six(20_000)).Seconds, () => (six = Timed(Six(40_000))).Seconds);
     var setOutGrows = Grows(() => Timed(SetOut(25_000)).Seconds, () => (setOut = Timed(SetOut(50_000))).Seconds);
@@ -3451,12 +3463,18 @@ Console.WriteLine("--- the third review: small inputs that were still slow ---")
        + $"40,000 rows of six columns ({sixGrows.Once:0.0} s, {sixGrows.Twice:0.0} s), 50,000 rows set out as paragraphs because one cell is too long ({setOutGrows.Once:0.0} s, {setOutGrows.Twice:0.0} s), "
        + $"and 20,000 rows each holding a table ({nestedGrows.Once:0.0} s, {nestedGrows.Twice:0.0} s)");
     // Empty pieces in other places: at the end of a paragraph, in the cells of a table, in a list, and struck through.
-    var inCells = Timed(Rows(2, i => "<tr><td>" + string.Concat(Enumerable.Repeat("<i> </i><u>&nbsp;</u>", 100_000)) + $"Cell {i}</td><td>x</td></tr>"));
-    var inList = Timed("<ul>" + string.Concat(Enumerable.Range(1, 3).Select(i => "<li>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b><br>", 100_000)) + $"Point {i}</li>")) + "</ul>");
-    var struckEmpties = Timed("<p><s>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 150_000)) + "$500</s> $5,000</p>");
-    Ok(inCells.Seconds < 5 && inList.Seconds < 5 && struckEmpties.Seconds < 5 && inCells.Page.Contains("Cell 1") && inCells.Page.Contains("Cell 2") && inList.Page.Contains("\u2022 Point 3")
+    // Each is timed with half as many empty pieces as well, and judged by how the time grows: on a busy computer these once took 10.6 s, 8.0 s and 6.3 s against a limit of 5.
+    string InCells(int n) => Rows(2, i => "<tr><td>" + string.Concat(Enumerable.Repeat("<i> </i><u>&nbsp;</u>", n)) + $"Cell {i}</td><td>x</td></tr>");
+    string InList(int n) => "<ul>" + string.Concat(Enumerable.Range(1, 3).Select(i => "<li>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b><br>", n)) + $"Point {i}</li>")) + "</ul>";
+    string StruckEmpties(int n) => "<p><s>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", n)) + "$500</s> $5,000</p>";
+    var (inCells, inList, struckEmpties) = (nothingYet, nothingYet, nothingYet);
+    var inCellsGrow = Grows(() => Timed(InCells(50_000)).Seconds, () => (inCells = Timed(InCells(100_000))).Seconds);
+    var inListGrow = Grows(() => Timed(InList(50_000)).Seconds, () => (inList = Timed(InList(100_000))).Seconds);
+    var struckGrow = Grows(() => Timed(StruckEmpties(75_000)).Seconds, () => (struckEmpties = Timed(StruckEmpties(150_000))).Seconds);
+    Ok(inCellsGrow.Even && inListGrow.Even && struckGrow.Even && inCells.Page.Contains("Cell 1") && inCells.Page.Contains("Cell 2") && inList.Page.Contains("\u2022 Point 3")
        && struckEmpties.Page.Contains("[struck through: \u00A0$500] $5,000"),
-       $"and empty pieces in other places: in the cells of a table ({inCells.Seconds:0.0} s), at the head of each item of a list ({inList.Seconds:0.0} s), and inside struck-through words ({struckEmpties.Seconds:0.0} s)");
+       $"and empty pieces in other places, each taking about twice as long for all of them as for half, not four times: in the cells of a table ({inCellsGrow.Once:0.0} s for half, {inCellsGrow.Twice:0.0} s for all), "
+       + $"at the head of each item of a list ({inListGrow.Once:0.0} s, {inListGrow.Twice:0.0} s), and inside struck-through words ({struckGrow.Once:0.0} s, {struckGrow.Twice:0.0} s)");
     // Joined emoji of other kinds: flags, figures in keys, and families.
     string flags = string.Concat(Enumerable.Range(0, 26 * 26).Select(i => char.ConvertFromUtf32(0x1F1E6 + i / 26) + char.ConvertFromUtf32(0x1F1E6 + i % 26)));
     var manyFlags = Timed("<p>" + string.Concat(Enumerable.Repeat(flags + " ", 150)) + "</p>");
