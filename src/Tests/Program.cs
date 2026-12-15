@@ -4294,6 +4294,25 @@ Console.WriteLine("--- the fourth review: more than 400 elements open at once, o
        "inside 401 elements, the words of a paragraph, a list item, or a table's cell are still set apart from the words before them: '$5' and '00' in two paragraphs are not drawn as '$500'");
 }
 
+Console.WriteLine("--- the fourth review: figures raised or lowered by a style ---");
+{
+    var styled = Third("<p>The fee is $5<span style=\"vertical-align:super\">00</span> and the dose is 10<span style=\"vertical-align:sub\">6</span> units.</p>");
+    Ok(styled.Page.Contains("The fee is $5^00 and the dose is 10_6 units.") && !styled.Page.Contains("$500") && !styled.Page.Contains("106"),
+       "a figure raised by its own style ('vertical-align:super') or lowered by it ('vertical-align:sub') does not run into the figure beside it: '$5' with a raised '00' is written '$5^00', and '10' with a lowered '6' is written '10_6'");
+    Ok(styled.Log.Contains("2 piece(s) of raised or lowered text hold figures") && styled.Log.Contains("'^'") && styled.Log.Contains("'_'"), "and the log has the same note as for 'sup' and 'sub' elements, counting both");
+    string Raised(string style, string tag = "span") => Third($"<p>The fee is $5<{tag} style=\"{style}\">00</{tag}> today.</p>").Page.Split('\n').FirstOrDefault(l => l.StartsWith("The fee is")) ?? "";
+    var written = new[] { "VERTICAL-ALIGN: Super", "vertical-align:super !important", "font-size:8px; vertical-align: super; color:red", "vertical-align:baseline;vertical-align:super" };
+    var missed = written.Where(w => Raised(w) != "The fee is $5^00 today.").ToList();
+    Ok(missed.Count == 0 && Raised("vertical-align:super", "font") == "The fee is $5^00 today." && Raised("vertical-align:sub", "b") == "The fee is $5_00 today.",
+       "the same however the style is written: in capitals, marked important, among other settings, or set twice with the raising last; and on any element" + (missed.Count == 0 ? "" : " - not so for: " + string.Join(" | ", missed)));
+    var notRaised = new[] { "vertical-align:baseline", "vertical-align:middle", "vertical-align:top", "vertical-align:super;vertical-align:baseline", "color:red" };
+    var marked = notRaised.Where(w => Raised(w) != "The fee is $500 today.").ToList();
+    Ok(marked.Count == 0, "a style that neither raises nor lowers leaves the figures as they are written" + (marked.Count == 0 ? "" : " - marked for: " + string.Join(" | ", marked)));
+    var mixed = Third("<p>On the 1<span style=\"vertical-align:super\">st</span>, x<sup style=\"vertical-align:sub\">2</sup> and y<sub style=\"vertical-align:super\">3</sub>, at 10<span style=\"vertical-align:super\"> 6</span> and z<span style=\"vertical-align:sub\"><b>12</b></span>.</p>");
+    Ok(mixed.Page.Contains("On the 1st, x_2 and y^3, at 10^6 and z_12."),
+       "as with 'sup' and 'sub': letters raised after a figure ('1st') are written as they read, and figures raised with a space or bold inside are still marked; where an element and its own style disagree, the style decides");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

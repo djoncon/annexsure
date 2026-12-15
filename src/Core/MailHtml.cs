@@ -46,7 +46,10 @@ public sealed class MailBody
     /// took in whatever followed, and one that holds paragraphs or other blocks of its own. Either may hide what a reader is shown.
     /// </summary>
     public int HiddenNeverClosed, HiddenHoldingBlocks;
-    /// <summary>Pieces of raised or lowered text that hold figures. Each is written after '^' or '_', so that it does not run into the figures beside it.</summary>
+    /// <summary>
+    /// Pieces of raised or lowered text that hold figures: raised or lowered by a 'sup' or 'sub' element, or by an element's own style of
+    /// 'vertical-align: super' or 'sub'. Each is written after '^' or '_', so that it does not run into the figures beside it.
+    /// </summary>
     public int RaisedOrLowered;
     /// <summary>
     /// Passages the email strikes through. The page cannot show the line, so each is written between '[struck through: ' and ']'.
@@ -633,6 +636,12 @@ public static class MailHtml
                     now.LinkParagraph = ended;
                     break;
                 case "th": now.Bold = true; break;
+            }
+            // Raised or lowered by the element's own style, which is read as the 'sup' and 'sub' elements are. Where an element and its own style disagree, the style decides.
+            switch (says.GetValueOrDefault("vertical-align"))
+            {
+                case "super": now.Raise = new Raising { Mark = '^' }; break;
+                case "sub": now.Raise = new Raising { Mark = '_' }; break;
             }
         }
 
