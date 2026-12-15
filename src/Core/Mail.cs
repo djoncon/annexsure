@@ -167,6 +167,24 @@ public static class Charsets
             : $"Part of the email is not UTF-8 and names no character set to read it by, so it was read as Western European (Windows-1252): {string.Join("; ", _places)}. "
               + (Dropped == 0 ? "No byte was dropped." : Dropped == 1 ? "1 byte that is no letter in that set was dropped." : $"{Dropped:N0} bytes that are no letter in that set were dropped.");
 
+        // Where text that does name its character set held bytes that are no letter in it, and how many such bytes were dropped.
+        readonly List<string> _namedPlaces = new();
+        int _namedDropped;
+
+        /// <summary>Notes that bytes were dropped from text that names its character set, as no letter in that set.</summary>
+        /// <param name="place">Where it was, with the name of the set, in words for the log.</param>
+        public void AddDropped(string place, int dropped)
+        {
+            if (dropped <= 0) return;
+            if (!_namedPlaces.Contains(place)) _namedPlaces.Add(place);
+            _namedDropped += dropped;
+        }
+
+        /// <summary>What the log says of them, or null where no such byte was dropped.</summary>
+        public string? DroppedNote() => _namedPlaces.Count == 0 ? null
+            : $"Part of the email holds bytes that are no letter in the character set it names for them: {string.Join("; ", _namedPlaces)}. "
+              + (_namedDropped == 1 ? "1 byte was dropped." : $"{_namedDropped:N0} bytes were dropped.");
+
         // What names a character set this program does not know, each with how it was read and how many bytes were dropped.
         readonly List<(string What, string Named, bool Western, bool Utf8, int Dropped)> _notKnown = new();
 
@@ -206,7 +224,7 @@ public static class Charsets
     public static string Decode(byte[] bytes, string? charset, out bool unknown, out int replaced) => Decode(bytes, charset, out unknown, out replaced, out _, out _);
 
     /// <param name="assumed">True if no character set was named, or one that is not known, or plain ASCII, and the bytes are not valid UTF-8, so that Western European was assumed.</param>
-    /// <param name="dropped">How many of the bytes were then dropped as no letter in Western European.</param>
+    /// <param name="dropped">How many of the bytes were dropped as no letter in the character set they were read in: the one named, or Western European where that was assumed.</param>
     public static string Decode(byte[] bytes, string? charset, out bool unknown, out int replaced, out bool assumed, out int dropped)
     {
         unknown = false;
@@ -217,14 +235,20 @@ public static class Charsets
         if (name.Length == 0 || IsAscii(name)) return DecodeLoose(bytes, out assumed, out dropped);
         var encoding = Find(name);
         if (encoding == null) { unknown = true; return DecodeLoose(bytes, out assumed, out dropped); }
-        return Counted(encoding, encoding.CodePage == 65001 ? SkipMark(bytes) : bytes, ref replaced);
+        return Counted(encoding, encoding.CodePage == 65001 ? SkipMark(bytes) : bytes, ref replaced, ref dropped);
     }
 
     /// <summary>
     /// Reads bytes in a character set, counting the places where they are not valid in it. Each such place is read as the mark for a
     /// character that cannot be read, as it always was; the count is so that the log can say it happened. The bytes are gone through once.
     /// </summary>
-    public static string Counted(Encoding encoding, byte[] bytes, ref int replaced)
+    /// <param name="dropped">
+    /// Added to: how many bytes were left out as no letter in the set. In a set that keeps one byte to a letter (Western European, Latin-1 and
+    /// the like), a byte the set gives no letter to is read as one of the 32 control characters that follow the ASCII ones. Such a character
+    /// was always lost further on, with nothing said. It is left out here, where it can be counted. One of the 32 starts a new line in the sets
+    /// that have it: it is kept, and still parts two words further on.
+    /// </param>
+    public static string Counted(Encoding encoding, byte[] bytes, ref int replaced, ref int dropped)
     {
         var reader = (Encoding)encoding.Clone();
         var counting = new CountingFallback();
@@ -232,6 +256,16 @@ public static class Charsets
         var letters = new char[reader.GetMaxCharCount(bytes.Length)];
         int length = reader.GetChars(bytes, 0, bytes.Length, letters, 0);
         replaced += counting.Places;
+        if (encoding.IsSingleByte)
+        {
+            int kept = 0;
+            for (int i = 0; i < length; i++)
+            {
+                if (letters[i] >= '\u0080' && letters[i] <= '\u009F' && letters[i] != '\u0085') dropped++;
+                else letters[kept++] = letters[i];
+            }
+            length = kept;
+        }
         return new string(letters, 0, length);
     }
 

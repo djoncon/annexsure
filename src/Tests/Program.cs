@@ -4048,12 +4048,38 @@ Console.WriteLine("--- an email that names no character set and is not UTF-8: th
     var utf8 = Raw(head, "Content-Type: text/plain\r\n\r\nThe caf\u00C3\u00A9 bill.\r\n");
     var plainAscii = Raw(head, "Content-Type: text/plain\r\n\r\nPlain words.\r\n");
     var namedSet = Raw(head, "Content-Type: text/plain; charset=windows-1252\r\n\r\nThe caf\u00E9 bill.\r\n");
-    Ok(utf8.Page.Contains("The caf\u00E9 bill.") && Assumed(utf8.Log).Count == 0 && Assumed(plainAscii.Log).Count == 0 && namedSet.Page.Contains("The caf\u00E9 bill.") && Assumed(namedSet.Log).Count == 0,
-       "nothing is said of an email that names no character set and is UTF-8, of one in plain ASCII, or of one that names its character set");
-    // A stated limit: the email itself names Western European. A byte that is no letter in it is dropped as a control character is, and nothing is said.
+    Ok(utf8.Page.Contains("The caf\u00E9 bill.") && Assumed(utf8.Log).Count == 0 && Assumed(plainAscii.Log).Count == 0 && namedSet.Page.Contains("The caf\u00E9 bill.") && Assumed(namedSet.Log).Count == 0
+       && !Notes(utf8.Log).Concat(Notes(plainAscii.Log)).Concat(Notes(namedSet.Log)).Any(l => l.Contains("dropped")),
+       "nothing is said of an email that names no character set and is UTF-8, of one in plain ASCII, or of one that names its character set and holds only letters of it");
+
+    // The email itself names Western European, or Latin-1, which is read as the same. A byte that is no letter in it is dropped, and a plain note counts them.
+    List<string> Dropped(string log) => Notes(log).Where(l => l.Contains("no letter in the character set it names")).ToList();
+    string OnlyDropped(string log) => Dropped(log).Count == 1 ? Dropped(log)[0] : "";
+    const string named = "Part of the email holds bytes that are no letter in the character set it names for them: ";
     var namedDropped = Raw(head, "Content-Type: text/plain; charset=windows-1252\r\n\r\nPaid\u0081 in full at the caf\u00E9.\r\n");
-    Ok(namedDropped.Page.Contains("Paid in full at the caf\u00E9.") && Assumed(namedDropped.Log).Count == 0 && !Notes(namedDropped.Log).Any(l => l.Contains("dropped") || l.Contains("not valid")),
-       "a stated limit: where the email itself names Western European, a byte that is no letter in that set is dropped, and the log says nothing of it");
+    Ok(namedDropped.Page.Contains("Paid in full at the caf\u00E9.") && OnlyDropped(namedDropped.Log).EndsWith(named + "the plain-text body ('windows-1252'). 1 byte was dropped."),
+       "where the email itself names Western European, a byte that is no letter in that set is dropped, and a note in the log says so and counts it");
+    Ok(Marks(namedDropped.Log).Count == 0 && Assumed(namedDropped.Log).Count == 0 && !OnlyDropped(namedDropped.Log).Contains("CHECK THIS FILE"), "that note is a plain one, and the note for an email that names no character set is not given as well");
+    var latin = Raw(head, "Content-Type: text/plain; charset=iso-8859-1\r\n\r\nIt\u0092s paid\u0081 in\u009D full at the caf\u00E9.\r\n");
+    Ok(latin.Page.Contains("It\u2019s paid in full at the caf\u00E9.") && OnlyDropped(latin.Log).EndsWith(named + "the plain-text body ('iso-8859-1'). 2 bytes were dropped."),
+       "the same is done where the email names Latin-1: Windows punctuation is read, and the bytes that are no letter are dropped and counted");
+    var namedHtml = Raw(head, "Content-Type: text/html; charset=windows-1252\r\n\r\n<p>The caf\u00E9\u0090 bill.</p>\r\n");
+    var namedWord = Raw("From: alex.sample@example.org\r\nSubject: =?iso-8859-1?Q?The_caf=E9=8F_bill?=\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlain words.\r\n");
+    var namedDetail = Raw(head, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nAttached.\r\n",
+        "--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename*=windows-1252''r%E9sum%E9\u0025\u0039\u0030.pdf\r\n\r\n%PDF-1.4 invented\r\n--m--\r\n");
+    Ok(namedHtml.Page.Contains("The caf\u00E9 bill.") && OnlyDropped(namedHtml.Log).EndsWith(named + "the HTML body ('windows-1252'). 1 byte was dropped.")
+       && namedWord.Page.Contains("Subject: The caf\u00E9 bill") && OnlyDropped(namedWord.Log).EndsWith(named + "an encoded word in a header line ('iso-8859-1'). 1 byte was dropped.")
+       && namedDetail.Page.Contains("1. r\u00E9sum\u00E9.pdf") && OnlyDropped(namedDetail.Log).EndsWith(named + "an attachment's name, or another detail of a header line ('windows-1252'). 1 byte was dropped."),
+       "the same is said of an HTML body, of an encoded word in the subject, and of an attachment's name");
+    var namedSeveral = Raw("From: alex.sample@example.org\r\nSubject: =?windows-1252?Q?The_caf=E9=81_bill?=\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\nContent-Type: text/plain; charset=windows-1252\r\n\r\nPaid\u0090\u009D at the caf\u00E9.\r\n");
+    Ok(OnlyDropped(namedSeveral.Log).EndsWith(named + "an encoded word in a header line ('windows-1252'); the plain-text body ('windows-1252'). 3 bytes were dropped."),
+       "where it happens in several places of one email, one note names each place and gives one count");
+    // Other character sets that keep one byte to a letter are treated the same way. The byte that starts a new line in some of them still parts two words, and is not counted.
+    var cyrillic = Raw(head, "Content-Type: text/plain; charset=windows-1251\r\n\r\n\u00CF\u00F0\u00E8\u00E2\u0098\u00E5\u00F2.\r\n");
+    var latinNine = Raw(head, "Content-Type: text/plain; charset=iso-8859-15\r\n\r\nPaid\u0085in\u0081 full at the caf\u00E9.\r\n");
+    Ok(cyrillic.Page.Contains("\u041F\u0440\u0438\u0432\u0435\u0442.") && OnlyDropped(cyrillic.Log).EndsWith(named + "the plain-text body ('windows-1251'). 1 byte was dropped.")
+       && latinNine.Page.Contains("Paid in full at the caf\u00E9.") && OnlyDropped(latinNine.Log).EndsWith(named + "the plain-text body ('iso-8859-15'). 1 byte was dropped."),
+       "a byte that is no letter in another such character set is dropped and counted too; the byte that starts a new line in some of them still parts two words, and is not counted");
 
     // A character set this program does not know has a note of its own, which marks the file. A byte dropped there is counted in that note.
     var notKnown = Raw(head, "Content-Type: text/plain; charset=x-invented-set\r\n\r\nPaid\u0081 in full at the caf\u00E9.\r\n");
@@ -4107,6 +4133,12 @@ Console.WriteLine("--- an email that names no character set and is not UTF-8: th
     Ok(oneByte.Page.Contains("Subject: The caf\u00E9 bill") && oneByte.Page.Contains("Paid in full at the caf\u00E9.")
        && Only(oneByte.Log).EndsWith(said + "text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments), for which the message names no code page." + one),
        "an Outlook message that keeps its text one byte to a letter and names no code page is noted in the same way");
+    var messageNamed = Msg(new MsgMaker { Unicode = false }.Number(0x3FFD, 1252).Text(0x0037, "The caf\u00E9\u0081 bill").Text(0x1000, "Paid\u0090 in full at the caf\u00E9."));
+    var messageHtmlNamed = Msg(new MsgMaker().Text(0x0037, "The bond").Number(0x3FDE, 1252).Bytes(0x1013, System.Text.Encoding.Latin1.GetBytes("<p>The caf\u00E9\u008D bill.</p>")));
+    Ok(messageNamed.Page.Contains("Subject: The caf\u00E9 bill") && messageNamed.Page.Contains("Paid in full at the caf\u00E9.")
+       && OnlyDropped(messageNamed.Log).EndsWith(named + "text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments) (code page 1252). 2 bytes were dropped.")
+       && messageHtmlNamed.Page.Contains("The caf\u00E9 bill.") && OnlyDropped(messageHtmlNamed.Log).EndsWith(named + "the HTML body (code page 1252). 1 byte was dropped."),
+       "an Outlook message that names Western European as its code page is noted in the same way, for its text and for its HTML body");
     var oneByteUtf8 = Msg(new MsgMaker { Unicode = false, CodePage = 65001 }.Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid in full at the caf\u00E9."));
     var oneByteNamed = Msg(new MsgMaker { Unicode = false }.Number(0x3FFD, 1252).Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid in full at the caf\u00E9."));
     Ok(oneByteUtf8.Page.Contains("Subject: The caf\u00E9 bill") && oneByteUtf8.Page.Contains("Paid in full at the caf\u00E9.") && Assumed(oneByteUtf8.Log).Count == 0

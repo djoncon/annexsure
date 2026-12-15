@@ -61,7 +61,13 @@ public static class MsgReader
             {
                 Encoding? encoding = null;
                 try { if (CodePageNamed) encoding = CodePage == 65001 ? Encoding.UTF8 : Encoding.GetEncoding(CodePage); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
-                if (encoding != null) return Charsets.Counted(encoding, narrow.Data, ref NotValid).TrimEnd('\0');
+                if (encoding != null)
+                {
+                    int noLetter = 0;
+                    string named = Charsets.Counted(encoding, narrow.Data, ref NotValid, ref noLetter);
+                    Assumed?.AddDropped($"{OneByteText} (code page {CodePage})", noLetter);
+                    return named.TrimEnd('\0');
+                }
                 // No code page is named, or one this program does not know. The text is read as an email's is, and the log says which.
                 string read = Charsets.DecodeLoose(narrow.Data, out bool assumed, out int dropped);
                 if (!CodePageNamed) { if (assumed) Assumed?.Add(OneByteText + ", for which the message names no code page", dropped); }
@@ -167,6 +173,7 @@ public static class MsgReader
         }
         SignedOrEncrypted(mail, p.First(0x001A));
         if (assumed.Note() is string assumedNote) mail.Notes.Add(assumedNote);
+        if (assumed.DroppedNote() is string droppedNote) mail.Notes.Add(droppedNote);
         mail.Notes.AddRange(assumed.NotKnownNotes());
         notValid += p.NotValid;
         if (notValid > 0)
@@ -334,7 +341,9 @@ public static class MsgReader
             int notValid = 0;
             bool htmlAssumed = false;
             int htmlDropped = 0;
-            mail.HtmlBody = encoding != null ? Charsets.Counted(encoding, html, ref notValid) : Charsets.DecodeLoose(html, out htmlAssumed, out htmlDropped);
+            int htmlNoLetter = 0;
+            mail.HtmlBody = encoding != null ? Charsets.Counted(encoding, html, ref notValid, ref htmlNoLetter) : Charsets.DecodeLoose(html, out htmlAssumed, out htmlDropped);
+            p.Assumed?.AddDropped($"the HTML body (code page {page})", htmlNoLetter);
             if (encoding == null && page != 0) p.Assumed?.AddNotKnown("the message's HTML body", $"code page {page}", html, htmlAssumed, htmlDropped);
             else if (htmlAssumed) p.Assumed?.Add("the HTML body", htmlDropped);
             if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, "HTML body", $"the character set the message names for it (code page {page})"));

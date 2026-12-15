@@ -65,6 +65,7 @@ public static class EmlReader
         mail.TextBody = body.Text ?? "";
         mail.HtmlBody = body.Html ?? "";
         if (assumed.Note() is string assumedNote) mail.Notes.Add(assumedNote);
+        if (assumed.DroppedNote() is string droppedNote) mail.Notes.Add(droppedNote);
         mail.Notes.AddRange(assumed.NotKnownNotes());
         Secured.Say(mail, found, bodyThere: mail.TextBody.Trim().Length > 0 || mail.HtmlBody.Trim().Length > 0);
         // The two versions of the body are compared, as the bodies of an Outlook message are. A mail program set to show plain text shows the plain text.
@@ -254,6 +255,7 @@ public static class EmlReader
             if (unknown) mail.Notes.Add(Charsets.NotKnownNote("part of the email", LogText.Quoted(charset), bodyAssumed, !bodyAssumed, bodyDropped));
             else if (bodyAssumed)
                 assumed.Add((type == "text/plain" ? "the plain-text body" : "the HTML body") + (Charsets.IsAscii(charset) ? " (which names plain ASCII, and holds bytes that are not ASCII)" : ""), bodyDropped);
+            else assumed.AddDropped($"{(type == "text/plain" ? "the plain-text body" : "the HTML body")} ({LogText.Quoted(charset)})", bodyDropped);
             if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, type == "text/plain" ? "plain-text body" : "HTML body", $"the character set the email names for it ({LogText.Quoted(charset)})"));
             return type == "text/plain" ? new Piece(Newlines(text), null) : new Piece(null, text);
         }
@@ -452,6 +454,7 @@ public static class EmlReader
             if (unknown) assumed?.AddNotKnown("an encoded word in a header line (the subject, a name, or an attachment's name, say)", LogText.Quoted(charset), joined, wordAssumed, wordDropped);
             else if (wordAssumed)
                 assumed?.Add("an encoded word in a header line" + (Charsets.IsAscii(charset) ? " (which names plain ASCII, and holds bytes that are not ASCII)" : ", which names no character set"), wordDropped);
+            else assumed?.AddDropped($"an encoded word in a header line ({LogText.Quoted(charset)})", wordDropped);
             replaced += notValid;
             at = last.Index + last.Length;
             m = last.NextMatch();
@@ -545,6 +548,7 @@ public static class EmlReader
             if (unknown) assumed?.AddNotKnown("an attachment's name, or another detail of a header line,", LogText.Quoted(charset), detail, detailAssumed, detailDropped);
             else if (detailAssumed)
                 assumed?.Add("an attachment's name, or another detail of a header line, written in the form that names a character set but naming " + (Charsets.IsAscii(charset) ? "plain ASCII" : "none"), detailDropped);
+            else assumed?.AddDropped($"an attachment's name, or another detail of a header line ({LogText.Quoted(charset)})", detailDropped);
             replaced += notValid;
         }
         return (value, details);

@@ -399,9 +399,9 @@ What is read of an email:
   is shown as plain text, without its formatting, and the log marks the file.
 - Where part of an email names no character set and is not UTF-8, it is read as Western European
   (Windows-1252). A note in the log says so, names the part, and says how many bytes were dropped because
-  they are no letter in that set, if any. Where an email does name its character set, a byte not valid in it
-  is shown as the mark for an unreadable character, and a note in the log counts them. One case has no note:
-  where an email itself names Western European, a byte that is no letter in that set is dropped.
+  they are no letter in that set, if any. Where an email does name its character set, a byte that is no
+  letter in that set is dropped, as in Western European and Latin-1, or is shown as the mark for an
+  unreadable character, as in UTF-8. Either way a note in the log counts them.
 - Where an email names a character set this program does not know, for its body, its subject, a name, or an
   attachment's name, that text is read as UTF-8 if it is UTF-8 and as Western European if not. Some letters
   may then be wrong, and the log marks the file.
