@@ -391,6 +391,8 @@ What is read of an email:
   (`.msg`) that is marked as signed and holds no body of its own.
 - Encrypted or signed text that is written into the body itself (an OpenPGP message set out as lines of
   letters) is shown on the page as it is written. The log says nothing about it.
+- What is said here of encrypted and signed emails has been tried on invented emails and messages only, not
+  on ones that a mail program encrypted or signed.
 - Where an `.eml` holds several versions of its body, the page is drawn from the last HTML version, or from
   the last plain-text version if there is no HTML. Differences between the versions are noted in the log.
 - An Outlook message can hold its body as HTML, as rich text, and as plain text. The page is drawn from the
