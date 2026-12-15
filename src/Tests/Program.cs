@@ -25,6 +25,24 @@ if (args.Length == 2 && args[0] == "deep-container")
     return 0;
 }
 
+// "built-program <path to the built Annexsure.dll>" reads the Windows program's own code as it was built, and does nothing else. The tests are run before the
+// program is built, and cannot read what is not yet there; the workflows run this once it is. The program's self-test makes the same check from inside the program.
+if (args.Length == 2 && args[0] == "built-program")
+{
+    int wrong = 0;
+    void Say(bool cond, string what) { Console.WriteLine((cond ? "PASS  " : "FAIL  ") + what); if (!cond) wrong++; }
+    if (!File.Exists(args[1])) { Console.WriteLine($"FAIL  the built program's own code was not found at {args[1]}"); return 1; }
+    var built = System.Reflection.Assembly.LoadFrom(Path.GetFullPath(args[1]));
+    var names = Reach.Of(built);
+    var offences = Reach.Offences(names, Reach.AllowedInTheWindowsProgram);
+    var notListed = Reach.NotOnTheList(built, Reach.TheWindowsProgramRefersTo);
+    Say(built.GetName().Name == "Annexsure" && names.Count > 3000 && names.Any(u => u.In == "AnnexureTools.App.FolderWindow"), $"the Windows program's own code was read as built: {names.Count:N0} names of types and members");
+    Say(offences.Count == 0, "it names nothing of the network or the registry, no code outside .NET, and no way of finding or loading code by its name but the self-test's own look for three libraries; "
+        + "the one thing in it that starts a program is the one place that starts File Explorer" + (offences.Count == 0 ? "" : " - " + string.Join(" | ", offences.Take(8))));
+    Say(notListed.Count == 0, $"it refers to no library but the {Reach.TheWindowsProgramRefersTo.Count} on its list" + (notListed.Count == 0 ? "" : " - not on the list: " + string.Join(", ", notListed)));
+    return wrong == 0 ? 0 : 1;
+}
+
 int failed = 0, passed = 0;
 void Ok(bool cond, string what)
 {
@@ -619,12 +637,15 @@ string MakeEmail(string path, string subject)
     Ok(Cli.Run(new[] { "convert", drag, "--no-such-option" }, engine, new StringWriter()) == 2 && Cli.Run(new[] { "convert" }, engine, new StringWriter()) == 2, "'convert' with nothing to convert, or an option it does not know, shows the instructions");
 }
 
-Console.WriteLine("--- the program starts no other program, and reaches for nothing of Word's ---");
+Console.WriteLine("--- a tripwire: telltale words in the program's source (starting a program, Word, the registry, the network) ---");
 {
-    // The program's own source is read, line by line. The one thing allowed is asking Windows to show the output folder, which the released program has always done.
+    // The program's own source is read, line by line, for words that would give such code away. The one thing allowed is asking Windows to show the output folder, which the
+    // released program has always done. This is a tripwire, and no more: it shows that certain words are absent from certain files. Code written to get past it does get past
+    // it, as the last test of this section shows. What the program in fact reaches for is read from the built code, in the next section and in the program's self-test.
     var forbidden = new (string What, System.Text.RegularExpressions.Regex Looks)[]
     {
-        ("starts a program", new(@"\bProcess(StartInfo)?\b|\bShellExecute|CreateProcess")),
+        ("starts a program", new(@"\bProcess(StartInfo)?\b|\bShellExecute|CreateProcess|Windows\.System\b|\bLauncher\b")),
+        ("reaches the network", new(@"\bSystem\.Net\b|\b(Http|Web|Tcp|Udp|Smtp|Ftp)(Client|Listener)\b|\bWeb(Request|Socket)|\bSockets?\b|\bDns\b|Windows\.(Web|Networking)\b")),
         ("reaches a program through COM", new(@"GetTypeFromProgID|GetTypeFromCLSID|Activator\s*\.\s*CreateInstance|\bMarshal\s*\.|InteropServices|DllImport|LibraryImport|COMReference|\bdynamic\b|BindToMoniker|GetActiveObject")),
         ("names Word's own machinery", new(@"Word\.Application|WINWORD|Microsoft\.Office|Office\.Interop", System.Text.RegularExpressions.RegexOptions.IgnoreCase)),
         ("reads the registry", new(@"Microsoft\.Win32|\bRegistry(Key|Hive|View)?\b|HKEY_|\bHKCU\b|\bHKLM\b")),
@@ -638,10 +659,13 @@ Console.WriteLine("--- the program starts no other program, and reaches for noth
     while (top != null && !Directory.Exists(Path.Combine(top, "src", "Core"))) top = Path.GetDirectoryName(top.TrimEnd('\\', '/'));
     var source = new List<(string File, string Line)>();
     int files = 0, shows = 0;
+    // One file is passed over: the one that lists the names the built code is searched for. It holds them in order to look for them, and its own built code is read like the rest.
+    const string listsTheNames = "Reach.cs";
     if (top != null)
         foreach (var part in new[] { "Core", "App" })
             foreach (var file in Directory.EnumerateFiles(Path.Combine(top, "src", part), "*", SearchOption.AllDirectories)
-                .Where(f => (f.EndsWith(".cs") || f.EndsWith(".csproj")) && !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar)))
+                .Where(f => (f.EndsWith(".cs") || f.EndsWith(".csproj")) && !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar)
+                    && Path.GetFileName(f) != listsTheNames))
             {
                 files++;
                 foreach (var line in File.ReadLines(file))
@@ -652,7 +676,8 @@ Console.WriteLine("--- the program starts no other program, and reaches for noth
             }
     var found = Offences(source);
     Ok(top != null && files >= 20 && source.Count > 5000, $"the program's own source was found and read ({files} files, {source.Count:N0} lines)");
-    Ok(found.Count == 0, "nothing in the program starts another program, reaches one through COM, names Word's own machinery, or reads the registry" + (found.Count == 0 ? "" : " - " + string.Join(" | ", found.Take(6))));
+    Ok(found.Count == 0, "a tripwire: no line of the program's source holds a word that starts another program, reaches one through COM, names Word's own machinery, reads the registry, or reaches the network"
+        + (found.Count == 0 ? "" : " - " + string.Join(" | ", found.Take(6))));
     var explorerLines = source.Where(l => l.Line.Contains("explorer.exe", StringComparison.OrdinalIgnoreCase)).ToList();
     Ok(shows == 1 && explorerLines.Count == 1 && explorerLines[0].File == "FolderWindow.cs" && explorerLines[0].Line.Trim() == "string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), \"explorer.exe\");"
        && source.Count(l => l.Line.Contains("ShownFolder.Argument(")) == 1,
@@ -666,9 +691,109 @@ Console.WriteLine("--- the program starts no other program, and reaches for noth
         "Process.Start(new ProcessStartInfo(\"soffice.exe\", path));", "System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });",
         "using var office = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key);", "dynamic doc = app.Documents.Open(path);", "[DllImport(\"kernel32.dll\")]", "<COMReference Include=\"Microsoft.Office.Interop.Word\" />",
         "var word = Activator.CreateInstance(type);", "using System.Runtime.InteropServices;",
+        "await Windows.System.Launcher.LaunchUriAsync(new Uri(address));", "using var client = new HttpClient();", "using System.Net.Http;", "var listener = new TcpListener(address, 80);",
+        "var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);", "var answer = await Dns.GetHostAddressesAsync(name);", "var client = new Windows.Web.Http.HttpClient();",
     };
     var missed = wouldBeCaught.Where(l => Offences(new[] { ("invented.cs", l) }).Count == 0).ToList();
-    Ok(missed.Count == 0, "the check would catch each of eleven invented lines that start a program, drive Word, or read the registry" + (missed.Count == 0 ? "" : " - missed: " + string.Join(" | ", missed)));
+    Ok(missed.Count == 0 && wouldBeCaught.Length == 18, "the tripwire would catch each of eighteen invented lines written in the plain way: ones that start a program, drive Word, read the registry, or reach the network"
+        + (missed.Count == 0 ? "" : " - missed: " + string.Join(" | ", missed)));
+    // And what it does not catch. A review wrote lines of these kinds, and each gets past the scan, as it must: the scan knows words, not what code does.
+    // Each is caught another way, named beside it, and those ways are tested in the next section and in the program's self-test.
+    (string Line, string CaughtBy)[] getsPast =
+    {
+        ("var type = Type.GetType(\"System.Diagnostics.Pro\" + \"cess, System.Diagnostics.Pro\" + \"cess\");", "the built code names a way of finding code by its name"),
+        ("System.Diagnostics.Proc\\u0065ss.Start(path);", "the built code names the type by its true name"),
+        ("explorer = path;", "the one file that starts File Explorer is held to its reviewed text, to the letter"),
+        ("argument = \"/select,\" + path;", "the one file that starts File Explorer is held to its reviewed text, to the letter"),
+        ("<PackageReference Include=\"Invented.Starts.Programs\" Version=\"1.0.0\" />", "the list of packages is held to the three that are known"),
+        ("var code = System.Reflection.Assembly.Load(bytes);", "the built code names a way of loading code"),
+    };
+    var caughtAfterAll = getsPast.Where(l => Offences(new[] { ("invented.cs", l.Line) }).Count > 0).Select(l => l.Line).ToList();
+    Ok(caughtAfterAll.Count == 0, "the scan is a tripwire, not a proof: each of six invented lines of the kinds a review found gets past it (a name put together from pieces, a letter written as its number, "
+        + "a later line that changes what is handed to File Explorer, a package that starts programs itself, code loaded from bytes); so does any file that is not source, or lies outside the two folders read"
+        + (caughtAfterAll.Count == 0 ? "" : " - caught after all, so this account is out of date: " + string.Join(" | ", caughtAfterAll)));
+
+    // The one file that starts File Explorer is held to the text that was reviewed, to the letter. A line added after the two that are allowed changes this fingerprint.
+    string folderWindow = top == null ? "" : File.ReadAllText(Path.Combine(top, "src", "App", "FolderWindow.cs")).Replace("\r\n", "\n");
+    string itsPrint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(folderWindow))).ToLowerInvariant();
+    Ok(itsPrint == "5554528fa50203e3d8f4c584b933c7e45c24e577abd5a683bd15077bfbfab269",
+       "the one file that starts File Explorer is, to the letter, the text that was reviewed; a change to it fails here until this test is changed with it" + $" - its fingerprint is {itsPrint}");
+
+    // The packages the program is built from, and the other ways a project file can bring code in or run a program while it is built.
+    List<string> Packages(string project) => top == null ? new() { "(the source was not found)" }
+        : System.Xml.Linq.XDocument.Load(Path.Combine(top, "src", project)).Descendants("PackageReference").Select(e => $"{e.Attribute("Include")?.Value} {e.Attribute("Version")?.Value}").ToList();
+    List<string> OtherWaysIn(string project) => top == null ? new() { "(the source was not found)" }
+        : System.Xml.Linq.XDocument.Load(Path.Combine(top, "src", project)).Descendants().Select(e => e.Name.LocalName)
+            .Where(n => n is "Reference" or "COMReference" or "COMFileReference" or "NativeReference" or "FrameworkReference" or "Import" or "UsingTask" or "Exec" or "Analyzer" or "PackageDownload" or "Sdk").Distinct().ToList();
+    Ok(Packages(Path.Combine("App", "App.csproj")).SequenceEqual(new[] { "PDFsharp 6.2.4", "PDFsharp-MigraDoc 6.2.4", "System.Security.Cryptography.Pkcs 10.0.15" }) && Packages(Path.Combine("Core", "Core.csproj")).Count == 0,
+       "the program is built from three packages and no more, each at its known version (PDFsharp 6.2.4, PDFsharp-MigraDoc 6.2.4, System.Security.Cryptography.Pkcs 10.0.15); Core is built from none"
+       + " - found: " + string.Join(", ", Packages(Path.Combine("App", "App.csproj")).Concat(Packages(Path.Combine("Core", "Core.csproj")))));
+    var waysIn = OtherWaysIn(Path.Combine("App", "App.csproj")).Concat(OtherWaysIn(Path.Combine("Core", "Core.csproj"))).ToList();
+    var besideThem = top == null ? new List<string> { "(the source was not found)" }
+        : new[] { top, Path.Combine(top, "src"), Path.Combine(top, "src", "Core"), Path.Combine(top, "src", "App") }
+            .SelectMany(d => new[] { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "nuget.config", "NuGet.Config", "global.json" }.Select(n => Path.Combine(d, n))).Where(File.Exists).Select(Path.GetFileName).ToList()!;
+    Ok(waysIn.Count == 0 && besideThem.Count == 0,
+       "neither project file brings code in any other way (a library by its path, a COM library, a build step that runs a program), and no file beside them changes how they are built"
+       + (waysIn.Count + besideThem.Count == 0 ? "" : " - found: " + string.Join(", ", waysIn.Concat(besideThem!))));
+}
+
+Console.WriteLine("--- what the built code reaches for: no network, no registry, no other program ---");
+{
+    var nothingAllowed = Array.Empty<(string In, string Type, string Member, int Times)>();
+    // Core, as it was built for these tests. The Windows program's own code is read in the same way by its self-test, inside the program as it is released.
+    var core = Reach.Of(typeof(Converter).Assembly);
+    int coreTypes = core.Select(u => u.In).Distinct().Count();
+    Ok(core.Count > 5000 && coreTypes >= 30 && core.Any(u => u.In == "AnnexureTools.Converter" && u.Type == "System.IO.File" && u.Member.StartsWith("Move(")) && core.Any(u => u.In == "AnnexureTools.Reach"),
+       $"the built Core library was read, method by method: {core.Count:N0} names of types and members, in the code of {coreTypes} of its types");
+    var coreOffences = Reach.Offences(core, nothingAllowed);
+    Ok(coreOffences.Count == 0, "nothing in the built Core library names the network, the registry, a type that starts a program, code outside .NET, or a way of finding or loading code by its name"
+        + (coreOffences.Count == 0 ? "" : " - " + string.Join(" | ", coreOffences.Take(6))));
+    // Nor does it so much as refer to a library in which such things live. The list is of parts of .NET itself, and a new one is added here on purpose or not at all.
+    string[] coreRefersTo =
+    {
+        "System.Collections", "System.IO.Compression", "System.Linq", "System.Memory", "System.Reflection.Primitives", "System.Runtime", "System.Security.Cryptography", "System.Text.Encoding.CodePages",
+        "System.Text.Encoding.Extensions", "System.Text.RegularExpressions", "System.Threading", "System.Threading.Thread", "System.Xml.XDocument",
+    };
+    var coreOthers = Reach.NotOnTheList(typeof(Converter).Assembly, coreRefersTo);
+    var coreNow = typeof(Converter).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? "").OrderBy(n => n, StringComparer.Ordinal).ToList();
+    Ok(coreOthers.Count == 0 && coreNow.SequenceEqual(coreRefersTo.OrderBy(n => n, StringComparer.Ordinal)),
+       $"the built Core library refers to the {coreRefersTo.Length} parts of .NET on a list kept here, and to nothing else; none is a library of the network, the registry, or of starting programs"
+        + (coreOthers.Count == 0 ? "" : " - not on the list: " + string.Join(", ", coreOthers)) + (coreNow.Count == coreRefersTo.Length ? "" : " - it now refers to: " + string.Join(", ", coreNow)));
+
+    // The check itself is checked, on code built with these tests and never run: each class names one forbidden thing in a way the scan of the source does not see.
+    var written = new (Type Class, string Kind, string Named)[]
+    {
+        (typeof(AnnexureTools.Tests.WouldSlipPast.NameInPieces), "finding or loading code by its name", "System.Type.GetType(String)"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.NameWithAnEscape), "starting a program", "System.Diagnostics.Process.Start(String)"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.LoadedFromBytes), "finding or loading code by its name", "System.Reflection.Assembly.Load(Byte[])"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.OverTheNetwork), "the network", "System.Net.Invented.StandIn"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.ThroughWindows), "starting a program", "Windows.System.Launcher.LaunchUriAsync(String)"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.FromTheRegistry), "the registry", "Microsoft.Win32.RegistryKey"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.OutsideDotNet), "code outside .NET", "GetTickCount"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.LateBound), "finding or loading code by its name", "Microsoft.CSharp.RuntimeBinder"),
+        (typeof(AnnexureTools.Tests.WouldSlipPast.ByRegisteredName), "finding or loading code by its name", "System.Type.GetTypeFromProgID(String)"),
+    };
+    var notFound = written.Where(w => !Reach.Offences(Reach.Of(w.Class), nothingAllowed).Any(o => o.Contains($"({w.Kind})") && o.Contains(w.Named))).Select(w => w.Class.Name).ToList();
+    Ok(notFound.Count == 0, "read from built code, each of nine invented classes is found out, and for what it names: a name put together from pieces, a letter written as its number, code loaded from bytes, "
+        + "the network, the part of Windows that starts programs, the registry, a function outside .NET, a member looked up by name as the program runs, and a program found by its registered name"
+        + (notFound.Count == 0 ? "" : " - not found out: " + string.Join(", ", notFound)));
+    var ordinary = Reach.Of(typeof(AnnexureTools.Tests.WouldSlipPast.Ordinary));
+    Ok(ordinary.Count >= 8 && Reach.Offences(ordinary, nothingAllowed).Count == 0 && ordinary.Any(u => u.Type == "System.IO.Directory" && u.Member == "GetFiles(String)"),
+       "ordinary code, which lists a folder and joins some names, is read and passed");
+    // What is allowed is allowed in one place, by its exact name, the exact number of times.
+    const string escape = "AnnexureTools.Tests.WouldSlipPast.NameWithAnEscape";
+    var withEscape = Reach.Of(typeof(AnnexureTools.Tests.WouldSlipPast.NameWithAnEscape));
+    var asListed = Reach.Offences(withEscape, new[] { (escape, "System.Diagnostics.Process", "Start(String)", 1) });
+    var otherCount = Reach.Offences(withEscape, new[] { (escape, "System.Diagnostics.Process", "Start(String)", 2) });
+    var otherArguments = Reach.Offences(withEscape, new[] { (escape, "System.Diagnostics.Process", "Start(ProcessStartInfo)", 1) });
+    var otherType = Reach.Offences(withEscape, new[] { ("AnnexureTools.Tests.WouldSlipPast.Ordinary", "System.Diagnostics.Process", "Start(String)", 1) });
+    Ok(asListed.Count == 0
+       && otherCount.Count == 1 && otherCount[0].Contains("Start(String) (starting a program) 1 time(s), where 2 is allowed")
+       && otherArguments.Count == 2 && otherArguments.Any(o => o.Contains("names System.Diagnostics.Process.Start(String) (starting a program), 1 time(s)")) && otherArguments.Any(o => o.Contains("Start(ProcessStartInfo), and does not"))
+       && otherType.Count == 3 && otherType.Any(o => o.StartsWith(escape + " names System.Diagnostics.Process.Start(String)")) && otherType.Any(o => o.StartsWith(escape + " names System.Diagnostics.Process (starting a program)"))
+       && otherType.Any(o => o.Contains("Ordinary is listed as naming") && o.Contains("out of date")),
+       "a thing is allowed only as it is listed: in the one type, by its exact name, the exact number of times. Listed for another type, with other arguments, or for another count, it is an offence, "
+       + "and so is a listing that the code no longer bears out");
 }
 
 Console.WriteLine("--- the convert command's own work: folders, logs, and what a stopped run leaves ---");

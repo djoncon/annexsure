@@ -29,6 +29,8 @@ jobs:
         run: dotnet run --project src/Tests/Tests.csproj
       - name: Build the program
         run: dotnet publish src/App/App.csproj -c Release -o program
+      - name: The built program's own code must name nothing of the network or the registry, and start no program but File Explorer
+        run: dotnet run --project src/Tests/Tests.csproj -- built-program src/App/bin/Release/net10.0-windows10.0.19041.0/win-x64/Annexsure.dll
       - name: The three unused libraries from PDFsharp's package must stay out of the program file
         shell: pwsh
         run: |

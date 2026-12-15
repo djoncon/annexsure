@@ -98,6 +98,20 @@ public static class SelfTest
                 var present = new[] { "PdfSharp.WPFonts", "PdfSharp.Snippets", "PdfSharp.Quality" }.Where(CanLoad).ToList();
                 Ok(present.Count == 0, "the three unused libraries from PDFsharp's package are not in the program" + (present.Count == 0 ? "" : " - found " + string.Join(", ", present)));
 
+                // What the program's own code reaches for, read from the program as it was built: the code of this Windows program, and of Core inside it.
+                // The tests read Core in the same way before the program is built. Only here can the Windows program's code be read as it is released.
+                var ownCode = Reach.Of(typeof(SelfTest).Assembly);
+                var coreCode = Reach.Of(typeof(Converter).Assembly);
+                var reaches = Reach.Offences(ownCode, Reach.AllowedInTheWindowsProgram).Concat(Reach.Offences(coreCode)).ToList();
+                Ok(ownCode.Count > 3000 && coreCode.Count > 5000 && reaches.Count == 0,
+                   $"the program's own code, read as built ({ownCode.Count + coreCode.Count:N0} names of types and members), names nothing of the network or the registry, no code outside .NET, and no way of finding or loading code by its name "
+                   + "but the self-test's own look for three libraries; the one thing in it that starts a program is the one place that starts File Explorer" + (reaches.Count == 0 ? "" : " - " + string.Join(" | ", reaches.Take(8))));
+                var refersTo = typeof(SelfTest).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? "").OrderBy(n => n, StringComparer.Ordinal).ToList();
+                var notListed = Reach.NotOnTheList(typeof(SelfTest).Assembly, Reach.TheWindowsProgramRefersTo);
+                Ok(notListed.Count == 0 && refersTo.SequenceEqual(Reach.TheWindowsProgramRefersTo.OrderBy(n => n, StringComparer.Ordinal)),
+                   $"the Windows program's own code refers to the {Reach.TheWindowsProgramRefersTo.Count} libraries on its list and to nothing else" + (notListed.Count == 0 ? "" : " - not on the list: " + string.Join(", ", notListed))
+                   + (refersTo.Count == Reach.TheWindowsProgramRefersTo.Count ? "" : " - it now refers to: " + string.Join(", ", refersTo)));
+
                 // An email's page, drawn with the real PDF library. A table cell taller than a page, drawn as a table, runs off the foot of the page.
                 {
                     static List<MailRun> Cell(string text) => new() { new MailRun(text) };
