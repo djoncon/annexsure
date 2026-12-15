@@ -438,12 +438,23 @@ Console.WriteLine("--- a service's defaults and its own wording ---");
     Directory.CreateDirectory(prog);
     string defaultsPath = Path.Combine(prog, ServiceDefaults.FileName);
     var said = new StringWriter();
-    int code = Cli.Run(Array.Empty<string>(), engine, said, null, prog);
+    string shown = "";
+    int code = Cli.Run(Array.Empty<string>(), engine, said, f => shown = f, prog);
     Ok(code == 0 && File.Exists(defaultsPath) && said.ToString().Contains(defaultsPath), "the first run with nothing dragged makes the defaults spreadsheet beside the program and says so");
+    Ok(shown == "", "that first run shows no folder: the spreadsheet is made and named, and no window is opened");
     Ok(Cli.Run(Array.Empty<string>(), engine, new StringWriter(), null, prog) == 2, "after that, running with nothing shows the instructions as before");
+    {
+        // 'setup' where there is no spreadsheet yet: it makes one, and shows the folder it is kept in.
+        string byHand = Path.Combine(root, "program folder set up by hand");
+        Directory.CreateDirectory(byHand);
+        string shownByHand = "";
+        var saidByHand = new StringWriter();
+        int made = Cli.Run(new[] { "setup" }, engine, saidByHand, f => shownByHand = f, byHand);
+        Ok(made == 0 && File.Exists(Path.Combine(byHand, ServiceDefaults.FileName)) && saidByHand.ToString().Contains("Made: ") && shownByHand == byHand,
+           "'setup' makes the defaults spreadsheet where there is none, and shows the program's own folder, where it is kept");
+    }
     string fingerprint = Builder.Sha256(defaultsPath);
     said = new StringWriter();
-    string shown = "";
     code = Cli.Run(new[] { "setup" }, engine, said, f => shown = f, prog);
     Ok(code == 0 && Builder.Sha256(defaultsPath) == fingerprint && said.ToString().Contains(defaultsPath) && shown == prog,
        "'setup' never overwrites existing defaults: it says where they are and opens the folder");
