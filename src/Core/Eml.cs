@@ -29,15 +29,17 @@ public static class EmlReader
         var top = Entity.Parse(data, 0, data.Length, topLevel: true);
         if (top.Headers.Count == 0) throw new ToolException("this does not look like an email file (it does not start with the lines an email starts with)");
         int replaced = 0;
+        // Where text names no character set and is not UTF-8, one is assumed. Each place is gathered here, and the log says so once.
+        var assumed = new Charsets.Assumed();
         var mail = new Mail
         {
-            Subject = Words(top.Header("Subject") ?? "", ref replaced),
-            From = Words(top.Header("From") ?? "", ref replaced),
-            Sender = Words(top.Header("Sender") ?? "", ref replaced),
-            ReplyTo = Words(string.Join(", ", top.All("Reply-To")), ref replaced),
-            To = Words(string.Join(", ", top.All("To")), ref replaced),
-            Cc = Words(string.Join(", ", top.All("Cc")), ref replaced),
-            Bcc = Words(string.Join(", ", top.All("Bcc")), ref replaced),
+            Subject = Words(top.Header("Subject") ?? "", ref replaced, assumed),
+            From = Words(top.Header("From") ?? "", ref replaced, assumed),
+            Sender = Words(top.Header("Sender") ?? "", ref replaced, assumed),
+            ReplyTo = Words(string.Join(", ", top.All("Reply-To")), ref replaced, assumed),
+            To = Words(string.Join(", ", top.All("To")), ref replaced, assumed),
+            Cc = Words(string.Join(", ", top.All("Cc")), ref replaced, assumed),
+            Bcc = Words(string.Join(", ", top.All("Bcc")), ref replaced, assumed),
             SentRaw = (top.Header("Date") ?? "").Trim(),
         };
         if (replaced > 0) mail.Notes.Add(Charsets.NotValidNote(replaced, "subject or the addresses of the email", "the character set named for them"));
@@ -59,9 +61,10 @@ public static class EmlReader
             else if (!hasZone) mail.Notes.Add("The Date header has no time zone; it is shown as written.");
         }
         var found = new Secured.Found();
-        var body = Walk(top, 0, mail, found);
+        var body = Walk(top, 0, mail, found, assumed);
         mail.TextBody = body.Text ?? "";
         mail.HtmlBody = body.Html ?? "";
+        if (assumed.Note() is string assumedNote) mail.Notes.Add(assumedNote);
         Secured.Say(mail, found, bodyThere: mail.TextBody.Trim().Length > 0 || mail.HtmlBody.Trim().Length > 0);
         // The two versions of the body are compared, as the bodies of an Outlook message are. A mail program set to show plain text shows the plain text.
         if (mail.TextBody.Trim().Length > 0 && mail.HtmlBody.Trim().Length > 0)
@@ -99,6 +102,8 @@ public static class EmlReader
     sealed class Entity
     {
         public readonly List<(string Name, string Value)> Headers = new();
+        /// <summary>The header lines that were not UTF-8 and so were read as Western European, each with how many of its bytes were dropped as no letter in that set.</summary>
+        public readonly List<(int At, string Name, int Dropped)> AssumedLines = new();
         public byte[] Data = Array.Empty<byte>();
         public int BodyStart, BodyEnd;
 
@@ -111,7 +116,16 @@ public static class EmlReader
             int pos = start;
             string? name = null;
             var value = new List<byte>();
-            void Close() { if (name != null) e.Headers.Add((name, Charsets.DecodeLoose(value.ToArray()).Trim())); name = null; value.Clear(); }
+            void Close()
+            {
+                if (name != null)
+                {
+                    e.Headers.Add((name, Charsets.DecodeLoose(value.ToArray(), out bool assumed, out int dropped).Trim()));
+                    if (assumed) e.AssumedLines.Add((e.Headers.Count - 1, name, dropped));
+                }
+                name = null;
+                value.Clear();
+            }
             bool first = true;
             while (pos < end)
             {
@@ -155,22 +169,33 @@ public static class EmlReader
     /// The name for an email attached to the email without a file name of its own: its subject, or 'attached message' if it has none.
     /// Only its opening lines are read. The name is cleaned when the file is saved, as any attachment's is.
     /// </summary>
-    static string AttachedName(byte[] attached)
+    static string AttachedName(byte[] attached, Charsets.Assumed assumed)
     {
         string subject = "";
-        try { subject = Regex.Replace(Words(Entity.Parse(attached, 0, attached.Length, topLevel: true).Header("Subject") ?? ""), @"\s+", " ").Trim(); }
+        try
+        {
+            var inner = Entity.Parse(attached, 0, attached.Length, topLevel: true);
+            int unused = 0;
+            subject = Regex.Replace(Words(inner.Header("Subject") ?? "", ref unused, assumed), @"\s+", " ").Trim();
+            // The first subject line is the one read. Where it was not UTF-8, the name it gives was read as Western European.
+            int first = inner.Headers.FindIndex(h => h.Name.Equals("Subject", StringComparison.OrdinalIgnoreCase));
+            foreach (var line in inner.AssumedLines.Where(l => l.At == first))
+                assumed.Add("the subject line of an email attached to this one, which gives the attachment its name", line.Dropped);
+        }
         catch (ToolException) { }
         if (subject.Length > 80) subject = subject[..80].Trim();
         return (subject.Length > 0 ? subject : "attached message") + ".eml";
     }
 
-    static Piece Walk(Entity e, int depth, Mail mail, Secured.Found found)
+    static Piece Walk(Entity e, int depth, Mail mail, Secured.Found found, Charsets.Assumed assumed)
     {
+        if (e.AssumedLines.Count > 0)
+            assumed.Add(Charsets.Assumed.Lines(e.AssumedLines.Select(l => l.Name)) + (depth == 0 ? "" : " of one of the email's parts"), e.AssumedLines.Sum(l => l.Dropped));
         int notValidInDetails = 0;
-        var (type, typeDetails) = Details(e.Header("Content-Type") ?? "text/plain", ref notValidInDetails);
+        var (type, typeDetails) = Details(e.Header("Content-Type") ?? "text/plain", ref notValidInDetails, assumed);
         type = type.ToLowerInvariant();
         if (!type.Contains('/')) type = "text/plain";
-        var (placing, placingDetails) = Details(e.Header("Content-Disposition") ?? "", ref notValidInDetails);
+        var (placing, placingDetails) = Details(e.Header("Content-Disposition") ?? "", ref notValidInDetails, assumed);
         placing = placing.ToLowerInvariant();
         string? fileName = placingDetails.GetValueOrDefault("filename") ?? typeDetails.GetValueOrDefault("name");
         string contentId = (e.Header("Content-ID") ?? "").Trim().Trim('<', '>', ' ');
@@ -184,13 +209,15 @@ public static class EmlReader
                 mail.Notes.Add(depth >= MaxDepth
                     ? "CHECK THIS FILE: the email has parts nested too deeply to read. The innermost are shown as plain text."
                     : "CHECK THIS FILE: the email says it is made of several parts, but they could not be told apart. What it holds is shown as plain text.");
-                return new Piece(Newlines(Charsets.DecodeLoose(Transfer(e, encoding))), null);
+                string whole = Charsets.DecodeLoose(Transfer(e, encoding), out bool wholeAssumed, out int wholeDropped);
+                if (wholeAssumed) assumed.Add("what the email holds, which could not be told apart into its parts", wholeDropped);
+                return new Piece(Newlines(whole), null);
             }
             // An email encrypted in the way that uses two parts, and one signed with its signature as a part of its own. The parts are read as any are:
             // what is encrypted is kept as an attachment, and the contents that a signature stands beside are the body.
             if (type == "multipart/encrypted") found.Encrypted.Add(Secured.Way(typeDetails.GetValueOrDefault("protocol")));
             if (type == "multipart/signed") found.Signed.Add(Secured.Way(typeDetails.GetValueOrDefault("protocol")));
-            var pieces = parts.Select(p => Walk(p, depth + 1, mail, found)).ToList();
+            var pieces = parts.Select(p => Walk(p, depth + 1, mail, found, assumed)).ToList();
             if (type == "multipart/alternative")
             {
                 // Versions of one body, the fullest last. A mail program shows the last it can, so the last of each kind is the one read here.
@@ -222,8 +249,11 @@ public static class EmlReader
                 var declared = Regex.Match(Encoding.Latin1.GetString(content, 0, Math.Min(content.Length, 2000)), "charset\\s*=\\s*[\"']?([\\w-]+)", RegexOptions.IgnoreCase);
                 if (declared.Success) charset = declared.Groups[1].Value;
             }
-            string text = Charsets.Decode(content, charset, out bool unknown, out int notValid);
-            if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ({LogText.Quoted(charset)}). It was read as Western European, so some letters may be wrong.");
+            string text = Charsets.Decode(content, charset, out bool unknown, out int notValid, out bool bodyAssumed, out int bodyDropped);
+            if (unknown) mail.Notes.Add($"CHECK THIS FILE: part of the email is in a character set this program does not know ({LogText.Quoted(charset)}). It was read as Western European, so some letters may be wrong."
+                + (bodyDropped == 0 ? "" : bodyDropped == 1 ? " 1 byte that is no letter in that set was dropped." : $" {bodyDropped:N0} bytes that are no letter in that set were dropped."));
+            else if (bodyAssumed)
+                assumed.Add((type == "text/plain" ? "the plain-text body" : "the HTML body") + (Charsets.IsAscii(charset) ? " (which names plain ASCII, and holds bytes that are not ASCII)" : ""), bodyDropped);
             if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, type == "text/plain" ? "plain-text body" : "HTML body", $"the character set the email names for it ({LogText.Quoted(charset)})"));
             return type == "text/plain" ? new Piece(Newlines(text), null) : new Piece(null, text);
         }
@@ -249,7 +279,7 @@ public static class EmlReader
 
         // Everything else travels with the email as a file: nothing is left out without being listed.
         string name = !string.IsNullOrWhiteSpace(fileName) ? fileName!.Trim()
-            : type == "message/rfc822" ? AttachedName(content)
+            : type == "message/rfc822" ? AttachedName(content, assumed)
             : contentId.Length > 0 ? $"inline-{contentId}" + type switch
                 { "image/png" => ".png", "image/jpeg" or "image/jpg" => ".jpg", "image/gif" => ".gif", "image/bmp" => ".bmp", "image/webp" => ".webp", "image/tiff" => ".tif", _ => "" }
             : "unnamed attachment";
@@ -394,7 +424,8 @@ public static class EmlReader
     }
 
     /// <param name="replaced">Added to: how many places held bytes that are not valid in the character set named for them.</param>
-    public static string Words(string value, ref int replaced)
+    /// <param name="assumed">Added to, if given: where a word named no character set that could be read by, and was not UTF-8.</param>
+    public static string Words(string value, ref int replaced, Charsets.Assumed? assumed = null)
     {
         value = Regex.Replace(value, @"\r?\n", "");
         var word = new Regex(@"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=");
@@ -416,7 +447,9 @@ public static class EmlReader
                 bytes.AddRange(run.Groups[2].Value is "b" or "B" ? Base64(text) : QuotedPrintable(text, underscoreIsSpace: true));
                 last = run;
             }
-            result.Append(Charsets.Decode(bytes.ToArray(), charset, out _, out int notValid));
+            result.Append(Charsets.Decode(bytes.ToArray(), charset, out bool unknown, out int notValid, out bool wordAssumed, out int wordDropped));
+            if (wordAssumed && !unknown)
+                assumed?.Add("an encoded word in a header line" + (Charsets.IsAscii(charset) ? " (which names plain ASCII, and holds bytes that are not ASCII)" : ", which names no character set"), wordDropped);
             replaced += notValid;
             at = last.Index + last.Length;
             m = last.NextMatch();
@@ -438,7 +471,7 @@ public static class EmlReader
     }
 
     /// <param name="replaced">Added to: how many places held bytes that are not valid in the character set named for them.</param>
-    public static (string Value, Dictionary<string, string> Details) Details(string header, ref int replaced)
+    public static (string Value, Dictionary<string, string> Details) Details(string header, ref int replaced, Charsets.Assumed? assumed = null)
     {
         var raw = new List<(string Name, string Value, bool Quoted)>();
         int i = 0, n = header.Length;
@@ -481,7 +514,7 @@ public static class EmlReader
                 .OrderBy(r => r.Index).ToList();
             if (pieces.Count == 0)
             {
-                details[group.Key] = Words(group.First().Value, ref replaced);
+                details[group.Key] = Words(group.First().Value, ref replaced, assumed);
                 continue;
             }
             string? charset = null;
@@ -505,7 +538,9 @@ public static class EmlReader
                     else bytes.AddRange(Encoding.UTF8.GetBytes(piece[c].ToString()));
                 }
             }
-            details[group.Key] = Charsets.Decode(bytes.ToArray(), charset ?? "utf-8", out _, out int notValid);
+            details[group.Key] = Charsets.Decode(bytes.ToArray(), charset ?? "utf-8", out bool unknown, out int notValid, out bool detailAssumed, out int detailDropped);
+            if (detailAssumed && !unknown)
+                assumed?.Add("an attachment's name, or another detail of a header line, written in the form that names a character set but naming " + (Charsets.IsAscii(charset) ? "plain ASCII" : "none"), detailDropped);
             replaced += notValid;
         }
         return (value, details);

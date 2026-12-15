@@ -112,24 +112,80 @@ public static class Charsets
     }
 
     /// <summary>Reads bytes whose character set is not stated, or is stated as plain ASCII: as UTF-8 if they are valid UTF-8, otherwise as Western European.</summary>
-    public static string DecodeLoose(byte[] bytes)
+    public static string DecodeLoose(byte[] bytes) => DecodeLoose(bytes, out _, out _);
+
+    /// <param name="assumed">True if the bytes are not valid UTF-8, so that Western European was assumed.</param>
+    /// <param name="dropped">How many of the bytes are no letter in Western European. They are left out of what is read.</param>
+    public static string DecodeLoose(byte[] bytes, out bool assumed, out int dropped)
     {
+        assumed = false;
+        dropped = 0;
         try { return StrictUtf8.GetString(SkipMark(bytes)); }
-        catch (DecoderFallbackException) { return Find("windows-1252")!.GetString(bytes); }
+        catch (DecoderFallbackException) { }
+        assumed = true;
+        // Five byte values are no letter in Western European. They were always lost further on, as characters with no shape are. They are
+        // left out here, where they can be counted, so that the log can say how many there were.
+        var kept = new byte[bytes.Length];
+        int length = 0;
+        foreach (byte b in bytes)
+        {
+            if (b is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D) dropped++;
+            else kept[length++] = b;
+        }
+        return Find("windows-1252")!.GetString(kept, 0, length);
+    }
+
+    /// <summary>True if the name is one of those for plain ASCII.</summary>
+    public static bool IsAscii(string? charset) => (charset ?? "").Trim().Trim('"', '\'').ToLowerInvariant() is "us-ascii" or "ascii" or "ansi_x3.4-1968";
+
+    /// <summary>
+    /// Where text in one email was not UTF-8 and named no character set to read it by, so that it was read as Western European, and how
+    /// many of its bytes were dropped as no letter in that set. One is kept for each email as it is read, so that the log says so once.
+    /// </summary>
+    public sealed class Assumed
+    {
+        readonly List<string> _places = new();
+        public int Dropped { get; private set; }
+
+        /// <param name="place">Where it was, in words for the log.</param>
+        public void Add(string place, int dropped)
+        {
+            if (!_places.Contains(place)) _places.Add(place);
+            Dropped += dropped;
+        }
+
+        /// <summary>Names header lines for the log: a few of them, each of a bounded length.</summary>
+        public static string Lines(IEnumerable<string> names)
+        {
+            var each = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            const int most = 6;
+            return $"the header line{(each.Count == 1 ? "" : "s")} {string.Join(", ", each.Take(most).Select(LogText.Quoted))}{(each.Count > most ? $" and {each.Count - most} more" : "")}";
+        }
+
+        /// <summary>What the log says, or null where nothing was assumed.</summary>
+        public string? Note() => _places.Count == 0 ? null
+            : $"Part of the email is not UTF-8 and names no character set to read it by, so it was read as Western European (Windows-1252): {string.Join("; ", _places)}. "
+              + (Dropped == 0 ? "No byte was dropped." : Dropped == 1 ? "1 byte that is no letter in that set was dropped." : $"{Dropped:N0} bytes that are no letter in that set were dropped.");
     }
 
     /// <summary>Reads bytes in the named character set. If the name is not known, reads them loosely and says so through 'unknown'.</summary>
     public static string Decode(byte[] bytes, string? charset, out bool unknown) => Decode(bytes, charset, out unknown, out _);
 
     /// <param name="replaced">How many places held bytes that are not valid in the character set. Each is read as the mark for a character that cannot be read.</param>
-    public static string Decode(byte[] bytes, string? charset, out bool unknown, out int replaced)
+    public static string Decode(byte[] bytes, string? charset, out bool unknown, out int replaced) => Decode(bytes, charset, out unknown, out replaced, out _, out _);
+
+    /// <param name="assumed">True if no character set was named, or one that is not known, or plain ASCII, and the bytes are not valid UTF-8, so that Western European was assumed.</param>
+    /// <param name="dropped">How many of the bytes were then dropped as no letter in Western European.</param>
+    public static string Decode(byte[] bytes, string? charset, out bool unknown, out int replaced, out bool assumed, out int dropped)
     {
         unknown = false;
         replaced = 0;
+        assumed = false;
+        dropped = 0;
         string name = (charset ?? "").Trim().Trim('"', '\'').ToLowerInvariant();
-        if (name is "" or "us-ascii" or "ascii" or "ansi_x3.4-1968") return DecodeLoose(bytes);
+        if (name.Length == 0 || IsAscii(name)) return DecodeLoose(bytes, out assumed, out dropped);
         var encoding = Find(name);
-        if (encoding == null) { unknown = true; return DecodeLoose(bytes); }
+        if (encoding == null) { unknown = true; return DecodeLoose(bytes, out assumed, out dropped); }
         return Counted(encoding, encoding.CodePage == 65001 ? SkipMark(bytes) : bytes, ref replaced);
     }
 

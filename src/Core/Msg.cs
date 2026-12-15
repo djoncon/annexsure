@@ -37,6 +37,10 @@ public static class MsgReader
         readonly CfbEntry _storage;
         readonly Dictionary<int, (int Type, long Value)> _fixed = new();
         public int CodePage = 1252;
+        /// <summary>False: the message names no code page for text kept one byte to a letter. Such text is read as an email's is: as UTF-8 if it is, otherwise as Western European.</summary>
+        public bool CodePageNamed = true;
+        /// <summary>Where a character set was assumed, for the log.</summary>
+        public Charsets.Assumed? Assumed;
         /// <summary>How many places in text kept one byte to a letter held bytes that are not valid in the message's character set.</summary>
         public int NotValid;
 
@@ -48,11 +52,19 @@ public static class MsgReader
                 _fixed.TryAdd(BitConverter.ToUInt16(table, at + 2), (BitConverter.ToUInt16(table, at), BitConverter.ToInt64(table, at + 8)));
         }
 
+        const string OneByteText = "text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments), for which the message names no code page";
+
         public string? Text(int id)
         {
             if (_storage.Child($"__substg1.0_{id:X4}001F") is CfbEntry wide) return Encoding.Unicode.GetString(wide.Data, 0, wide.Data.Length & ~1).TrimEnd('\0');
             if (_storage.Child($"__substg1.0_{id:X4}001E") is CfbEntry narrow)
             {
+                if (!CodePageNamed)
+                {
+                    string read = Charsets.DecodeLoose(narrow.Data, out bool assumed, out int dropped);
+                    if (assumed) Assumed?.Add(OneByteText, dropped);
+                    return read.TrimEnd('\0');
+                }
                 Encoding? encoding = null;
                 try { encoding = CodePage == 65001 ? Encoding.UTF8 : Encoding.GetEncoding(CodePage); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
                 return Charsets.Counted(encoding ?? Charsets.Find("windows-1252")!, narrow.Data, ref NotValid).TrimEnd('\0');
@@ -81,6 +93,8 @@ public static class MsgReader
         var mail = new Mail();
         var p = new Properties(storage, headerLength);
         p.CodePage = p.Number(0x3FFD) ?? p.Number(0x3FDE) ?? 1252;
+        p.CodePageNamed = (p.Number(0x3FFD) ?? p.Number(0x3FDE)) != null;
+        var assumed = p.Assumed = new Charsets.Assumed();
 
         mail.Subject = p.First(0x0037);
         string headers = p.First(0x007D);
@@ -132,7 +146,7 @@ public static class MsgReader
         int notValid = 0;
         foreach (var recipient in storage.Children.Where(c => c.IsStorage && c.Name.StartsWith("__recip_version1.0_#", StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
         {
-            var r = new Properties(recipient, 8) { CodePage = p.CodePage };
+            var r = new Properties(recipient, 8) { CodePage = p.CodePage, CodePageNamed = p.CodePageNamed, Assumed = assumed };
             string address = r.First(0x39FE);
             if (address.Length == 0 && (r.First(0x3002).Equals("SMTP", StringComparison.OrdinalIgnoreCase) || r.First(0x3003).Contains('@'))) address = r.First(0x3003);
             string person = Person(r.First(0x3001, 0x5FF6), address);
@@ -148,11 +162,12 @@ public static class MsgReader
 
         foreach (var attachment in storage.Children.Where(c => c.IsStorage && c.Name.StartsWith("__attach_version1.0_#", StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
         {
-            var a = new Properties(attachment, 8) { CodePage = p.CodePage };
+            var a = new Properties(attachment, 8) { CodePage = p.CodePage, CodePageNamed = p.CodePageNamed, Assumed = assumed };
             mail.Attachments.Add(Attachment(a, mail.HtmlBody));
             notValid += a.NotValid;
         }
         SignedOrEncrypted(mail, p.First(0x001A));
+        if (assumed.Note() is string assumedNote) mail.Notes.Add(assumedNote);
         notValid += p.NotValid;
         if (notValid > 0)
             mail.Notes.Add(Charsets.NotValidNote(notValid, "text of the message (its subject, its names and addresses, its plain-text body, or the names of its attachments)", $"the character set the message names for it (code page {p.CodePage})"));
@@ -317,7 +332,11 @@ public static class MsgReader
             Encoding? encoding = null;
             try { if (page != 0) encoding = Encoding.GetEncoding(page); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
             int notValid = 0;
-            mail.HtmlBody = encoding != null ? Charsets.Counted(encoding, html, ref notValid) : Charsets.DecodeLoose(html);
+            bool htmlAssumed = false;
+            int htmlDropped = 0;
+            mail.HtmlBody = encoding != null ? Charsets.Counted(encoding, html, ref notValid) : Charsets.DecodeLoose(html, out htmlAssumed, out htmlDropped);
+            // Said only where the message names no code page at all. One it names that this program does not know is another matter.
+            if (htmlAssumed && page == 0) p.Assumed?.Add("the HTML body", htmlDropped);
             if (notValid > 0) mail.Notes.Add(Charsets.NotValidNote(notValid, "HTML body", $"the character set the message names for it (code page {page})"));
         }
         else if (p.Text(0x1013) is string htmlText) mail.HtmlBody = htmlText;

@@ -397,9 +397,11 @@ What is read of an email:
   HTML where there is one, and the others are compared with it word by word. That comparison is new and has
   been tried on invented messages, so it may speak up where nothing is wrong. A body held only as rich text
   is shown as plain text, without its formatting, and the log marks the file.
-- Where an email names no character set and is not UTF-8, it is read as Western European, and a byte that is
-  no letter in that set is dropped with no note. Where an email does name its character set, a byte not valid
-  in it is shown as the mark for an unreadable character, and a note in the log counts them.
+- Where part of an email names no character set and is not UTF-8, it is read as Western European
+  (Windows-1252). A note in the log says so, names the part, and says how many bytes were dropped because
+  they are no letter in that set, if any. Where an email does name its character set, a byte not valid in it
+  is shown as the mark for an unreadable character, and a note in the log counts them. One case has no note:
+  where an email itself names Western European, a byte that is no letter in that set is dropped.
 - Of two From, Subject, or Date lines the page shows the first, and a note in the log gives the other.
 - A character that no font on the computer has a shape for is drawn as an empty box or not at all, and the
   log marks the file. Where the PDF then fails its text check, the email is not converted.

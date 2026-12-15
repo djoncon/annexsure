@@ -3965,6 +3965,117 @@ Console.WriteLine("--- an email that is encrypted, and one that carries a digita
        "a stated limit: encrypted or signed text written into the body itself (OpenPGP's lines of letters) is shown on the page as it is written, and the log says nothing of it");
 }
 
+Console.WriteLine("--- an email that names no character set and is not UTF-8: the log says which set was assumed, and counts the bytes dropped ---");
+{
+    string assumedDir = Path.Combine(root, "assumed character set");
+    Directory.CreateDirectory(assumedDir);
+    int assumedRun = 0;
+    (string Page, string Log, string Folder) Run(string path)
+    {
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 7, 9, 0, 0).AddMinutes(assumedRun), mail);
+        string folder = Directory.GetDirectories(res.OutputFolder ?? assumedDir, "* - attachments").FirstOrDefault() ?? "";
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), folder);
+    }
+    // An email given byte for byte: each letter of the text below is written as the one byte of the same number.
+    (string Page, string Log, string Folder) Raw(params string[] pieces)
+    {
+        string path = Path.Combine(assumedDir, $"Email {++assumedRun}.eml");
+        File.WriteAllBytes(path, System.Text.Encoding.Latin1.GetBytes(string.Concat(pieces)));
+        return Run(path);
+    }
+    (string Page, string Log, string Folder) Msg(MsgMaker maker)
+    {
+        string path = Path.Combine(assumedDir, $"Message {++assumedRun}.msg");
+        File.WriteAllBytes(path, maker.Text(0x0C1A, "Alex Sample").Text(0x5D01, "alex.sample@example.org").Recipient(1, "Example Property Agents", "office@example.net")
+            .Time(0x0039, new DateTimeOffset(2026, 12, 3, 22, 15, 0, TimeSpan.Zero)).Build());
+        return Run(path);
+    }
+    List<string> Notes(string log) => log.Split('\n').Where(l => l.StartsWith("  note: ")).ToList();
+    List<string> Assumed(string log) => Notes(log).Where(l => l.Contains("read as Western European")).ToList();
+    string Only(string log) => Assumed(log).Count == 1 ? Assumed(log)[0] : "";
+    const string head = "From: Alex Sample <alex.sample@example.org>\r\nTo: office@example.net\r\nSubject: The bond\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\nMIME-Version: 1.0\r\n";
+    const string said = "Part of the email is not UTF-8 and names no character set to read it by, so it was read as Western European (Windows-1252): ";
+    const string none = " No byte was dropped.", one = " 1 byte that is no letter in that set was dropped.";
+
+    // The body, with no character set named.
+    var plain = Raw(head, "Content-Type: text/plain\r\n\r\nThe na\u00EFve tenant paid \u00A3500 at the caf\u00E9.\r\n");
+    Ok(plain.Page.Contains("The na\u00EFve tenant paid \u00A3500 at the caf\u00E9.") && Only(plain.Log).EndsWith(said + "the plain-text body." + none),
+       "a plain-text body that names no character set and is not UTF-8 is read as Western European, and a note in the log says so and that no byte was dropped");
+    Ok(Marks(plain.Log).Count == 0 && !Only(plain.Log).Contains("CHECK THIS FILE"), "that note is a plain one: the file is not marked");
+    var oneDropped = Raw(head, "Content-Type: text/plain\r\n\r\nPaid\u008F in full at the caf\u00E9.\r\n");
+    var fiveDropped = Raw(head, "Content-Type: text/plain\r\n\r\nP\u0081a\u008Di\u008Fd\u0090 in\u009D full at the caf\u00E9.\r\n");
+    Ok(oneDropped.Page.Contains("Paid in full at the caf\u00E9.") && Only(oneDropped.Log).EndsWith("the plain-text body." + one)
+       && fiveDropped.Page.Contains("Paid in full at the caf\u00E9.") && Only(fiveDropped.Log).EndsWith("the plain-text body. 5 bytes that are no letter in that set were dropped."),
+       "a byte that is no letter in Western European is dropped, and the note counts them: one, and all five such values");
+    var html = Raw(head, "Content-Type: text/html\r\n\r\n<p>The caf\u00E9\u0090 bill.</p>\r\n");
+    Ok(html.Page.Contains("The caf\u00E9 bill.") && Only(html.Log).EndsWith(said + "the HTML body." + one), "the same is said of an HTML body");
+    var ascii = Raw(head, "Content-Type: text/plain; charset=us-ascii\r\n\r\nThe caf\u00E9 bill.\r\n");
+    Ok(ascii.Page.Contains("The caf\u00E9 bill.") && Only(ascii.Log).EndsWith(said + "the plain-text body (which names plain ASCII, and holds bytes that are not ASCII)." + none),
+       "a body that names plain ASCII and holds bytes that are not ASCII is noted in the same way, and the note says what it names");
+
+    // The lines at the head of the email, and of a part.
+    var lines = Raw("From: Ren\u00E9e Sample <renee.sample@example.org>\r\nTo: office@example.net\r\nSubject: The caf\u00E9\u009D bill\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\nPlain words.\r\n");
+    Ok(lines.Page.Contains("From: Ren\u00E9e Sample <renee.sample@example.org>") && lines.Page.Contains("Subject: The caf\u00E9 bill") && Only(lines.Log).EndsWith(said + "the header lines 'From', 'Subject'." + one),
+       "header lines that are not UTF-8 are read as Western European, and the note names the lines");
+    var attachment = Raw(head, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe r\u00C3\u00A9sum\u00C3\u00A9 is attached.\r\n",
+        "--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"r\u00E9sum\u00E9.pdf\"\r\n\r\n%PDF-1.4 invented\r\n--m--\r\n");
+    Ok(attachment.Page.Contains("The r\u00E9sum\u00E9 is attached.") && attachment.Page.Contains("1. r\u00E9sum\u00E9.pdf") && File.Exists(Path.Combine(attachment.Folder, "r\u00E9sum\u00E9.pdf"))
+       && Only(attachment.Log).EndsWith(said + "the header line 'Content-Disposition' of one of the email's parts." + none),
+       "an attachment's name that is not UTF-8 is read as Western European, and the note says that it was a header line of one of the email's parts");
+    var word = Raw("From: alex.sample@example.org\r\nSubject: =?us-ascii?Q?The_caf=E9_bill?=\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlain words.\r\n");
+    Ok(word.Page.Contains("Subject: The caf\u00E9 bill") && Only(word.Log).EndsWith(said + "an encoded word in a header line (which names plain ASCII, and holds bytes that are not ASCII)." + none),
+       "an encoded word in the subject that names plain ASCII and holds other bytes is noted too");
+    var detail = Raw(head, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nAttached.\r\n",
+        "--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename*=''r%E9sum%E9.pdf\r\n\r\n%PDF-1.4 invented\r\n--m--\r\n");
+    Ok(detail.Page.Contains("1. r\u00E9sum\u00E9.pdf") && Only(detail.Log).EndsWith(said + "an attachment's name, or another detail of a header line, written in the form that names a character set but naming none." + none),
+       "an attachment's name written in the form that names a character set, but naming none, is noted too");
+    var undivided = Raw(head, "Content-Type: multipart/mixed\r\n\r\nThe caf\u00E9 bill.\r\n");
+    Ok(undivided.Page.Contains("The caf\u00E9 bill.") && Only(undivided.Log).EndsWith(said + "what the email holds, which could not be told apart into its parts." + none),
+       "an email whose parts could not be told apart, shown as plain text, is noted too");
+    var inner = Raw(head, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nForwarded.\r\n",
+        "--m\r\nContent-Type: message/rfc822\r\n\r\nFrom: sam.sample@example.org\r\nSubject: The caf\u00E9\u0090 bill\r\nDate: Thu, 3 Dec 2026 09:15:00 +1100\r\n\r\nEarlier words.\r\n--m--\r\n");
+    Ok(inner.Page.Contains("The caf\u00E9 bill.eml") && Only(inner.Log).EndsWith(said + "the subject line of an email attached to this one, which gives the attachment its name." + one),
+       "an attached email that takes its name from a subject line that is not UTF-8 is noted too");
+
+    // Several places in one email: one note, and one count.
+    var several = Raw("From: alex.sample@example.org\r\nSubject: The caf\u00E9\u0081 bill\r\nDate: Fri, 4 Dec 2026 09:15:00 +1100\r\nContent-Type: text/plain\r\n\r\nPaid\u0090 at the caf\u00E9.\r\n");
+    Ok(Only(several.Log).EndsWith(said + "the header line 'Subject'; the plain-text body. 2 bytes that are no letter in that set were dropped.") && several.Page.Contains("Subject: The caf\u00E9 bill") && several.Page.Contains("Paid at the caf\u00E9."),
+       "where it happens in several places of one email, one note names each place and gives one count");
+
+    // Where nothing was assumed, nothing is said.
+    var utf8 = Raw(head, "Content-Type: text/plain\r\n\r\nThe caf\u00C3\u00A9 bill.\r\n");
+    var plainAscii = Raw(head, "Content-Type: text/plain\r\n\r\nPlain words.\r\n");
+    var namedSet = Raw(head, "Content-Type: text/plain; charset=windows-1252\r\n\r\nThe caf\u00E9 bill.\r\n");
+    Ok(utf8.Page.Contains("The caf\u00E9 bill.") && Assumed(utf8.Log).Count == 0 && Assumed(plainAscii.Log).Count == 0 && namedSet.Page.Contains("The caf\u00E9 bill.") && Assumed(namedSet.Log).Count == 0,
+       "nothing is said of an email that names no character set and is UTF-8, of one in plain ASCII, or of one that names its character set");
+    // A stated limit: the email itself names Western European. A byte that is no letter in it is dropped as a control character is, and nothing is said.
+    var namedDropped = Raw(head, "Content-Type: text/plain; charset=windows-1252\r\n\r\nPaid\u0081 in full at the caf\u00E9.\r\n");
+    Ok(namedDropped.Page.Contains("Paid in full at the caf\u00E9.") && Assumed(namedDropped.Log).Count == 0 && !Notes(namedDropped.Log).Any(l => l.Contains("dropped") || l.Contains("not valid")),
+       "a stated limit: where the email itself names Western European, a byte that is no letter in that set is dropped, and the log says nothing of it");
+
+    // A character set this program does not know has a note of its own, which marks the file. A byte dropped there is counted in that note.
+    var notKnown = Raw(head, "Content-Type: text/plain; charset=x-invented-set\r\n\r\nPaid\u0081 in full at the caf\u00E9.\r\n");
+    Ok(notKnown.Page.Contains("Paid in full at the caf\u00E9.") && Marks(notKnown.Log).Count(l => l.Contains("'x-invented-set'") && l.EndsWith("It was read as Western European, so some letters may be wrong." + one)) == 1
+       && !Notes(notKnown.Log).Any(l => l.Contains("names no character set")),
+       "where a body names a character set this program does not know, the note that marks the file also counts a byte dropped, and the plain note is not given as well");
+
+    // An Outlook message.
+    var messageHtml = Msg(new MsgMaker().Text(0x0037, "The bond").Bytes(0x1013, System.Text.Encoding.Latin1.GetBytes("<p>The caf\u00E9\u0081 bill.</p>")));
+    Ok(messageHtml.Page.Contains("The caf\u00E9 bill.") && Only(messageHtml.Log).EndsWith(said + "the HTML body." + one),
+       "an Outlook message whose HTML body names no code page and is not UTF-8 is noted in the same way");
+    var oneByte = Msg(new MsgMaker { Unicode = false }.Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid\u0090 in full at the caf\u00E9."));
+    Ok(oneByte.Page.Contains("Subject: The caf\u00E9 bill") && oneByte.Page.Contains("Paid in full at the caf\u00E9.")
+       && Only(oneByte.Log).EndsWith(said + "text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments), for which the message names no code page." + one),
+       "an Outlook message that keeps its text one byte to a letter and names no code page is noted in the same way");
+    var oneByteUtf8 = Msg(new MsgMaker { Unicode = false, CodePage = 65001 }.Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid in full at the caf\u00E9."));
+    var oneByteNamed = Msg(new MsgMaker { Unicode = false }.Number(0x3FFD, 1252).Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid in full at the caf\u00E9."));
+    Ok(oneByteUtf8.Page.Contains("Subject: The caf\u00E9 bill") && oneByteUtf8.Page.Contains("Paid in full at the caf\u00E9.") && Assumed(oneByteUtf8.Log).Count == 0
+       && oneByteNamed.Page.Contains("Subject: The caf\u00E9 bill") && Assumed(oneByteNamed.Log).Count == 0,
+       "such a message whose text is UTF-8 is read as UTF-8, as an email is, and nothing is said of it or of one that names its code page");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
