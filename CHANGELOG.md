@@ -1,5 +1,41 @@
 # Changes
 
+## 2.3.0 - December 2026
+
+- **Emails become PDFs.** Emails saved as `.eml` files, and `.msg` files saved from Outlook, are turned into
+  PDFs when they are dragged onto the program: one PDF for each email, in a new `Converted to PDF` folder
+  beside them. Each PDF sets out who the email is from and to, when it was sent, its subject, and its
+  attachments, then its body. `Annexsure convert` does the same from a command prompt, for files or for a
+  folder.
+- **A reading copy, with a log.** A converted PDF is a reading copy: the email remains the record, and each
+  PDF is to be checked against its original. A conversion log records a fingerprint of each email, each PDF,
+  and each attachment, and marks a file `CHECK THIS FILE` where the page or the attachments may differ from
+  the email. The README lists the known limits.
+- **A text check.** After a PDF is drawn, its text is read back from the file and compared with what was given
+  to the page. A PDF that fails the check is not handed over.
+- **Attachments.** An email's attachments are saved as they are in a folder beside its PDF, under names made
+  safe, each marked as having come from the internet. One of a kind that Windows acts on is saved with
+  `.attachment` added to its name.
+- **The time an email was sent** is shown in one chosen time zone, with the time as the email records it
+  beneath. The zone is the computer's own unless one is set on the new 'Time zone' row of the defaults
+  spreadsheet, or with `--timezone`.
+- Nothing an email points to is fetched or opened. A picture kept at a web address is not shown, and a line
+  on the page marks where it belongs.
+- Word documents are not converted. Where the program meets one, it says to save it as a PDF in Word and to
+  check every date, because Word fills in an automatic date with today's date when it opens a document.
+- A PDF whose name says it was converted from an email is pointed out in the build log of a bundle it goes
+  into.
+- The sample and the self-test include an invented email with an attachment, and the 'How to use' sheet of a
+  new list says how emails and Word documents become PDFs.
+- MigraDoc 6.2.4, under the MIT licence, is now in the program file, to set out an email's page. A library
+  that its package brings and the program does not use, `MigraDoc.RtfRendering`, is left out. The third-party
+  notices now also cover the colour profile inside PDFsharp.
+- The tests and the self-test read the program's own code as it was built, and fail if it names anything of
+  the network or the registry, or starts a program other than File Explorer. `2 Build program.cmd` runs the
+  tests before it builds.
+- The build and release workflows use versions of GitHub's checkout and .NET setup actions that run on
+  Node.js 24.
+
 ## 2.2.1 - December 2026
 
 - Three libraries that PDFsharp's package brings with it, and which the program does not use, are no longer
