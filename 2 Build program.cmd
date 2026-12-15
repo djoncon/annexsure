@@ -1,7 +1,7 @@
 @echo off
 rem Runs the tests, then builds Annexsure.exe into the "program" folder. Needs the .NET 10 SDK.
 rem The program is built only if every test passes.
-rem The FIRST build downloads PDFsharp and the libraries it needs from nuget.org. After that no internet is needed.
+rem The FIRST build downloads PDFsharp, MigraDoc and the libraries they need from nuget.org. After that no internet is needed.
 cd /d "%~dp0"
 dotnet run --project src\Tests\Tests.csproj
 if errorlevel 1 (
