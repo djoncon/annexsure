@@ -43,6 +43,11 @@ if (args.Length == 2 && args[0] == "built-program")
     return wrong == 0 ? 0 : 1;
 }
 
+// For the tests that time a small input written to be slow. A generous limit in seconds shows little by itself: work that grows with the square of the input can pass
+// it at one size. So each such input is tried at twice the size as well, and this asks that twice the input took about twice as long, not four times. The second
+// added to it is for the smallest times, where the clock's own unsteadiness is larger than the work.
+bool Steady(double once, double twice) => twice <= once * 3 + 1;
+
 int failed = 0, passed = 0;
 void Ok(bool cond, string what)
 {
@@ -1182,7 +1187,7 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     var circles = new (string What, byte[] File)[] { ("pieces chained to themselves", loop), ("one stream whose pieces lead back to one of them", dataLoop), ("small pieces chained to themselves", smallLoop), ("an entry that is its own right-hand neighbour", rightLoop),
         ("a storage that holds itself", childLoop), ("a list of lists that leads back to itself", listLoop) };
     var notRefused = circles.Where(c => !Refused(() => CompoundFile.Read(c.File)).Contains("damaged") || !Harmless(c.File, c.What)).Select(c => c.What).ToList();
-    Ok(notRefused.Count == 0 && slowest == "", "a file that leads its reader round in circles is refused as damaged, at once, whichever of its lists does the leading"
+    Ok(notRefused.Count == 0 && slowest == "", "a file that leads its reader round in circles is refused as damaged, within two seconds, whichever of its lists does the leading"
         + (notRefused.Count == 0 ? "" : " - not so: " + string.Join("; ", notRefused)) + (slowest == "" ? "" : " - " + slowest));
     // Depth: storages each inside the last, as far down as is allowed and one further.
     byte[] Nested(int deep)
@@ -1200,7 +1205,7 @@ Console.WriteLine("--- reading Outlook messages (.msg) ---");
     int Depth(CfbEntry e) => e.Children.Count == 0 ? 0 : 1 + e.Children.Max(Depth);
     Ok(Depth(CompoundFile.Read(Nested(CompoundFile.MostNesting))) == CompoundFile.MostNesting && Refused(() => CompoundFile.Read(Nested(CompoundFile.MostNesting + 1))).Contains("deep")
        && Refused(() => CompoundFile.Read(Nested(8000))).Contains("deep") && Harmless(Nested(8000), "8,000 storages each inside the last"),
-       $"storages {CompoundFile.MostNesting} deep are read; one deeper, or 8,000 deep, is refused in plain words, at once, and the program goes on");
+       $"storages {CompoundFile.MostNesting} deep are read; one deeper, or 8,000 deep, is refused in plain words, within two seconds, and the program goes on");
     // Scrambled: whatever the damage, reading ends soon, in a refusal or in a reading no larger than the file.
     Ok(Harmless(wild, "a scrambled table") && Harmless(container[..5000], "a file cut at 5,000 bytes") && Harmless(container[..(container.Length - 700)], "a file missing its last 700 bytes")
        && Enumerable.Range(0, 300).All(seed => { var b = (byte[])container.Clone(); var r = new Random(seed); for (int k = 0; k < 40; k++) b[r.Next(b.Length < 3000 ? b.Length : 3000)] = (byte)r.Next(256); return Harmless(b, $"scrambling number {seed}"); })
@@ -1780,8 +1785,11 @@ Console.WriteLine("--- an email's words: on the page, or named in the log ---");
     Ok(Kept(lastWins) && lastWins.Body.HiddenPassages == 0 && Kept(otherName), "where a style sets 'display' twice the last setting counts, as in a mail program, and a property that merely ends in 'display' is not it");
     var hidden = Draw(Letter($"<p style=\"color:red; DISPLAY : none\">{promise}</p>"));
     var hidden2 = Draw(Letter($"<p style=\"display:block;display:none !important\">{promise}</p>"));
-    Ok(!Kept(hidden) && hidden.Body.HiddenPassages == 1 && hidden.Body.HiddenWithWords == 1 && hidden.Log.Split('\n').Any(l => l.StartsWith("  note: 1 passage(s) holding words are marked in the email as not to be displayed, and were left out of the page") && l.Contains("5 word(s): 'I', 'agree', 'to', 'pay', '5,000'.")) && !hidden.Log.Contains("CHECK THIS FILE") && !Kept(hidden2),
-       "words the email really does mark as not to be displayed are still left out, and the log marks the file and counts them");
+    Ok(!Kept(hidden) && hidden.Body.HiddenPassages == 1 && hidden.Body.HiddenWithWords == 1 && !Kept(hidden2) && hidden2.Body.HiddenWithWords == 1,
+       "words the email really does mark as not to be displayed are still left out of the page, whichever way the style is written");
+    Ok(hidden.Log.Split('\n').Count(l => l.StartsWith("  note: 1 passage(s) holding words are marked in the email as not to be displayed, and were left out of the page") && l.Contains("5 word(s): 'I', 'agree', 'to', 'pay', '5,000'.")) == 1
+       && !hidden.Log.Contains("CHECK THIS FILE") && hidden2.Log.Contains("5 word(s): 'I', 'agree', 'to', 'pay', '5,000'.") && !hidden2.Log.Contains("CHECK THIS FILE"),
+       "and the log says so in a plain note, once: how many passages, how many words, and the words themselves. A single hidden line of words does not mark the file for checking");
 
     // ---- The second review, finding F: six more ways a sentence was dropped with no note. Each has the reviewer's trigger and others beside it.
     // What a browser shows is the measure: where it shows the sentence, the page must hold it, and the words either side of it.
@@ -2126,9 +2134,9 @@ Console.WriteLine("--- saved attachments are marked, and Windows is kept from ac
        "after a conversion, the shortcut sits beside the PDF under its harmless name, and both attachments still carry the mark in their final place");
     Ok(log.Contains("1. Invoice.pdf.lnk.attachment") && log.Contains("[named 'Invoice.pdf.lnk' in the email]") && log.Contains("2. Signed contract.pdf") && !log.Contains("[named 'Signed contract.pdf'"),
        "the log gives each attachment's name as saved, and beside it the name the email gave wherever the two differ");
-    Ok(log.Split('\n').Any(l => l.Contains("CHECK THIS FILE") && l.Contains("'.attachment'") && l.Contains("Invoice.pdf.lnk")) && log.Contains("marked as having come from the internet") && !log.Contains("could not be marked")
-       && mail.Lines(0).Any(l => l.Contains("Invoice.pdf.lnk.attachment")),
-       "the log marks the file, says which attachment was given the ending and why, and says that the attachments were marked; the page lists the name as saved");
+    Ok(log.Split('\n').Count(l => l.Contains("CHECK THIS FILE: 1 attachment(s) are of a kind that Windows acts on") && l.Contains("'.attachment'") && l.Contains(": 'Invoice.pdf.lnk.attachment'. The file's contents are unchanged.")) == 1
+       && log.Contains("marked as having come from the internet") && !log.Contains("could not be marked") && mail.Lines(0).Any(l => l.Contains("Invoice.pdf.lnk.attachment")),
+       "the log marks the file, says how many attachments were given the ending (one, of the two), names it and no other, and says why; it says that the attachments were marked; the page lists the name as saved");
     var plain = Converter.Run(new[] { Path.Combine(dir, "Plain.eml") }.Select(p => { File.WriteAllText(p, File.ReadAllText(eml).Replace("Invoice.pdf.lnk", "Invoice.pdf")); return p; }).ToArray(), engine,
         new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 4, 19, 1, 0), new FakeMail());
     Ok(!string.Join("\n", plain.Log).Contains("'.attachment'") && string.Join("\n", plain.Log).Contains("marked as having come from the internet"), "an email with only ordinary attachments gets no such warning, and the mark all the same");
@@ -2167,9 +2175,11 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
        "an email dated that way is converted, and the page shows the date as the email records it");
 
     // Dates written to take a long time to read.
-    double nested = Took(() => EmlReader.ParseDate(new string('(', 16_000) + new string(')', 16_000) + " Fri, 4 Dec 2026 09:15:00 +1100"));
-    double spaces = Took(() => EmlReader.ParseDate("Fri" + new string(' ', 80_000)));
-    Ok(nested < 3 && spaces < 3, $"a date with 16,000 remarks one inside another, or a day followed by 80,000 spaces, is read at once (they took {nested:0.0} s and {spaces:0.0} s)");
+    (DateTimeOffset? When, bool HasZone) nestedDate = (DateTimeOffset.MinValue, true), spacedDate = (DateTimeOffset.MinValue, true);
+    double nested = Took(() => nestedDate = EmlReader.ParseDate(new string('(', 16_000) + new string(')', 16_000) + " Fri, 4 Dec 2026 09:15:00 +1100"));
+    double spaces = Took(() => spacedDate = EmlReader.ParseDate("Fri" + new string(' ', 80_000)));
+    Ok(nested < 3 && spaces < 3 && nestedDate.When == null && spacedDate.When == null,
+       $"a date with 16,000 remarks one inside another, or a day followed by 80,000 spaces, is turned away as no date, each in under 3 seconds (they took {nested:0.0} s and {spaces:0.0} s)");
     Ok(EmlReader.ParseDate("Fri, 4 Dec 2026 (in the (late) morning) 09:15:00 +1100 (Sydney)").When == new DateTimeOffset(2026, 12, 4, 9, 15, 0, TimeSpan.FromHours(11))
        && EmlReader.ParseDate("Fri,   4   Dec   2026   09:15:00   +1100").HasZone && EmlReader.ParseDate(new string(' ', 5000) + "Fri, 4 Dec 2026 09:15:00 +1100").When == null,
        "remarks in brackets and extra spaces in a date are still passed over; a date header far longer than any real one is not read as a date");
@@ -2178,7 +2188,11 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     MailBody? styles = null, comments = null;
     double manyStyles = Took(() => styles = MailHtml.FromHtml("<p>Dear Sam,</p>" + string.Concat(Enumerable.Repeat("<style></style>", 80_000)) + "<p>Regards, Alex</p>", Array.Empty<MailAttachment>()));
     double manyComments = Took(() => comments = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("x<!---->", 200_000)), Array.Empty<MailAttachment>()));
-    Ok(manyStyles < 5 && manyComments < 5, $"80,000 empty style sheets, or 200,000 letters each followed by a comment, are read at once (they took {manyStyles:0.0} s and {manyComments:0.0} s)");
+    double twiceTheStyles = Took(() => MailHtml.FromHtml("<p>Dear Sam,</p>" + string.Concat(Enumerable.Repeat("<style></style>", 160_000)) + "<p>Regards, Alex</p>", Array.Empty<MailAttachment>()));
+    double twiceTheComments = Took(() => MailHtml.FromHtml(string.Concat(Enumerable.Repeat("x<!---->", 400_000)), Array.Empty<MailAttachment>()));
+    Ok(manyStyles < 5 && manyComments < 5 && twiceTheStyles < 10 && twiceTheComments < 10 && Steady(manyStyles, twiceTheStyles) && Steady(manyComments, twiceTheComments),
+       $"80,000 empty style sheets, or 200,000 letters each followed by a comment, are each read in under 5 seconds, and twice as many take about twice as long, not four times "
+       + $"(they took {manyStyles:0.0} s and {manyComments:0.0} s; twice as many, {twiceTheStyles:0.0} s and {twiceTheComments:0.0} s)");
     Ok(styles != null && MailLayout.Text(styles.Blocks).Contains("Regards, Alex") && comments != null && MailLayout.Text(comments.Blocks).Replace("\n", "") == new string('x', 200_000),
        "and nothing is lost in either: the words after the style sheets are there, and so is every one of the letters");
 
@@ -2186,16 +2200,22 @@ Console.WriteLine("--- small inputs that must not take long, or much memory ---"
     MailBody? links = null, moreLinks = null, breaks = null, decorated = null;
     double manyLinks = Took(() => links = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 45_000)), Array.Empty<MailAttachment>()));
     double twiceAsMany = Took(() => moreLinks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("<b>x</b><a href=q>z</a>", 90_000)), Array.Empty<MailAttachment>()));
-    Ok(manyLinks < 3 && twiceAsMany < 5, $"45,000 links in one paragraph, each after a word in bold, are read at once, and so are 90,000 (they took {manyLinks:0.0} s and {twiceAsMany:0.0} s)");
+    Ok(manyLinks < 3 && twiceAsMany < 5 && Steady(manyLinks, twiceAsMany),
+       $"45,000 links in one paragraph, each after a word in bold, are read in under 3 seconds, and 90,000 in under 5, about twice as long and not four times (they took {manyLinks:0.0} s and {twiceAsMany:0.0} s)");
     string linkWords = links == null ? "" : MailLayout.Text(links.Blocks).TrimEnd('\n');
     Ok(linkWords == string.Concat(Enumerable.Repeat("xz <q>", 45_000)) && links!.Blocks.Count == 1 && ((MailParagraph)links.Blocks[0]).Runs.Count(r => r.Bold) == 45_000,
        "and nothing is lost or moved: each word, each link's words, and where each link leads, in order, with the bold still on the words it was on");
     double manyBreaks = Took(() => breaks = MailHtml.FromHtml(string.Concat(Enumerable.Repeat("a<br>", 100_000)) + string.Concat(Enumerable.Repeat("<a href=\"https://example.org/p\">here</a> ", 20_000)), Array.Empty<MailAttachment>()));
     string breakWords = breaks == null ? "" : MailLayout.Text(breaks.Blocks).TrimEnd('\n');
-    Ok(manyBreaks < 3 && breakWords.StartsWith("a\na\na\n") && breakWords.Split('\n').Length == 100_001 && System.Text.RegularExpressions.Regex.Matches(breakWords, @"here <https://example\.org/p>").Count == 20_000,
-       $"100,000 lines ended by a line break, then 20,000 links, are read at once, with every line and every link's address there (it took {manyBreaks:0.0} s)");
+    double twiceTheBreaks = Took(() => MailHtml.FromHtml(string.Concat(Enumerable.Repeat("a<br>", 200_000)) + string.Concat(Enumerable.Repeat("<a href=\"https://example.org/p\">here</a> ", 40_000)), Array.Empty<MailAttachment>()));
+    Ok(manyBreaks < 3 && twiceTheBreaks < 6 && Steady(manyBreaks, twiceTheBreaks) && breakWords.StartsWith("a\na\na\n") && breakWords.Split('\n').Length == 100_001
+       && System.Text.RegularExpressions.Regex.Matches(breakWords, @"here <https://example\.org/p>").Count == 20_000,
+       $"100,000 lines ended by a line break, then 20,000 links, are read in under 3 seconds, with every line and every link's address there; twice as many take about twice as long, not four times "
+       + $"(they took {manyBreaks:0.0} s and {twiceTheBreaks:0.0} s)");
     double longStyle = Took(() => decorated = MailHtml.FromHtml("<p style=\"" + string.Concat(Enumerable.Repeat("text-decoration:", 65_000)) + "\">Dear Sam,</p>", Array.Empty<MailAttachment>()));
-    Ok(longStyle < 3 && decorated != null && MailLayout.Text(decorated.Blocks).TrimEnd('\n') == "Dear Sam,", $"a style of a megabyte that says 'text-decoration:' over and over is read at once (it took {longStyle:0.0} s)");
+    double twiceAsLong = Took(() => MailHtml.FromHtml("<p style=\"" + string.Concat(Enumerable.Repeat("text-decoration:", 130_000)) + "\">Dear Sam,</p>", Array.Empty<MailAttachment>()));
+    Ok(longStyle < 3 && twiceAsLong < 6 && Steady(longStyle, twiceAsLong) && decorated != null && MailLayout.Text(decorated.Blocks).TrimEnd('\n') == "Dear Sam,",
+       $"a style of a megabyte that says 'text-decoration:' over and over is read in under 3 seconds, and one of two megabytes in about twice as long, not four times (they took {longStyle:0.0} s and {twiceAsLong:0.0} s)");
     bool Underlined(string style) => ((MailParagraph)MailHtml.FromHtml($"<p style=\"{style}\">Dear Sam,</p>", Array.Empty<MailAttachment>()).Blocks[0]).Runs.All(r => r.Underline);
     Ok(Underlined("text-decoration:underline") && Underlined("color:red; TEXT-DECORATION : underline dotted") && Underlined("text-decoration-line: underline overline") && Underlined("text-decoration:none;text-decoration:underline")
        && !Underlined("text-decoration:none") && !Underlined("text-decoration:underline;text-decoration:none") && !Underlined("font-family:'text-decoration:underline'") && !Underlined("text-decoration-color: red"),
@@ -2535,8 +2555,11 @@ Console.WriteLine("--- the second review: figures that are not the plain ten ---
     Ok(markFault == "" && !markRead, "a mark whose zone is written in other figures is not taken for the mark, and gives no error " + markFault);
 }
 
-Console.WriteLine("--- the second review: a PDF that fails its text check is not handed over ---");
+Console.WriteLine("--- the second review: a PDF that fails its text check is not handed over (what Core decides, with a stand-in for the page drawer) ---");
 {
+    // These tests give Core a stand-in for the page drawer, one that can be told to lose words. They show what Core decides when a PDF fails its check: to have the page
+    // drawn again, to keep the second PDF or none, and what the log says. They do not show the real page drawer failing a check or drawing a page again. That is shown
+    // by the program's self-test, with a table that does not fit a page ('102 long words of wide letters in one cell'), which the tests here cannot do.
     string dir = Path.Combine(root, "failed text check");
     var engine = new FakeEngine();
     var when = new DateTime(2026, 12, 5, 9, 0, 0);
@@ -2650,7 +2673,16 @@ Console.WriteLine("--- the second review: the bodies of an Outlook message are c
        + (Silent(asOutlookWritesIt) ? "" : " - " + asOutlookWritesIt.Notes.FirstOrDefault(n => n.Contains("not in the same order"))));
     string longBody = string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{i} "));
     var big = Message($"<p>{longBody}</p>", @"{\rtf1\ansi " + string.Concat(Enumerable.Range(0, 60_000).Select(i => $"other{i} ")) + "}", string.Concat(Enumerable.Range(0, 60_000).Select(i => $"word{59_999 - i} ")));
-    Ok(reading < 5 && Says(big, "of the rich text", "60,000 word(s)") && Says(big, "of the plain text"), $"three bodies of 60,000 words each, none like another, are read and compared at once ({reading:0.0} s)");
+    double threeBodies = reading;
+    Ok(threeBodies < 5 && Says(big, "of the rich text", "60,000 word(s)") && Says(big, "of the plain text"), $"three bodies of 60,000 words each, none like another, are read and compared in under 5 seconds ({threeBodies:0.0} s)");
+    // Two bodies, the one holding the other's words in the opposite order, at that size and at twice that size. Without rich text, which the test's own packing of it would make slow.
+    string Backwards(int n) => string.Concat(Enumerable.Range(0, n).Select(i => $"word{n - 1 - i} "));
+    var twoBodies = Message($"<p>{longBody}</p>", null, Backwards(60_000));
+    double once = reading;
+    var twoLonger = Message("<p>" + string.Concat(Enumerable.Range(0, 120_000).Select(i => $"word{i} ")) + "</p>", null, Backwards(120_000));
+    double twice = reading;
+    Ok(once < 5 && twice < 10 && Steady(once, twice) && Says(twoBodies, "of the plain text", "59,999 word(s)") && Says(twoLonger, "of the plain text", "119,999 word(s)"),
+       $"two bodies of 60,000 words, one holding the other's words backwards, are compared in under 5 seconds, and two of 120,000 in about twice as long, not four times ({once:0.0} s and {twice:0.0} s)");
 }
 
 Console.WriteLine("--- the second review: a saved attachment that is gone before it is put in its place ---");
@@ -3301,18 +3333,22 @@ Console.WriteLine("--- the third review: small inputs that were still slow ---")
     // 100,000 different characters, each with a skin-tone mark (22.9 s).
     var table = Timed(Rows(50_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
     var tableTwice = Timed(Rows(100_000, i => $"<tr><td>Item {i}</td><td>${i}</td></tr>"));
-    Ok(table.Seconds < 4 && tableTwice.Seconds < 8, $"a two-column table of 50,000 rows is converted at once, and so is one of 100,000 (they took {table.Seconds:0.0} s and {tableTwice.Seconds:0.0} s)");
+    // The limits leave room for a slower computer. Before the fix each of the three took more than half a minute on the computer they were written on, and twice the input more than four times as long.
+    Ok(table.Seconds < 10 && tableTwice.Seconds < 20 && Steady(table.Seconds, tableTwice.Seconds),
+       $"a two-column table of 50,000 rows is converted in under 10 seconds, and one of 100,000 in about twice as long, not four times (they took {table.Seconds:0.0} s and {tableTwice.Seconds:0.0} s)");
     Ok(table.Page.Contains("Item 1\n$1\n") && table.Page.Contains("Item 50000\n$50000\n") && table.Page.Split('\n').Count(l => l.StartsWith("Item ")) == 50_000 && table.Log.Contains("Text check: all"),
        "and every row of it is on the page, in order");
     var empties = Timed("<p>Dear Sam," + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "I agree.</p><p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 200_000)) + "Regards, Alex</p>");
     var emptiesTwice = Timed("<p>" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "I agree.</p><p>Regards, Alex" + string.Concat(Enumerable.Repeat("<b>&nbsp;</b>&nbsp;", 400_000)) + "</p>");
-    Ok(empties.Seconds < 4 && emptiesTwice.Seconds < 8, $"200,000 empty pieces of bold text at the start of a paragraph are read at once, and so are 400,000 (they took {empties.Seconds:0.0} s and {emptiesTwice.Seconds:0.0} s)");
+    Ok(empties.Seconds < 10 && emptiesTwice.Seconds < 20 && Steady(empties.Seconds, emptiesTwice.Seconds),
+       $"200,000 empty pieces of bold text at the start of a paragraph are read in under 10 seconds, and 400,000 in about twice as long, not four times (they took {empties.Seconds:0.0} s and {emptiesTwice.Seconds:0.0} s)");
     Ok(empties.Page.Contains("Dear Sam,") && empties.Page.Contains("I agree.\n\u00A0Regards, Alex\n") && emptiesTwice.Page.Contains("\n\u00A0I agree.\nRegards, Alex\n"),
        "and the words among them are kept, with the empty pieces before a paragraph's first word and after its last dropped as before (a space that must not break, written beside a word, stays with the word)");
     string Toned(int n, int from) => string.Concat(Enumerable.Range(0, n).Select(i => char.ConvertFromUtf32(from + i) + "\U0001F3FD"));
     var tones = Timed("<p>" + Toned(100_000, 0x20000) + "</p>");
     var tonesTwice = Timed("<p>" + Toned(200_000, 0x20000) + "</p>");
-    Ok(tones.Seconds < 4 && tonesTwice.Seconds < 8, $"100,000 different characters, each with a skin-tone mark, are read at once, and so are 200,000 (they took {tones.Seconds:0.0} s and {tonesTwice.Seconds:0.0} s)");
+    Ok(tones.Seconds < 10 && tonesTwice.Seconds < 20 && Steady(tones.Seconds, tonesTwice.Seconds),
+       $"100,000 different characters, each with a skin-tone mark, are read in under 10 seconds, and 200,000 in about twice as long, not four times (they took {tones.Seconds:0.0} s and {tonesTwice.Seconds:0.0} s)");
     Ok(Marks(tones.Log).Any(l => l.Contains("several joined into one picture") && l.Contains("and 99980 more")), "and the log still marks the file and counts every one of them: the first twenty are given, and 99,980 more are counted");
 
     // Variations. Rows of uneven length, the widest last; six columns; a table set out as paragraphs because one cell is too long; a table inside a table.
