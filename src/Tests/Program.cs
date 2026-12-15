@@ -4390,6 +4390,55 @@ Console.WriteLine("--- the fourth review: an Outlook message that holds only a l
        "only an attachment that the message says is a link is read as one: a file it holds, and an attachment with nothing in it, are not");
 }
 
+Console.WriteLine("--- the fourth review: two sentences of the log that were untrue of an unusual message ---");
+{
+    string dir = Path.Combine(root, "two log sentences");
+    Directory.CreateDirectory(dir);
+    int run = 0;
+    (string Page, string Log, string[] Saved) Msg(MsgMaker maker)
+    {
+        string path = Path.Combine(dir, $"Message {++run}.msg");
+        File.WriteAllBytes(path, maker.Text(0x0037, "The bond").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\n").Build());
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 7, 9, 0, 0).AddMinutes(run), mail);
+        var saved = res.OutputFolder == null ? Array.Empty<string>() : Directory.GetDirectories(res.OutputFolder).SelectMany(Directory.GetFiles).Select(f => Path.GetFileName(f)!).ToArray();
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), saved);
+    }
+    const string savedWith = "is saved with the attachments", nothingSaved = "The file holds no part that could be saved, so nothing was saved with it.";
+
+    // The first sentence: that the part holding a signed or encrypted email's contents is saved with the attachments, said of a file that holds no such part.
+    byte[] kept = System.Text.Encoding.ASCII.GetBytes("Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=\"sig\"\r\n\r\n--sig\r\nContent-Type: text/plain\r\n\r\nThe bond was lodged on Tuesday.\r\n--sig--\r\n");
+    var bare = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned"));
+    Ok(bare.Saved.Length == 0 && Marks(bare.Log).Count(l => l.Contains("held inside its digital signature") && l.Contains(nothingSaved) && l.Contains("To read the email, open the original in a mail program.")) == 1 && !bare.Log.Contains(savedWith),
+       "an Outlook message marked as signed that holds no body and no attachment is not said to have a part 'saved with the attachments': the log says that the file holds no part that could be saved");
+    var whole = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").Attachment("smime.p7m", kept, "multipart/signed"));
+    Ok(whole.Saved.SequenceEqual(new[] { "smime.p7m" }) && Marks(whole.Log).Count(l => l.Contains("held inside its digital signature") && l.Contains("The part that holds them is saved with the attachments.")) == 1 && !whole.Log.Contains(nothingSaved),
+       "one that does hold the part is said to, as before, and the part is beside the PDF");
+    var bareOther = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME"));
+    var bareWithBody = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").Text(0x1000, "The bond was lodged on Tuesday."));
+    var onlyALink = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").LinkedAttachment("smime.p7m", @"S:\Shared\smime.p7m"));
+    Ok(Marks(bareOther.Log).Count(l => l.Contains("held in a form this program does not read") && l.Contains(nothingSaved)) == 1 && !bareOther.Log.Contains(savedWith)
+       && bareWithBody.Page.Contains("The bond was lodged on Tuesday.") && bareWithBody.Log.Contains("The email carries a digital signature (S/MIME), which was not checked. " + nothingSaved) && !bareWithBody.Log.Contains(savedWith)
+       && onlyALink.Saved.Length == 0 && onlyALink.Log.Contains(nothingSaved) && !onlyALink.Log.Contains(savedWith),
+       "the same holds for the other notes of the kind: a message with Outlook's other such mark, a signed message that holds a body and no attachment, and one whose only attachment is a link");
+
+    // The second sentence: that the page was drawn from the email's plain-text body, said of a message that holds none.
+    byte[] Rich(string words) => MsgMaker.CompressRtf(System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi " + words + "}"));
+    const string fromPlain = "The page was drawn from the email's plain-text body.", fromRich = "The page was drawn from the words of the email's rich-text body, set out as plain text. The file holds no HTML body and no plain-text body.";
+    var richOnly = Msg(new MsgMaker().Bytes(0x1009, Rich(@"The bond was lodged on {\b Tuesday}.")));
+    Ok(richOnly.Page.Contains("The bond was lodged on Tuesday.") && richOnly.Log.Contains(fromRich) && !richOnly.Log.Contains(fromPlain),
+       "an Outlook message whose only body is rich text is not said to have its page 'drawn from the email's plain-text body', which it has not got: the log says that the page was drawn from the words of the rich text");
+    Ok(Marks(richOnly.Log).Count(l => l.Contains("the email's formatted body is rich text, which this program does not draw")) == 1, "and the mark beneath it is as it was");
+    var richAndPlain = Msg(new MsgMaker().Text(0x1000, "The bond was lodged on Tuesday.").Bytes(0x1009, Rich("The bond was lodged on Tuesday.")));
+    var plainOnly = Msg(new MsgMaker().Text(0x1000, "The bond was lodged on Tuesday."));
+    Ok(richAndPlain.Log.Contains(fromPlain) && !richAndPlain.Log.Contains(fromRich) && plainOnly.Log.Contains(fromPlain), "a message that holds a plain-text body, with rich text or without, has the sentence it had");
+    var noBody = Msg(new MsgMaker().Attachment("Receipt.pdf", System.Text.Encoding.ASCII.GetBytes("An invented receipt."), "application/pdf"));
+    var noBodyEml = Third("");
+    const string none = "The email holds no body, so the page was drawn without one.";
+    Ok(noBody.Page.Contains("[The email has no body.]") && noBody.Log.Contains(none) && !noBody.Log.Contains("was drawn from the email's") && noBodyEml.Page.Contains("[The email has no body.]") && noBodyEml.Log.Contains(none) && !noBodyEml.Log.Contains("was drawn from the email's"),
+       "nor is an email with no body at all, an Outlook message or an .eml, said to have its page drawn from a plain-text body: the log says that it holds no body");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

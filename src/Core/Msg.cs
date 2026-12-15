@@ -369,7 +369,11 @@ public static class MsgReader
             mail.Notes.Add($"CHECK THIS FILE: {e.Message}, so only the plain-text body is shown.");
             return;
         }
-        if (mail.TextBody.Trim().Length == 0) mail.TextBody = words;
+        if (mail.TextBody.Trim().Length == 0)
+        {
+            mail.TextBody = words;
+            mail.TextFromRichText = words.Length > 0;
+        }
         // The page is drawn from the plain text. Rich text that tells it differently is said to.
         else NoteDifference(mail, PlainWords(mail.TextBody), words, "rich text", "plain text", SeeInOutlook);
         if (words.Length > 0)

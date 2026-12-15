@@ -39,6 +39,11 @@ public sealed class Mail
     public string HtmlBody = "";
     /// <summary>The body as plain text. Empty if there is none.</summary>
     public string TextBody = "";
+    /// <summary>
+    /// True where the email holds no plain-text body and no HTML, and TextBody is the words of its rich-text body. The log then says that
+    /// the page was drawn from those, and not from a plain-text body that the email has not got.
+    /// </summary>
+    public bool TextFromRichText;
     public List<MailAttachment> Attachments = new();
     /// <summary>
     /// Set where the email's own contents, or a part of them, could not be read at all: they are encrypted, or held inside a signature in a

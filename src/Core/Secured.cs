@@ -76,28 +76,32 @@ public static class Secured
     {
         static string In(List<string> ways) => ways.Where(w => w.Length > 0).Distinct().ToList() is { Count: > 0 } named ? $" ({string.Join(", ", named)})" : "";
         const string kept = "saved with the attachments";
+        // A part is said to be saved only where the file holds something to save. A message can be marked as signed and hold no part at all:
+        // nothing is saved of it then, and the log does not say that something was.
+        bool anySaved = mail.Attachments.Any(a => a.Data.Length > 0);
+        const string nothingSaved = "The file holds no part that could be saved, so nothing was saved with it.";
         if (found.Encrypted.Count > 0)
         {
             mail.NotRead = bodyThere ? PartEncryptedOnPage : EncryptedOnPage;
             mail.Notes.Add(bodyThere
                 ? $"CHECK THIS FILE: part of the email is encrypted{In(found.Encrypted)}, and that part could not be read. The page says so above the words that could be read. "
-                    + $"What is encrypted is {kept}, still encrypted. To read it, open the original email in a mail program that holds its key."
+                    + $"{(anySaved ? $"What is encrypted is {kept}, still encrypted." : nothingSaved)} To read it, open the original email in a mail program that holds its key."
                 : $"CHECK THIS FILE: the email is encrypted{In(found.Encrypted)}, and its contents could not be read. The page says so where the body would be, and shows only what is outside the encryption: "
-                    + $"who the email is from and to, when it was sent, and its subject. What is encrypted is {kept}, still encrypted. To read it, open the original email in a mail program that holds its key.");
+                    + $"who the email is from and to, when it was sent, and its subject. {(anySaved ? $"What is encrypted is {kept}, still encrypted." : nothingSaved)} To read it, open the original email in a mail program that holds its key.");
         }
         else if (found.InsideSignature.Count > 0)
         {
             mail.NotRead = InsideSignatureOnPage;
             mail.Notes.Add($"CHECK THIS FILE: the email's contents are held inside its digital signature{In(found.InsideSignature)}, in a form this program does not read, so they are not on the page. "
-                + $"The page says so{(bodyThere ? "" : " where the body would be")}. The signature was not checked. The part that holds them is {kept}. To read the email, open the original in a mail program.");
+                + $"The page says so{(bodyThere ? "" : " where the body would be")}. The signature was not checked. {(anySaved ? $"The part that holds them is {kept}." : nothingSaved)} To read the email, open the original in a mail program.");
         }
         else if (found.Otherwise > 0)
         {
             mail.NotRead = OtherwiseOnPage;
             mail.Notes.Add("CHECK THIS FILE: the email's contents are held in a form this program does not read, so they are not on the page. "
-                + $"The page says so{(bodyThere ? "" : " where the body would be")}. The part that holds them is {kept}. To read the email, open the original in a mail program.");
+                + $"The page says so{(bodyThere ? "" : " where the body would be")}. {(anySaved ? $"The part that holds them is {kept}." : nothingSaved)} To read the email, open the original in a mail program.");
         }
         if (found.Signed.Count > 0)
-            mail.Notes.Add($"The email carries a digital signature{In(found.Signed)}, which was not checked. The part that holds it is {kept}.");
+            mail.Notes.Add($"The email carries a digital signature{In(found.Signed)}, which was not checked. {(anySaved ? $"The part that holds it is {kept}." : nothingSaved)}");
     }
 }
