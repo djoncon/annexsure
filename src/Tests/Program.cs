@@ -3215,6 +3215,77 @@ Console.WriteLine("--- the third review: small inputs that were still slow ---")
        $"and joined emoji of other kinds, each different one counted once: 101,400 flags of 676 kinds ({manyFlags.Seconds:0.0} s), 120,000 figures in keys of 20,000 kinds ({keys.Seconds:0.0} s), and 60,000 different pairs joined into one ({families.Seconds:0.0} s)");
 }
 
+Console.WriteLine("--- the third review: a saved attachment held open by another program ---");
+{
+    string dir = Path.Combine(root, "attachment held");
+    Directory.CreateDirectory(dir);
+    var engine = new FakeEngine();
+    int run = 0;
+    string Email(string name, params string[] attached)
+    {
+        string path = Path.Combine(dir, name);
+        var lines = new List<string> { "From: Alex Sample <alex.sample@example.org>", "To: office@example.net", "Subject: " + Path.GetFileNameWithoutExtension(name), "Date: Fri, 4 Dec 2026 09:15:00 +1100",
+            "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "Files are attached." };
+        foreach (string file in attached) lines.AddRange(new[] { "--mix", "Content-Type: text/plain", $"Content-Disposition: attachment; filename=\"{file}\"", "", "Invented words in " + file });
+        lines.AddRange(new[] { "--mix--", "" });
+        File.WriteAllText(path, string.Join("\r\n", lines));
+        return path;
+    }
+    // As security software might: the file is opened after it is saved and before it is moved beside the PDF, and kept open for so long (or until the run is over).
+    // 'sharing' is what the holder lets others do meanwhile. With none, the file cannot be moved. Where others may delete it, it can be moved, and still cannot be read.
+    (ConvertResult Result, string Log, double Seconds) ConvertWhileHolding(string email, int holdMs, int waitMs, FileShare sharing, params string[] hold)
+    {
+        string workRoot = Path.Combine(dir, $"work {++run}");
+        var mail = new FakeMail();
+        var held = new List<FileStream>();
+        mail.BeforeDrawing = _ =>
+        {
+            foreach (string name in hold) foreach (string file in Directory.GetFiles(workRoot, name, SearchOption.AllDirectories)) held.Add(new FileStream(file, FileMode.Open, FileAccess.Read, sharing));
+            if (holdMs >= 0) new Thread(() => { Thread.Sleep(holdMs); lock (held) foreach (var h in held) h.Dispose(); }) { IsBackground = true }.Start();
+        };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var result = Converter.Run(new[] { email }, engine, new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot, WaitForHeldFileMs: waitMs), new DateTime(2026, 12, 5, 11, 0, 0).AddMinutes(run), mail);
+        double seconds = watch.Elapsed.TotalSeconds;
+        lock (held) foreach (var h in held) h.Dispose();
+        return (result, string.Join("\n", result.Log), seconds);
+    }
+    string[] Kept(ConvertResult r, string name) => Directory.Exists(Path.Combine(r.OutputFolder ?? dir, name + " (from eml) - attachments"))
+        ? Directory.GetFiles(Path.Combine(r.OutputFolder!, name + " (from eml) - attachments")).Select(f => Path.GetFileName(f)).OrderBy(n => n, StringComparer.Ordinal).ToArray() : Array.Empty<string>();
+
+    // The reviewer's trigger: a saved attachment held open, with no sharing, for the whole of the run. The email failed and its PDF was taken away.
+    var one = ConvertWhileHolding(Email("Three files.eml", "first.txt", "second.txt", "third.txt"), -1, 600, FileShare.None, "second.txt");
+    string oneOut = one.Result.OutputFolder ?? dir;
+    Ok(one.Result.ExitCode == 0 && File.Exists(Path.Combine(oneOut, "Three files (from eml).pdf")) && Kept(one.Result, "Three files").SequenceEqual(new[] { "first.txt", "third.txt" }) && one.Log.Contains("Converted: 1.  Not converted: 0."),
+       "an attachment that another program holds open does not fail the email: the PDF is kept, the other attachments are saved, and the one held is left out"
+       + (one.Result.ExitCode == 0 ? "" : " - " + one.Log.Split('\n').FirstOrDefault(l => l.Contains("NOT CONVERTED"))));
+    Ok(Marks(one.Log).Any(l => l.Contains("1 attachment(s)") && l.Contains("'second.txt'") && l.Contains("another program had") && l.Contains("security software") && l.Contains("original email"))
+       && one.Log.Split('\n').Any(l => l.Contains("2. second.txt") && l.Contains("NOT SAVED") && l.Contains("open")) && one.Log.Contains("1. first.txt") && one.Log.Contains("3. third.txt")
+       && one.Log.Contains(Builder.Sha256(Path.Combine(oneOut, "Three files (from eml) - attachments", "third.txt"))),
+       "the log marks the file, names the attachment that was held and says what most likely held it, and still lists the others with their fingerprints");
+    Ok(one.Seconds >= 0.5 && one.Seconds < 10 && one.Log.Contains("the working folder could not be deleted"),
+       $"it was waited for first, for as long as was allowed and no longer ({one.Seconds:0.0} s against 0.6 s), and the log says that the working folder, with the held file in it, could not be deleted");
+
+    // Let go of in time: nothing is lost and nothing is marked.
+    var brief = ConvertWhileHolding(Email("Held briefly.eml", "first.txt", "second.txt"), 300, 5000, FileShare.None, "second.txt");
+    Ok(brief.Result.ExitCode == 0 && Kept(brief.Result, "Held briefly").SequenceEqual(new[] { "first.txt", "second.txt" }) && Marks(brief.Log).Count == 0 && !brief.Log.Contains("NOT SAVED") && brief.Seconds < 4.5
+       && brief.Log.Contains(Builder.Sha256(Path.Combine(brief.Result.OutputFolder ?? dir, "Held briefly (from eml) - attachments", "second.txt"))),
+       $"an attachment held open for a moment and then let go is waited for and saved like any other, with its fingerprint and no mark ({brief.Seconds:0.0} s)");
+    // Every attachment held: the PDF stands alone.
+    var all = ConvertWhileHolding(Email("Both held.eml", "first.txt", "second.txt"), -1, 400, FileShare.None, "first.txt", "second.txt");
+    string allOut = all.Result.OutputFolder ?? dir;
+    Ok(all.Result.ExitCode == 0 && File.Exists(Path.Combine(allOut, "Both held (from eml).pdf")) && !Directory.GetDirectories(allOut).Any() && Marks(all.Log).Any(l => l.Contains("2 attachment(s)") && l.Contains("'first.txt', 'second.txt'"))
+       && !all.Log.Contains("Attachments, saved as they are") && all.Log.Contains("none was saved") && all.Seconds < 6,
+       $"where every attachment is held, the PDF is still made, no empty folder is left beside it, and the log says none was saved and why; the wait is for the email in all, not for each file ({all.Seconds:0.0} s against 0.4 s)");
+    // Held in a way that lets the file be moved and not read: it is in its place, and its fingerprint cannot be taken.
+    var unread = ConvertWhileHolding(Email("Moved unread.eml", "first.txt", "second.txt"), -1, 400, FileShare.Delete, "second.txt");
+    Ok(unread.Result.ExitCode == 0 && Kept(unread.Result, "Moved unread").SequenceEqual(new[] { "first.txt", "second.txt" })
+       && Marks(unread.Log).Any(l => l.Contains("1 attachment(s)") && l.Contains("'second.txt'") && l.Contains("fingerprint could not be taken"))
+       && unread.Log.Split('\n').Any(l => l.Contains("2. second.txt") && l.Contains("NO FINGERPRINT")) && !unread.Log.Contains("NOT SAVED"),
+       "an attachment that could be put in its place and then could not be read, because another program had it open, stays in its place: the log marks the file and says its fingerprint could not be taken");
+    var none = ConvertWhileHolding(Email("None held.eml", "first.txt"), -1, 400, FileShare.None);
+    Ok(none.Result.ExitCode == 0 && Marks(none.Log).Count == 0 && !none.Log.Contains("NOT SAVED") && none.Seconds < 3, "an email none of whose attachments is held raises nothing of the kind, and is not kept waiting");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

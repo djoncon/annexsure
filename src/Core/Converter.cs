@@ -4,8 +4,12 @@ namespace AnnexureTools;
 /// <param name="WorkRoot">Where an email's PDF and attachments are made before they are moved into place. Null: the computer's temporary folder.</param>
 /// <param name="TimeZone">The zone an email's sent time is shown in. Null or empty: this computer's. See MailTime.Resolve.</param>
 /// <param name="TimeZoneChosenBy">Where TimeZone came from, for the log.</param>
+/// <param name="WaitForHeldFileMs">
+/// How long, in thousandths of a second and for one email in all, a saved attachment that another program has open is waited for.
+/// Security software opens a new file to examine it, and as a rule lets go within a moment.
+/// </param>
 public sealed record ConvertOptions(bool Recursive = false, string? WorkRoot = null,
-    string? TimeZone = null, string TimeZoneChosenBy = "given with --timezone");
+    string? TimeZone = null, string TimeZoneChosenBy = "given with --timezone", int WaitForHeldFileMs = 3000);
 
 /// <param name="LogFile">The log as a file. Null where it could not be written, or where no file was found to convert.</param>
 public sealed record ConvertResult(int ExitCode, string? OutputFolder, List<string> Log, string? LogFile = null);
@@ -245,6 +249,27 @@ public static class Converter
         catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException) { return null; }
     }
 
+    /// <summary>
+    /// Does something to a file that another program may have open, and if it has, tries again for a short while: security software
+    /// opens a new file to examine it, and as a rule lets go within a moment. True once it is done. False if the file was still held
+    /// when the time allowed ran out. 'leftMs' is the time still allowed, and is shared by all the files of one email, so that an email
+    /// of many held files is not waited on for each of them. A file that is gone is not a file held: that fault is passed on as it is.
+    /// </summary>
+    public static bool TryThoughHeld(Action work, ref int leftMs)
+    {
+        for (int pause = 50; ; pause = Math.Min(pause * 2, 400))
+        {
+            try { work(); return true; }
+            catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) && e is not FileNotFoundException && e is not DirectoryNotFoundException)
+            {
+                if (leftMs <= 0) return false;
+                int wait = Math.Min(pause, leftMs);
+                Thread.Sleep(wait);
+                leftMs -= wait;
+            }
+        }
+    }
+
     static string LeftBehind(string folder) => $"CHECK: the working folder could not be deleted ({folder}). Delete that folder, or run the program again, which removes it.";
 
     /// <summary>Looks, once a working folder has been disposed of, whether it is still there, and records it if so.</summary>
@@ -328,6 +353,12 @@ public static class Converter
         // Saved attachments that were gone before they could be put in their place or fingerprinted, most likely taken away by security
         // software that judged them harmful. That is noted, and is no reason to fail the email: the PDF and the others are sound.
         var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Saved attachments that another program had open, and kept open for longer than is waited: one that could not be moved into its place, which is
+        // left out, and one that was moved and could not then be read, which stays in its place without a fingerprint. Neither is a reason to fail the email.
+        var heldBack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unread = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int leftMs = Math.Max(0, options.WaitForHeldFileMs);
+        const string NoFingerprint = "NO FINGERPRINT: the file is in its place, but another program had it open and it could not be read";
         var prints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (savedAs.Count > 0)
         {
@@ -338,12 +369,17 @@ public static class Converter
                 Directory.CreateDirectory(folder);
                 foreach (var name in savedAs)
                 {
-                    try { File.Move(Path.Combine(staging, name), Path.Combine(folder, name)); }
+                    string from = Path.Combine(staging, name), to = Path.Combine(folder, name);
+                    try { if (!TryThoughHeld(() => File.Move(from, to), ref leftMs)) { heldBack.Add(name); continue; } }
                     catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException) { gone.Add(name); continue; }
                     // The mark goes with a file that is moved within one drive. Moved to another drive it may not, so it is looked for, and put on again if need be.
-                    bool marked = AttachmentFiles.IsMarked(Path.Combine(folder, name)) || AttachmentFiles.Mark(Path.Combine(folder, name));
-                    if (FingerprintIfThere(Path.Combine(folder, name)) is string print) { prints[name] = print; if (!marked) unmarked.Add(name); }
-                    else gone.Add(name);
+                    bool marked = AttachmentFiles.IsMarked(to) || AttachmentFiles.Mark(to);
+                    string? print = null;
+                    bool read = TryThoughHeld(() => print = FingerprintIfThere(to), ref leftMs);
+                    if (print != null) prints[name] = print;
+                    else if (!read && File.Exists(to)) { prints[name] = NoFingerprint; unread.Add(name); }
+                    else { gone.Add(name); continue; }
+                    if (!marked) unmarked.Add(name);
                 }
                 // With every attachment gone there is nothing to keep a folder for.
                 if (prints.Count == 0)
@@ -424,7 +460,8 @@ public static class Converter
         {
             notes.Add($"Attachments, saved as they are (not converted) in '{Path.GetFileName(folder)}':");
             for (int i = 0; i < savedAs.Count; i++)
-                notes.Add($"  {i + 1}. {savedAs[i]}  ({MailLayout.Size(toSave[i].Data.Length)})  {(prints.TryGetValue(savedAs[i], out var print) ? print : "NOT SAVED: the file was gone before it could be put in its place")}"
+                notes.Add($"  {i + 1}. {savedAs[i]}  ({MailLayout.Size(toSave[i].Data.Length)})  {(prints.TryGetValue(savedAs[i], out var print) ? print
+                    : heldBack.Contains(savedAs[i]) ? "NOT SAVED: another program had the file open, and it could not be put in its place" : "NOT SAVED: the file was gone before it could be put in its place")}"
                     + (savedAs[i] != toSave[i].Name ? $"  [named '{MailHtml.Clean(toSave[i].Name).Replace('\n', ' ')}' in the email]" : ""));
         }
         else notes.Add(attachments.Count == 0 ? "Attachments: none." : "Attachments: none was saved. The notes below say why.");
@@ -432,6 +469,15 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {gone.Count} attachment(s) were saved and were then gone before they could be put beside the PDF or fingerprinted: "
                 + string.Join(", ", savedAs.Where(gone.Contains).Select(n => $"'{n}'")) + ". The likeliest cause is security software on this computer taking away a file it judged harmful. "
                 + "The page still lists each as an attachment, since the email holds it. Nothing else of the conversion is affected. To get the file, open the original email.");
+        string waited = $"{Math.Max(0, options.WaitForHeldFileMs) / 1000.0:0.#} second(s)";
+        if (heldBack.Count > 0)
+            notes.Add($"CHECK THIS FILE: {heldBack.Count} attachment(s) were saved, and could not then be put beside the PDF, because another program had the file open and did not let go of it in the time this program waits ({waited} for one email): "
+                + string.Join(", ", savedAs.Where(heldBack.Contains).Select(n => $"'{n}'")) + ". The likeliest cause is security software on this computer examining the file. Each was left out. "
+                + "The page still lists each as an attachment, since the email holds it. Nothing else of the conversion is affected. To get the file, open the original email, or convert the email again.");
+        if (unread.Count > 0)
+            notes.Add($"CHECK THIS FILE: {unread.Count} attachment(s) were put in their place beside the PDF, but another program had the file open and its fingerprint could not be taken in the time this program waits ({waited} for one email): "
+                + string.Join(", ", savedAs.Where(unread.Contains).Select(n => $"'{n}'")) + ". The likeliest cause is security software on this computer examining the file. "
+                + "Each is there as it was saved, and this log cannot vouch for what it holds. Compare it with the attachment in the original email.");
         // From here on, only the attachments that are in their place are spoken of.
         var emails = Enumerable.Range(0, savedAs.Count).Where(i => prints.ContainsKey(savedAs[i]) && (toSave[i].ContentType.Equals("message/rfc822", StringComparison.OrdinalIgnoreCase) || IsEmail(savedAs[i])))
             .Select(i => savedAs[i]).ToList();
