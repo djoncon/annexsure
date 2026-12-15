@@ -156,6 +156,43 @@ public static class SelfTest
                            $"a picture of {png.Length / 1024} KB that unpacks to 500 MB is not drawn, and is turned away without the memory being taken ({taken} MB, {watch.Elapsed.TotalSeconds:0.0} s)");
                     }
 
+                    // The third review: a picture of 20,000 dots by 3,000, in a file of under two megabytes, took two thousand megabytes to unpack and draw.
+                    {
+                        byte[] wide = MakePng(20_000, 3_000, plain: true);
+                        long before = GC.GetTotalAllocatedBytes(true);
+                        var watch = System.Diagnostics.Stopwatch.StartNew();
+                        bool drawn = new MailRenderer().CanDraw(wide);
+                        long taken = (GC.GetTotalAllocatedBytes(true) - before) / (1024 * 1024);
+                        Ok(!drawn && taken < 50 && watch.Elapsed.TotalSeconds < 5,
+                           $"a picture of 20,000 dots by 3,000 (a file of {wide.Length / 1024:N0} KB) is turned away before it is unpacked: it is more than this program draws ({taken:N0} MB taken, {watch.Elapsed.TotalSeconds:0.0} s)");
+                        byte[] within = MakePng(4_000, 2_000, plain: true);
+                        Ok(new MailRenderer().CanDraw(within), "a picture of 4,000 dots by 2,000 is within the limit, and is drawn");
+                    }
+
+                    // The third review: one picture shown many times was unpacked afresh for every place, which took two thousand megabytes.
+                    {
+                        byte[] photo = MakePng(1_000, 800, plain: false);
+                        var shown = new List<MailBlock>();
+                        for (int i = 1; i <= 300; i++) { shown.Add(new MailParagraph(new() { new MailRun($"Photograph {i} of the fence.") })); shown.Add(new MailPicture(photo, "fence.png")); }
+                        string manyPdf = Path.Combine(dir, "one picture in 300 places.pdf");
+                        var one = new MailRenderer();
+                        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                        long before = GC.GetTotalAllocatedBytes(true);
+                        var watch = System.Diagnostics.Stopwatch.StartNew();
+                        var manyBack = one.Render(shown, "One picture in 300 places", manyPdf);
+                        long taken = (GC.GetTotalAllocatedBytes(true) - before) / (1024 * 1024);
+                        var (pictures, places) = MailRenderer.PicturesIn(manyPdf);
+                        Ok(MailLayout.Check(shown, manyBack).Passed && pictures == 1 && places == 300 && taken < 400,
+                           $"a picture shown in 300 places is unpacked once and kept in the PDF once: {pictures} picture(s) in the file, drawn in {places} place(s), {taken:N0} MB taken in all, {watch.Elapsed.TotalSeconds:0.0} s");
+                        // Two pictures that differ stay two, and each place gets its own.
+                        byte[] other = MakePng(600, 900, plain: false);
+                        var two = new List<MailBlock> { new MailPicture(photo, "fence.png"), new MailParagraph(new() { new MailRun("Between the two.") }), new MailPicture(other, "gate.png"), new MailPicture(photo, "fence.png") };
+                        string twoPdf = Path.Combine(dir, "two pictures in three places.pdf");
+                        var twoBack = one.Render(two, "Two pictures", twoPdf);
+                        var (twoPictures, twoPlaces) = MailRenderer.PicturesIn(twoPdf);
+                        Ok(MailLayout.Check(two, twoBack).Passed && twoPictures == 2 && twoPlaces == 3, $"two different pictures in three places are two pictures in the PDF, each drawn where it belongs ({twoPictures} picture(s), {twoPlaces} place(s))");
+                    }
+
                     string mailDir = Path.Combine(dir, "email");
                     Directory.CreateDirectory(mailDir);
                     File.WriteAllText(Path.Combine(mailDir, "Schedule.eml"), string.Join("\r\n",
@@ -353,6 +390,41 @@ public static class SelfTest
         fs.Write(new byte[] { 0xFF, 0xE1, (byte)((exif.Count + 2) >> 8), (byte)(exif.Count + 2) });
         fs.Write(exif.ToArray());
         fs.Write(jpeg, 2, jpeg.Length - 2);
+    }
+
+    /// <summary>A PNG of the size given, whole and well formed: blank, or with a pattern so that it does not pack down to nothing.</summary>
+    internal static byte[] MakePng(int width, int height, bool plain)
+    {
+        using var packed = new MemoryStream();
+        using (var z = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+        {
+            var row = new byte[1 + width * 3];
+            for (int y = 0; y < height; y++)
+            {
+                if (!plain) for (int x = 1; x < row.Length; x++) row[x] = (byte)((x * 7 + y * 13) ^ (x * y >> 6));
+                z.Write(row);
+            }
+        }
+        var png = new MemoryStream();
+        void Chunk(string kind, byte[] data)
+        {
+            byte[] body = System.Text.Encoding.ASCII.GetBytes(kind).Concat(data).ToArray();
+            uint check = 0xFFFFFFFF;
+            foreach (byte b in body)
+            {
+                check ^= b;
+                for (int k = 0; k < 8; k++) check = (check & 1) != 0 ? 0xEDB88320 ^ (check >> 1) : check >> 1;
+            }
+            check = ~check;
+            png.Write(new[] { (byte)(data.Length >> 24), (byte)(data.Length >> 16), (byte)(data.Length >> 8), (byte)data.Length });
+            png.Write(body);
+            png.Write(new[] { (byte)(check >> 24), (byte)(check >> 16), (byte)(check >> 8), (byte)check });
+        }
+        png.Write(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10 });
+        Chunk("IHDR", new byte[] { (byte)(width >> 24), (byte)(width >> 16), (byte)(width >> 8), (byte)width, (byte)(height >> 24), (byte)(height >> 16), (byte)(height >> 8), (byte)height, 8, 2, 0, 0, 0 });
+        Chunk("IDAT", packed.ToArray());
+        Chunk("IEND", Array.Empty<byte>());
+        return png.ToArray();
     }
 
     /// <summary>A plain picture, for a computer that cannot make a JPEG.</summary>

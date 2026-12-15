@@ -3064,6 +3064,99 @@ Console.WriteLine("--- the third review: smaller ways the page could differ from
     Ok(emptySource.Page.Contains("'First'") && emptySource.Page.Contains("'Second'") && emptySource.Log.Contains("Pictures not shown: 2"), "so has one whose source is empty or only spaces; one with neither source nor words is nothing, and leaves no line");
 }
 
+// Converts an email whose body is the HTML given and which carries the parts given: each a file's name, the ID the body calls it by (or none), and its bytes.
+// Gives back the words on its page, its log, the result, and the page drawer that was used.
+(string Page, string Log, ConvertResult Result, FakeMail Mail) ThirdWith(string html, (string Name, string Id, byte[] Data)[] parts, FakeMail? with = null, string[]? headers = null)
+{
+    string path = Path.Combine(thirdDir, $"Email {++thirdRun}.eml");
+    var lines = new List<string>(headers ?? new[] { "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800" });
+    lines.AddRange(new[] { "MIME-Version: 1.0", "Content-Type: multipart/related; boundary=\"rel\"", "", "--rel", "Content-Type: text/html; charset=utf-8", "", html });
+    foreach (var part in parts)
+        lines.AddRange(new[] { "--rel", "Content-Type: application/octet-stream", "Content-Transfer-Encoding: base64", part.Id.Length > 0 ? $"Content-ID: <{part.Id}>" : "X-Invented: none",
+            $"Content-Disposition: {(part.Id.Length > 0 ? "inline" : "attachment")}; filename=\"{part.Name}\"", "", Convert.ToBase64String(part.Data, Base64FormattingOptions.InsertLineBreaks) });
+    lines.AddRange(new[] { "--rel--", "" });
+    File.WriteAllText(path, string.Join("\r\n", lines));
+    var mail = with ?? new FakeMail();
+    var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 5, 9, 0, 0).AddMinutes(thirdRun), mail);
+    return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), res, mail);
+}
+// The files saved beside an email's PDF as its attachments, by name.
+Dictionary<string, string> SavedWith(ConvertResult r) => r.OutputFolder == null ? new() : Directory.GetDirectories(r.OutputFolder).SelectMany(Directory.GetFiles).ToDictionary(f => Path.GetFileName(f), f => f);
+
+Console.WriteLine("--- the third review: a picture too large to unpack, and a picture shown many times ---");
+{
+    // A PNG, a GIF and a bitmap that say in their opening bytes how large they are. Nothing in these tests unpacks one, so the rest of each is of no account.
+    byte[] PngOf(long w, long h) => new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R',
+        (byte)(w >> 24), (byte)(w >> 16), (byte)(w >> 8), (byte)w, (byte)(h >> 24), (byte)(h >> 16), (byte)(h >> 8), (byte)h, 8, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte)'I', (byte)'E', (byte)'N', (byte)'D', 0, 0, 0, 0 };
+    byte[] GifOf(int w, int h) => new byte[] { (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'9', (byte)'a', (byte)w, (byte)(w >> 8), (byte)h, (byte)(h >> 8), 0, 0, 0, 0x3B };
+    byte[] BmpOf(int w, int h)
+    {
+        var d = new byte[60];
+        d[0] = (byte)'B'; d[1] = (byte)'M';
+        BitConverter.TryWriteBytes(d.AsSpan(14, 4), 40); BitConverter.TryWriteBytes(d.AsSpan(18, 4), w); BitConverter.TryWriteBytes(d.AsSpan(22, 4), h);
+        return d;
+    }
+    var none = Array.Empty<(string, string, byte[])>();
+
+    // The reviewer's trigger: one PNG of 20,000 dots by 3,000, which took two thousand megabytes to unpack and draw.
+    byte[] plan = PngOf(20_000, 3_000);
+    var big = ThirdWith("<p>The plan is below.</p><img src=\"cid:plan\" alt=\"The site plan\"><p>Regards, Alex</p>", new[] { ("Site plan.png", "plan", plan) });
+    Ok(big.Mail.Pages.Count == 1 && !big.Mail.Offered.Any(o => o.SequenceEqual(plan)) && !big.Mail.Pages[^1].OfType<MailPicture>().Any(),
+       "a picture that says it is 20,000 dots by 3,000 is not handed to the page drawer to be unpacked, and is not drawn");
+    Ok(big.Page.Contains("too large for this program to draw") && big.Page.Contains("20,000 by 3,000 dots") && big.Page.Contains("'Site plan.png'") && big.Page.Contains("'The site plan'") && big.Page.Contains("Regards, Alex")
+       && Marks(big.Log).Any(l => l.Contains("1 picture(s)") && l.Contains("too large") && l.Contains($"{PictureLimits.MostDots:N0}")),
+       "the page says where it belongs, how large it is and how the email describes it; the words after it are kept; and the log marks the file and gives the limit");
+    Ok(SavedWith(big.Result).TryGetValue("Site plan.png", out var keptPlan) && File.ReadAllBytes(keptPlan).SequenceEqual(plan) && big.Log.Contains("1. Site plan.png"), "and the picture itself is saved whole with the attachments, and listed");
+
+    var sizes = new (string Name, string File, byte[] Data, bool Drawn)[]
+    {
+        ("a PNG of 8,000 dots by 4,000, which is the most that is drawn", "a.png", PngOf(8_000, 4_000), true), ("a PNG one dot wider than that", "b.png", PngOf(8_001, 4_000), false),
+        ("a PNG 20,001 dots wide and ten high", "c.png", PngOf(20_001, 10), false), ("a PNG ten dots wide and 20,000 high", "d.png", PngOf(10, 20_000), true),
+        ("a PNG that says it is four thousand million dots wide", "e.png", PngOf(4_000_000_000, 1), false),
+        ("a GIF of 20,000 by 20,000", "f.gif", GifOf(20_000, 20_000), false), ("a small GIF", "g.gif", GifOf(120, 80), true),
+        ("a bitmap of 9,000 by 9,000 written from the top down, which is a height below nought", "h.bmp", BmpOf(9_000, -9_000), false), ("a small bitmap", "i.bmp", BmpOf(640, 480), true),
+        ("a photograph (a JPEG), which goes into the PDF as it is and is not unpacked", "j.jpg", new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0, 16, (byte)'J', (byte)'F', (byte)'I', (byte)'F', 0 }, true),
+    };
+    var wrong = new List<string>();
+    foreach (var s in sizes)
+    {
+        var got = ThirdWith("<p>Before.</p><img src=\"cid:it\"><p>After.</p>", new[] { (s.File, "it", s.Data) });
+        bool drawn = got.Mail.Pages.Count == 1 && got.Mail.Pages[^1].OfType<MailPicture>().Count() == 1 && got.Mail.Offered.Any(o => o.SequenceEqual(s.Data)) && !got.Log.Contains("too large");
+        bool turnedAway = got.Mail.Pages.Count == 1 && !got.Mail.Pages[^1].OfType<MailPicture>().Any() && !got.Mail.Offered.Any(o => o.SequenceEqual(s.Data)) && got.Page.Contains("too large for this program to draw")
+            && Marks(got.Log).Any(l => l.Contains("too large")) && SavedWith(got.Result).ContainsKey(s.File) && got.Page.Contains("After.");
+        if (!(s.Drawn ? drawn : turnedAway)) wrong.Add(s.Name);
+    }
+    Ok(wrong.Count == 0, "the limit is 32 million dots in all and 20,000 along a side, read from the picture's own opening bytes whether it is a PNG, a GIF or a bitmap; a picture within it is drawn as before, and a photograph is not this limit's business"
+        + (wrong.Count == 0 ? "" : " - not so for: " + string.Join("; ", wrong)));
+    Ok(PictureLimits.DeclaredSize(PngOf(300, 200)) == (300, 200) && PictureLimits.DeclaredSize(GifOf(300, 200)) == (300, 200) && PictureLimits.DeclaredSize(BmpOf(300, -200)) == (300, 200)
+       && PictureLimits.DeclaredSize(new byte[] { 0xFF, 0xD8, 0xFF }) == null && PictureLimits.DeclaredSize(Array.Empty<byte>()) == null && PictureLimits.DeclaredSize(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G' }) == null
+       && !PictureLimits.TooLarge(PngOf(0, 0)) && !PictureLimits.TooLarge(Array.Empty<byte>()) && PictureLimits.TooLarge(20_001, 1) && !PictureLimits.TooLarge(20_000, 1_600) && PictureLimits.TooLarge(20_000, 1_601),
+       "the size is read only where the opening bytes give it: a picture cut short, or of a kind not read here, is left to the page drawer, which turns away what it cannot open");
+
+    // The same for a picture written into the body itself, which is not among the attachments.
+    var inBody = ThirdWith($"<p>Before.</p><img src=\"data:image/png;base64,{Convert.ToBase64String(PngOf(20_000, 3_000))}\"><p>After.</p>", none);
+    Ok(inBody.Mail.Offered.Count == 0 && inBody.Page.Contains("too large for this program to draw") && inBody.Page.Contains("in the original email only") && inBody.Page.Contains("After.") && Marks(inBody.Log).Any(l => l.Contains("too large")),
+       "a picture that large written into the body itself is turned away in the same way, and the page says it is in the original email only");
+
+    // The reviewer's second trigger: one picture shown a thousand times, which was unpacked afresh for each place.
+    string letters = Convert.ToBase64String(PngOf(300, 200));
+    var repeated = ThirdWith(string.Concat(Enumerable.Range(1, 500).Select(i => $"<p>Photograph {i}</p><img src=\"data:image/png;base64,{letters}\">")), none);
+    var places = repeated.Mail.Pages.Count == 0 ? new List<MailPicture>() : repeated.Mail.Pages[^1].OfType<MailPicture>().ToList();
+    Ok(places.Count == 500 && places.All(p => ReferenceEquals(p.Data, places[0].Data)) && repeated.Mail.Offered.Cast<object>().Distinct(ReferenceEqualityComparer.Instance).Count() == 1,
+       "a picture written into the body 500 times is one picture: the page drawer is handed the same bytes for all 500 places, so it has one picture to unpack and not 500"
+       + $" (places: {places.Count}; different pictures handed over: {repeated.Mail.Offered.Cast<object>().Distinct(ReferenceEqualityComparer.Instance).Count()})");
+    string broken = string.Join("\r\n", Enumerable.Range(0, (letters.Length + 15) / 16).Select(k => letters.Substring(k * 16, Math.Min(16, letters.Length - k * 16))));
+    var twoWays = ThirdWith($"<img src=\"data:image/png;base64,{letters}\"><p>and again</p><img src=\"data:IMAGE/PNG;base64,{broken}\"><p>and once more</p><img src=\"data:image/png;base64,{Uri.EscapeDataString(letters)}\">", none);
+    var twoPlaces = twoWays.Mail.Pages.Count == 0 ? new List<MailPicture>() : twoWays.Mail.Pages[^1].OfType<MailPicture>().ToList();
+    Ok(twoPlaces.Count == 3 && twoPlaces.All(p => ReferenceEquals(p.Data, twoPlaces[0].Data)), "the same picture written out three ways (in one piece, broken into lines, with its marks escaped) is still one picture");
+    var attached = ThirdWith(string.Concat(Enumerable.Range(1, 300).Select(i => $"<p>Photograph {i}</p><img src=\"cid:photo\">")), new[] { ("Photo.png", "photo", PngOf(300, 200)) });
+    var attachedPlaces = attached.Mail.Pages.Count == 0 ? new List<MailPicture>() : attached.Mail.Pages[^1].OfType<MailPicture>().ToList();
+    Ok(attachedPlaces.Count == 300 && attachedPlaces.All(p => ReferenceEquals(p.Data, attachedPlaces[0].Data)) && attached.Log.Contains("Pictures drawn: 300"), "a picture that came as a part of the email and is shown 300 times is likewise handed over as one picture");
+    var different = ThirdWith($"<img src=\"data:image/png;base64,{letters}\"><img src=\"data:image/png;base64,{Convert.ToBase64String(PngOf(300, 201))}\">", none);
+    var differentPlaces = different.Mail.Pages.Count == 0 ? new List<MailPicture>() : different.Mail.Pages[^1].OfType<MailPicture>().ToList();
+    Ok(differentPlaces.Count == 2 && !ReferenceEquals(differentPlaces[0].Data, differentPlaces[1].Data) && !differentPlaces[0].Data.SequenceEqual(differentPlaces[1].Data), "two pictures that differ are not taken for one");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

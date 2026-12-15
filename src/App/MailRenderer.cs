@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using AnnexureTools;
 using MigraDoc.DocumentObjectModel;
+using MigraDoc.DocumentObjectModel.Shapes;
 using MigraDoc.Rendering;
 using PdfSharp.Drawing;
 using PdfSharp.Fonts;
@@ -32,9 +33,9 @@ public sealed class MailRenderer : IMailRenderer
     /// </summary>
     readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], Known> _known = new();
 
-    /// <param name="Made">The picture in a form that can be put on the page, or null.</param>
+    /// <param name="Opened">The picture, unpacked and ready to be put on a page, or null if it cannot be drawn. It is unpacked once, here, and the same one is drawn in every place the email shows it.</param>
     /// <param name="Moving">Whether it holds more than one frame.</param>
-    sealed record Known(byte[]? Made, bool Moving);
+    sealed record Known(XImage? Opened, bool Moving);
 
     /// <summary>How many pictures are remembered at this moment, for the self-test.</summary>
     internal int Remembered => _known.Count();
@@ -46,47 +47,44 @@ public sealed class MailRenderer : IMailRenderer
     public bool CanWrite(int character) => WindowsFonts.CanWrite(character);
 
     /// <summary>
-    /// The picture in a form that can be put on the page, or null. A kind the PDF library does not read (a GIF, say)
+    /// The picture unpacked and ready to be put on a page, or null. A kind the PDF library does not read (a GIF, say)
     /// is handed to Windows' own picture reader on this computer and kept as a PNG. Only the bytes given are read.
+    /// Unpacking is the costly part, in time and in memory, so it is done once for each picture: what is asked of the
+    /// picture afterwards, and every place it is drawn, uses what was unpacked then.
     /// </summary>
-    byte[]? Drawable(byte[] picture)
+    XImage? Drawable(byte[] picture)
     {
-        if (_known.TryGetValue(picture, out var known)) return known.Made;
-        byte[]? made = null;
+        if (_known.TryGetValue(picture, out var known)) return known.Opened;
+        XImage? opened = null;
         bool moving = false;
         try
         {
-            // Asked before any picture reader sees the bytes: a picture that claims to be enormous, or one that unpacks to far more than it claims.
+            // Asked before any picture reader sees the bytes: a picture that says it is larger than this program unpacks, or one that unpacks to far more than it says.
             if (SensibleSize(picture) && PictureLimits.WithinItsSize(picture))
             {
-                byte[] prepared = Prepared(picture);
-                if (Opens(prepared))
-                {
-                    made = prepared;
-                    moving = MovingPng(picture);
-                }
+                opened = Open(Prepared(picture));
+                if (opened != null) moving = MovingPng(picture);
                 else
                 {
                     var (png, frames) = ThroughWindows(picture).GetAwaiter().GetResult();
-                    if (png != null && Opens(png)) made = png;
-                    moving = made != null && frames > 1;
+                    if (png != null) opened = Open(png);
+                    moving = opened != null && frames > 1;
                 }
             }
         }
-        catch { made = null; moving = false; }
-        _known.AddOrUpdate(picture, new Known(made, moving));
-        return made;
+        catch { opened = null; moving = false; }
+        _known.AddOrUpdate(picture, new Known(opened, moving));
+        return opened;
     }
 
-    static bool Opens(byte[] bytes)
+    static XImage? Open(byte[] bytes)
     {
         try
         {
-            using var ms = Visible(bytes);
-            using var image = XImage.FromStream(ms);
-            return image.PixelWidth > 0 && image.PixelHeight > 0;
+            var image = XImage.FromStream(Visible(bytes));
+            return image.PixelWidth > 0 && image.PixelHeight > 0 && image.PointWidth > 0 && image.PointHeight > 0 ? image : null;
         }
-        catch { return false; }
+        catch { return null; }
     }
 
     /// <summary>The picture as a PNG, made by Windows. Of a moving picture, the first frame. See-through areas become white.</summary>
@@ -103,7 +101,8 @@ public sealed class MailRenderer : IMailRenderer
         var decoder = await BitmapDecoder.CreateAsync(source);
         uint w = decoder.PixelWidth, h = decoder.PixelHeight;
         uint frames = decoder.FrameCount;
-        if (w == 0 || h == 0 || w > 20000 || h > 20000 || (long)w * h > 60_000_000) return (null, frames);
+        // The reader has opened the picture and read how large it is, and has unpacked nothing yet. One too large is left there.
+        if (w == 0 || h == 0 || PictureLimits.TooLarge(w, h)) return (null, frames);
         var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(),
             ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
         byte[] bgra = data.DetachPixelData();
@@ -149,15 +148,11 @@ public sealed class MailRenderer : IMailRenderer
 
     static MemoryStream Visible(byte[] bytes) => new(bytes, 0, bytes.Length, writable: false, publiclyVisible: true);
 
-    /// <summary>A picture that claims to be enormous is not opened: unpacking it could take all the computer's memory.</summary>
-    static bool SensibleSize(byte[] d)
-    {
-        long w = 1, h = 1;
-        if (d.Length > 24 && d[0] == 0x89 && d[1] == 'P') { w = (uint)(d[16] << 24 | d[17] << 16 | d[18] << 8 | d[19]); h = (uint)(d[20] << 24 | d[21] << 16 | d[22] << 8 | d[23]); }
-        else if (d.Length > 10 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F') { w = d[6] | d[7] << 8; h = d[8] | d[9] << 8; }
-        else if (d.Length > 26 && d[0] == 'B' && d[1] == 'M') { w = Math.Abs((long)BitConverter.ToInt32(d, 18)); h = Math.Abs((long)BitConverter.ToInt32(d, 22)); }
-        return w > 0 && h > 0 && w <= 20000 && h <= 20000 && w * h <= 60_000_000;
-    }
+    /// <summary>
+    /// A picture that says it is larger than this program unpacks is not opened: unpacking it could take all the computer's memory.
+    /// Core sets the limit and reads the size, and does not hand such a picture over in the first place. It is asked again here, so that no way round leads to the reader.
+    /// </summary>
+    static bool SensibleSize(byte[] d) => PictureLimits.DeclaredSize(d) is not var (w, h) || (w > 0 && h > 0 && !PictureLimits.TooLarge(w, h));
 
     public List<string> Render(IReadOnlyList<MailBlock> blocks, string title, string outPdf)
     {
@@ -174,6 +169,10 @@ public sealed class MailRenderer : IMailRenderer
             section.PageSetup.LeftMargin = section.PageSetup.RightMargin = Unit.FromCentimeter(2);
             section.PageSetup.TopMargin = section.PageSetup.BottomMargin = Unit.FromCentimeter(2);
 
+            // A picture is not handed to the layout to draw: it would unpack the picture afresh for every place it is shown, twice over.
+            // The layout is given an empty frame of the picture's size instead. Once the pages are laid out, each frame's place
+            // is asked for and the picture, unpacked once, is drawn there.
+            var frames = new Dictionary<TextFrame, XImage>(ReferenceEqualityComparer.Instance);
             foreach (var block in blocks)
             {
                 switch (block)
@@ -189,18 +188,14 @@ public sealed class MailRenderer : IMailRenderer
                     }
                     case MailPicture picture:
                     {
-                        byte[] bytes = Drawable(picture.Data) ?? throw new ToolException($"the picture '{picture.Name}' could not be drawn");
-                        double widthCm, heightCm;
-                        using (var ms = Visible(bytes))
-                        using (var measured = XImage.FromStream(ms))
-                        {
-                            widthCm = measured.PointWidth / 72 * 2.54;
-                            heightCm = measured.PointHeight / 72 * 2.54;
-                        }
+                        XImage opened = Drawable(picture.Data) ?? throw new ToolException($"the picture '{picture.Name}' could not be drawn");
+                        double widthCm = opened.PointWidth / 72 * 2.54, heightCm = opened.PointHeight / 72 * 2.54;
                         double scale = Math.Min(1, Math.Min(PageWidthCm / widthCm, PageHeightCm / heightCm));
-                        var image = section.AddImage("base64:" + Convert.ToBase64String(bytes));
-                        image.LockAspectRatio = true;
-                        image.Width = Unit.FromCentimeter(Math.Max(0.05, widthCm * scale));
+                        double drawnWidthCm = Math.Max(0.05, widthCm * scale);
+                        var frame = section.AddTextFrame();
+                        frame.Width = Unit.FromCentimeter(drawnWidthCm);
+                        frame.Height = Unit.FromCentimeter(drawnWidthCm * heightCm / widthCm);
+                        frames.Add(frame, opened);
                         section.AddParagraph().Format.SpaceAfter = Unit.FromPoint(2);
                         break;
                     }
@@ -232,6 +227,25 @@ public sealed class MailRenderer : IMailRenderer
             }
             var renderer = new PdfDocumentRenderer { Document = document };
             renderer.RenderDocument();
+            int placed = 0;
+            for (int number = 1; number <= renderer.DocumentRenderer.FormattedDocument.PageCount && frames.Count > 0; number++)
+            {
+                XGraphics? onPage = null;
+                try
+                {
+                    foreach (var info in renderer.DocumentRenderer.GetRenderInfoFromPage(number) ?? Array.Empty<RenderInfo>())
+                    {
+                        if (info.DocumentObject is not TextFrame frame || !frames.TryGetValue(frame, out var opened)) continue;
+                        var area = info.LayoutInfo.ContentArea;
+                        onPage ??= XGraphics.FromPdfPage(renderer.PdfDocument.Pages[number - 1], XGraphicsPdfPageOptions.Append);
+                        onPage.DrawImage(opened, area.X.Point, area.Y.Point, frame.Width.Point, frame.Height.Point);
+                        placed++;
+                    }
+                }
+                finally { onPage?.Dispose(); }
+            }
+            // Every picture must have found its place, once. A page that lacks one is not handed over.
+            if (placed != frames.Count) throw new ToolException($"{frames.Count - placed} of the email's {frames.Count} picture(s) could not be put in place on the page");
             using (var file = new FileStream(outPdf, FileMode.CreateNew, FileAccess.Write))
                 renderer.PdfDocument.Save(file, false);
         }
@@ -397,6 +411,18 @@ public sealed class MailRenderer : IMailRenderer
             }
         }
         return pieces;
+    }
+
+    /// <summary>For the self-test: how many pictures a PDF holds, and in how many places its pages draw one.</summary>
+    internal static (int Pictures, int Places) PicturesIn(string pdf)
+    {
+        using var document = PdfReader.Open(pdf, PdfDocumentOpenMode.Import);
+        int pictures = document.Internals.GetAllObjects().OfType<PdfDictionary>().Count(d => d.Elements.GetName("/Subtype") == "/Image");
+        int places = 0;
+        foreach (var page in document.Pages)
+            foreach (var item in ContentReader.ReadContent(page))
+                if (item is COperator { OpCode.Name: "Do" }) places++;
+        return (pictures, places);
     }
 
     /// <summary>Reads a font's table of which number stands for which letter.</summary>

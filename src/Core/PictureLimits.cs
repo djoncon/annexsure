@@ -9,6 +9,35 @@ namespace AnnexureTools;
 public static class PictureLimits
 {
     /// <summary>
+    /// The most dots along a side, and the most in all, of a picture that has to be unpacked before it can be drawn (a PNG, a GIF,
+    /// a bitmap and the like). Unpacking takes some fourteen bytes of memory for every dot, so a picture of 32 million dots takes
+    /// near half a gigabyte for a moment; one of 60 million was found to take two. A photograph (a JPEG) is not unpacked: it goes
+    /// into the PDF as it is, and this limit is not asked of it.
+    /// </summary>
+    public const int MostDotsASide = 20_000;
+    public const long MostDots = 32_000_000;
+
+    /// <summary>
+    /// How wide and how high a picture says it is, in dots, read from its opening bytes and from nothing else. Null for a kind
+    /// whose size is not read here, and for a picture cut off before it has said.
+    /// </summary>
+    public static (long Width, long Height)? DeclaredSize(byte[] d)
+    {
+        if (d.Length >= 24 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G')
+            return ((uint)(d[16] << 24 | d[17] << 16 | d[18] << 8 | d[19]), (uint)(d[20] << 24 | d[21] << 16 | d[22] << 8 | d[23]));
+        if (d.Length >= 10 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F') return (d[6] | d[7] << 8, d[8] | d[9] << 8);
+        // A bitmap's height is written below nought where its rows run from the top down.
+        if (d.Length >= 26 && d[0] == 'B' && d[1] == 'M') return (Math.Abs((long)BitConverter.ToInt32(d, 18)), Math.Abs((long)BitConverter.ToInt32(d, 22)));
+        return null;
+    }
+
+    /// <summary>Whether a picture of this many dots is more than this program unpacks.</summary>
+    public static bool TooLarge(long width, long height) => width > MostDotsASide || height > MostDotsASide || width * height > MostDots;
+
+    /// <summary>Whether the picture says of itself that it is more than this program unpacks. Asked before any picture reader is given the bytes.</summary>
+    public static bool TooLarge(byte[] d) => DeclaredSize(d) is var (width, height) && TooLarge(width, height);
+
+    /// <summary>
     /// For a PNG: whether the picture's packed data unpacks to no more than a picture of the size it declares could need.
     /// The data is unpacked a little at a time and counted, never kept, and the count stops as soon as it passes that size.
     /// A PNG that is cut short or cannot be unpacked is not passed. Anything that is not a PNG is not this check's business, and is passed.

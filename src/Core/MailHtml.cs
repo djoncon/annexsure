@@ -17,6 +17,11 @@ public sealed class MailBody
     /// <summary>Pictures inside the email that could not be drawn. They stay in the list of attachments.</summary>
     public int PicturesNotDrawn;
     /// <summary>
+    /// Pictures inside the email that say they are larger than this program unpacks, each as it is named in the log: its name where
+    /// it has one, and its size in dots. None is handed to the page drawer. One that came as a part of the email stays in the list of attachments.
+    /// </summary>
+    public List<string> PicturesTooLarge = new();
+    /// <summary>
     /// The names of pictures that hold more than one frame (a moving picture, say), of which only the first is
     /// drawn. One that came as a part of the email stays in the list of attachments, so that it is saved whole.
     /// </summary>
@@ -323,6 +328,33 @@ public static class MailHtml
             output.Add(new MailParagraph(new List<MailRun> { new(text, Italic: true) }, 0, now.Indent));
         }
 
+        // A picture written into the body is read from its letters once, however often the body shows it, and a picture that is byte for byte
+        // the same as one already read is that picture: the page drawer is handed one array for all its places, and unpacks it once.
+        var written = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
+        var known = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        byte[]? Written(string source)
+        {
+            if (written.TryGetValue(source, out var before)) return before;
+            byte[]? data = null;
+            var m = Regex.Match(source, @"^data:image/[A-Za-z0-9.+\-]+;base64,(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            if (m.Success)
+            {
+                try { data = Convert.FromBase64String(Regex.Replace(Uri.UnescapeDataString(m.Groups[1].Value), @"\s+", "")); }
+                catch (FormatException) { data = null; }
+            }
+            if (data != null)
+            {
+                string print = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+                if (known.TryGetValue(print, out var same)) data = same;
+                else known[print] = data;
+            }
+            return written[source] = data;
+        }
+        // Asked of the picture's own opening bytes, before the page drawer is asked anything: one too large is not handed to it at all.
+        string? TooLarge(byte[] data) =>
+            PictureLimits.TooLarge(data) && PictureLimits.DeclaredSize(data) is var (width, height) ? $"{width:N0} by {height:N0} dots" : null;
+        bool Draws(byte[] data) => !PictureLimits.TooLarge(data) && (canDraw == null || canDraw(data));
+
         void Picture(Dictionary<string, string> attributes)
         {
             if (now.Hidden) return;
@@ -345,10 +377,15 @@ public static class MailHtml
                 string id = Uri.UnescapeDataString(source[4..]).Trim('<', '>');
                 // Two parts can share an ID. The picture meant is the first that can be drawn, or failing that the first.
                 var named = attachments.Where(a => a.ContentId.Length > 0 && a.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase) && a.Data.Length > 0).ToList();
-                var held = named.Count > 1 && canDraw != null ? named.FirstOrDefault(a => canDraw(a.Data)) ?? named[0] : named.FirstOrDefault();
+                var held = named.Count > 1 ? named.FirstOrDefault(a => Draws(a.Data)) ?? named[0] : named.FirstOrDefault();
                 if (held != null)
                 {
-                    if (canDraw == null || canDraw(held.Data))
+                    if (TooLarge(held.Data) is string size)
+                    {
+                        body.PicturesTooLarge.Add($"'{Clean(held.Name).Replace('\n', ' ')}' ({size})");
+                        Aside($"[A picture belongs here ('{Clean(held.Name)}'), but it is too large for this program to draw: {size}. It is saved with the attachments.{alt}]");
+                    }
+                    else if (Draws(held.Data))
                     {
                         Flush();
                         output.Add(new MailPicture(held.Data, held.Name));
@@ -367,13 +404,14 @@ public static class MailHtml
             else if (kind == PictureSource.WrittenIntoTheBody)
             {
                 // The picture's bytes are written out in the body itself, so they are inside the email.
-                var m = Regex.Match(source, @"^data:image/[A-Za-z0-9.+\-]+;base64,(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
-                if (m.Success)
+                data = Written(source);
+                if (data != null && TooLarge(data) is string size)
                 {
-                    try { data = Convert.FromBase64String(Regex.Replace(Uri.UnescapeDataString(m.Groups[1].Value), @"\s+", "")); }
-                    catch (FormatException) { data = null; }
+                    body.PicturesTooLarge.Add($"a picture written into the body ({size})");
+                    Aside($"[A picture belongs here, but it is too large for this program to draw: {size}. It is written into the body of the email, and is in the original email only.{alt}]");
+                    return;
                 }
-                if (data != null && data.Length > 0 && (canDraw == null || canDraw(data)))
+                if (data != null && data.Length > 0 && Draws(data))
                 {
                     Flush();
                     output.Add(new MailPicture(data, name));

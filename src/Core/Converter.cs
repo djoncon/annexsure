@@ -379,6 +379,11 @@ public static class Converter
             notes.Add($"Pictures not shown: {body.PicturesNotShown.Count} ("
                 + string.Join(", ", body.PicturesNotShown.GroupBy(k => k).OrderBy(g => g.Key).Select(g => $"{g.Count()} {MailHtml.Describe(g.Key)}"))
                 + "). Nothing was fetched or opened. A line on the page marks where each belongs.");
+        if (body.PicturesTooLarge.Count > 0)
+            notes.Add($"CHECK THIS FILE: {body.PicturesTooLarge.Count} picture(s) inside the email are too large for this program to draw: " + string.Join(", ", body.PicturesTooLarge.Take(12))
+                + (body.PicturesTooLarge.Count > 12 ? $", and {body.PicturesTooLarge.Count - 12} more" : "")
+                + $". A picture that has to be unpacked to be drawn is drawn only if it has no more than {PictureLimits.MostDots:N0} dots in all and {PictureLimits.MostDotsASide:N0} along a side. "
+                + "A line on the page marks where each belongs. One that came as a part of the email is saved with the attachments; one written into the body is in the original email only.");
         if (body.PicturesNotDrawn > 0) notes.Add($"CHECK THIS FILE: {body.PicturesNotDrawn} picture(s) inside the email are of a kind this program cannot draw. A line on the page marks where each belongs, and each is saved with the attachments.");
         if (cutShortBy.Length > 0)
             notes.Add($"CHECK THIS FILE: the email's HTML {cutShortBy}. The page was drawn from the email's plain-text version instead, in full. "
