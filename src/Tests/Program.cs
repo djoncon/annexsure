@@ -43,6 +43,30 @@ if (args.Length == 2 && args[0] == "built-program")
     return wrong == 0 ? 0 : 1;
 }
 
+// "program-file <path to the built Annexsure.exe> <path to THIRD-PARTY-NOTICES.md>" holds the built program file against the notices, and does nothing else: every
+// package in the file must be in the notices' table at the version it is there at, and the table must name none that is not there. The workflows run this once the
+// program is built, so that a build with a later .NET SDK cannot put a later library into a release than the notices sent with it name.
+if (args.Length == 3 && args[0] == "program-file")
+{
+    if (!File.Exists(args[1])) { Console.WriteLine($"FAIL  the program file was not found at {args[1]}"); return 1; }
+    if (!File.Exists(args[2])) { Console.WriteLine($"FAIL  the notices were not found at {args[2]}"); return 1; }
+    string notices = File.ReadAllText(args[2]);
+    IReadOnlyList<string> disagree;
+    try
+    {
+        var contents = ProgramFile.Read(File.ReadAllBytes(args[1]));
+        Console.WriteLine($"PASS  the program file was read: {contents.Files.Count} files are packed into it, {contents.Files.Count(f => f.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))} of them libraries");
+        disagree = ProgramFile.NotAsNoticed(contents, notices);
+    }
+    catch (ToolException e) { disagree = new[] { e.Message }; }
+    foreach (string line in disagree) Console.WriteLine("FAIL  " + line);
+    if (disagree.Count > 0) return 1;
+    Console.WriteLine("PASS  every package in it is in the table in the notices at the version it is there at, and the table names none that is not there: " + ProgramFile.Summary(notices));
+    Console.WriteLine("PASS  every library in it is one that its own record of the build lists, and gives the file version of itself that the record gives");
+    Console.WriteLine("PASS  the part of .NET that starts the program gives the version the notices name for it, the same as .NET's libraries beside it");
+    return 0;
+}
+
 // For the tests that time a small input written to be slow. A generous limit in seconds shows little by itself: work that grows with the square of the input can pass
 // it at one size. So each such input is tried at twice the size as well, and this asks that twice the input took about twice as long, not four times. The second
 // added to it is for the smallest times, where the clock's own unsteadiness is larger than the work.
@@ -3677,6 +3701,146 @@ Console.WriteLine("--- what the program tells a person about emails: the 'How to
        && said.ToString().Contains("To use a PDF in a bundle, move it into the folder with the bundle's other documents."),
        "'convert' given a folder converts the emails in it and leaves those in the folders inside it alone; given '--recursive' it converts those too, into the one new folder; and it ends by saying how a PDF is used in a bundle");
 }
+Console.WriteLine("--- the program file is held against the notices: every package in it, at the version the notices name ---");
+{
+    // An invented program file, packed the way .NET packs one: the part that starts the program, then the files, then the list of them. The libraries in it are
+    // this project's own, from beside these tests, under invented names: each has a file version written into it (1.0.0.0) that can be read back.
+    byte[] library = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnnexureTools.Core.dll"));
+    byte[] Pack(string? hostVersion, bool squeeze, IEnumerable<(string Name, byte[] Bytes)> files)
+    {
+        using var all = new MemoryStream();
+        using var w = new BinaryWriter(all, System.Text.Encoding.UTF8);
+        w.Write(new byte[64]);
+        long placeAt = all.Position;
+        w.Write(0L);
+        w.Write(ProgramFile.Mark);
+        w.Write(System.Text.Encoding.Unicode.GetBytes("Host:\0  Version: \0" + (hostVersion == null ? "not given here" : $"{hostVersion} @Commit: {new string('a', 40)}") + "\0"));
+        w.Write(new byte[33]);
+        var placed = new List<(string Name, long At, long Size, long Squeezed)>();
+        foreach (var (name, bytes) in files)
+        {
+            byte[] held = bytes;
+            if (squeeze)
+            {
+                using var small = new MemoryStream();
+                using (var deflate = new System.IO.Compression.DeflateStream(small, System.IO.Compression.CompressionLevel.Optimal)) deflate.Write(bytes);
+                held = small.ToArray();
+            }
+            placed.Add((name, all.Position, bytes.Length, squeeze ? held.Length : 0));
+            w.Write(held);
+        }
+        long listAt = all.Position;
+        w.Write(6u); w.Write(0u); w.Write(placed.Count); w.Write("invented");
+        w.Write(new byte[40]);
+        foreach (var p in placed) { w.Write(p.At); w.Write(p.Size); w.Write(p.Squeezed); w.Write((byte)1); w.Write(p.Name); }
+        w.Flush();
+        byte[] data = all.ToArray();
+        BitConverter.TryWriteBytes(data.AsSpan((int)placeAt, 8), listAt);
+        return data;
+    }
+    // The build's own record of what it packed: each package with its version, and the libraries that came from each.
+    byte[] Record(IEnumerable<(string From, string Kind, string File, string? FileVersion)> entries) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>
+    {
+        ["targets"] = new Dictionary<string, object>
+        {
+            [".NETCoreApp,Version=v10.0/win-x64"] = entries.ToDictionary(e => e.From, e => new Dictionary<string, object>
+            {
+                ["runtime"] = new Dictionary<string, object> { [e.File] = e.FileVersion == null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["fileVersion"] = e.FileVersion } },
+            }),
+        },
+        ["libraries"] = entries.ToDictionary(e => e.From, e => new Dictionary<string, string> { ["type"] = e.Kind }),
+    });
+    List<(string From, string Kind, string File, string? FileVersion)> Usual(string dotnet = "10.0.16", string pdf = "6.2.4", string pdfFileVersion = "1.0.0.0") => new()
+    {
+        ("Invented/2.3.0", "project", "Invented.dll", null),
+        ($"runtimepack.Microsoft.NETCore.App.Runtime.win-x64/{dotnet}", "runtimepack", "System.Invented.dll", "1.0.0.0"),
+        ($"Invented.Pdf/{pdf}", "package", "lib/net10.0/Invented.Pdf.dll", pdfFileVersion),
+    };
+    byte[] Built(string? host, List<(string From, string Kind, string File, string? FileVersion)> entries, bool squeeze = false, string? alsoPacked = null, string? notPacked = null) => Pack(host, squeeze,
+        entries.Select(e => e.File[(e.File.LastIndexOf('/') + 1)..]).Where(f => f != notPacked).Concat(alsoPacked == null ? Array.Empty<string>() : new[] { alsoPacked }).Select(f => (f, library))
+            .Append(("Invented.deps.json", Record(entries))).Append(("Invented.runtimeconfig.json", System.Text.Encoding.UTF8.GetBytes("{}"))));
+    string Notices(params (string Package, string Version)[] rows) => "# Third-party notices\n\nWords.\n\n" + ProgramFile.Heading + "\n\nWords before the table.\n\n| Package | Version | What it is |\n|---|---|---|\n"
+        + string.Concat(rows.Select(r => $"| `{r.Package}` | {r.Version} | invented |\n")) + "\nWords after the table.\n\n## Another heading\n\n| `Under.Another.Heading` | 9.9.9 | not in the table |\n";
+    string usualNotices = Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0.16"), (ProgramFile.HostPackage, "10.0.16"));
+    IReadOnlyList<string> Held(byte[] program, string notices) => ProgramFile.NotAsNoticed(ProgramFile.Read(program), notices);
+
+    var sound = ProgramFile.Read(Built("10.0.16", Usual()));
+    Ok(sound.Files.Count == 5 && sound.Files.Where(f => f.Name.EndsWith(".dll")).All(f => f.Bytes.AsSpan().SequenceEqual(library)) && sound.Files.Count(f => f.Name.EndsWith(".dll")) == 3
+       && ProgramFile.HostVersions(sound.Host).SequenceEqual(new[] { "10.0.16" }),
+       "an invented program file, packed as .NET packs one, is taken apart again: each packed file byte for byte, and the version that the part which starts it gives of itself");
+    var squeezed = ProgramFile.Read(Built("10.0.16", Usual(), squeeze: true));
+    Ok(squeezed.Files.Count == 5 && squeezed.Files.Where(f => f.Name.EndsWith(".dll")).All(f => f.Bytes.AsSpan().SequenceEqual(library)) && ProgramFile.NotAsNoticed(squeezed, usualNotices).Count == 0,
+       "one whose files were squeezed as they were packed is taken apart the same");
+    Ok(ProgramFile.Says(library) == (true, "1.0.0.0") && ProgramFile.Says(System.Text.Encoding.ASCII.GetBytes("not a library at all")) == (false, null),
+       "the file version written into a library is read from the library itself, and a file that is not .NET code is told apart");
+    var rows = ProgramFile.Named(usualNotices);
+    Ok(rows.Count == 3 && rows[0] == ("Invented.Pdf", "6.2.4") && rows[2] == (ProgramFile.HostPackage, "10.0.16") && ProgramFile.Named("# Notices\n\n| `A` | 1.0 |\n").Count == 0,
+       "the packages the notices name are the rows of the one table under its heading: not its headings, its ruled line, or a table under another heading");
+    Ok(ProgramFile.NotAsNoticed(sound, usualNotices).Count == 0, "a program file that holds what the notices name, each at the version they name, passes");
+
+    // What this is for: a later .NET SDK puts in a later .NET by itself, and the notices go on naming the earlier one.
+    var later = Held(Built("10.0.17", Usual(dotnet: "10.0.17")), usualNotices);
+    Ok(later.Count == 2 && later.Contains("The program file holds Microsoft.NETCore.App.Runtime.win-x64 10.0.17, and the notices name Microsoft.NETCore.App.Runtime.win-x64 10.0.16.")
+       && later.Contains("The part of .NET that starts the program is 10.0.17, and the notices name Microsoft.NETCore.App.Host.win-x64 10.0.16."),
+       "a program file built with a later .NET than the notices name fails, twice over: for .NET's libraries, and for the part of .NET that starts the program");
+    var moved = Held(Built("10.0.16", Usual(pdf: "6.5.0")), usualNotices);
+    Ok(moved.Count == 1 && moved[0] == "The program file holds Invented.Pdf 6.5.0, and the notices name Invented.Pdf 6.2.4.", "a package at another version than the notices name fails, and the line gives both versions");
+    var unnamed = Usual();
+    unnamed.Add(("Invented.Other/8.0.3", "package", "lib/net8.0/Invented.Other.dll", "1.0.0.0"));
+    var notNamed = Held(Built("10.0.16", unnamed), usualNotices);
+    Ok(notNamed.Count == 1 && notNamed[0] == "The program file holds Invented.Other 8.0.3, and the notices do not name Invented.Other.", "a package the notices do not name at all fails");
+    var gone = Held(Built("10.0.16", Usual()), Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0.16"), (ProgramFile.HostPackage, "10.0.16"), ("Gone.Away", "1.2.3")));
+    Ok(gone.Count == 1 && gone[0] == "The notices name Gone.Away 1.2.3, and the program file does not hold Gone.Away.", "a package the notices name that is not in the program file fails: the notices may not say more than is there");
+
+    // The record inside the program file is not simply believed: the libraries themselves are counted and read.
+    var slipped = Held(Built("10.0.16", Usual(), alsoPacked: "Slipped.In.dll"), usualNotices);
+    Ok(slipped.Count == 1 && slipped[0] == "The program file holds Slipped.In.dll, and its record of what was built into it does not list that file.", "a library in the program file that its record does not list fails");
+    var swapped = Held(Built("10.0.16", Usual(pdfFileVersion: "6.2.4.7675")), usualNotices);
+    Ok(swapped.Count == 1 && swapped[0].StartsWith("The program file holds Invented.Pdf.dll with the file version 1.0.0.0 written into it, and its record (from Invented.Pdf/6.2.4) gives 6.2.4.7675."),
+       "a library that gives another file version of itself than the record gives for it fails");
+    var missing = Held(Built("10.0.16", Usual(), notPacked: "Invented.Pdf.dll"), usualNotices);
+    Ok(missing.Count == 1 && missing[0] == "The program file's record lists Invented.Pdf.dll (from Invented.Pdf/6.2.4), and the file is not in the program file.", "a library the record lists that is not in the program file fails");
+
+    // The part of .NET that starts the program is in no record, so it is read for itself.
+    var apart = Held(Built("10.0.17", Usual()), usualNotices);
+    Ok(apart.Count == 2 && apart.Contains("The part of .NET that starts the program is 10.0.17, and the notices name Microsoft.NETCore.App.Host.win-x64 10.0.16.")
+       && apart.Contains("The part of .NET that starts the program is 10.0.17, and .NET's libraries in the program file are 10.0.16."),
+       "the part of .NET that starts the program, at another version than .NET's libraries beside it, fails on both counts");
+    var silent = Held(Built(null, Usual()), usualNotices);
+    Ok(silent.Count == 1 && silent[0] == "The part of .NET that starts the program does not give its version where this check looks for it.", "a part that starts the program and gives no version fails: what cannot be read is not passed");
+    var noHostRow = Held(Built("10.0.16", Usual()), Notices(("Invented.Pdf", "6.2.4"), ("Microsoft.NETCore.App.Runtime.win-x64", "10.0.16")));
+    Ok(noHostRow.Count == 1 && noHostRow[0] == "The part of .NET that starts the program is 10.0.16, and the notices do not name Microsoft.NETCore.App.Host.win-x64.", "notices that leave out the package it comes from fail");
+
+    // Files that are not what the check expects.
+    Ok(Held(Built("10.0.16", Usual()), "# Third-party notices\n\nNo table here.\n").Single() == $"The notices have no table of packages under the heading '{ProgramFile.Heading}'.", "notices with no table of packages fail");
+    string? refusal = null;
+    try { ProgramFile.Read(System.Text.Encoding.ASCII.GetBytes("MZ: a program, but nothing is packed into it")); } catch (ToolException e) { refusal = e.Message; }
+    byte[] cut = Built("10.0.16", Usual());
+    string? cutRefusal = null;
+    try { ProgramFile.Read(cut.AsSpan(0, cut.Length - 60).ToArray()); } catch (ToolException e) { cutRefusal = e.Message; }
+    Ok(refusal != null && refusal.StartsWith("This is not a .NET program with its files packed into it") && cutRefusal != null,
+       "a file that is not a packed .NET program, and one cut short, are refused in plain words and not half-read");
+
+    // The real notices and the real project file. Before the program is built there is no program file to read, so this holds the two files against each other:
+    // the table names each package the project file asks for, .NET itself, and the Windows package, each at the version the project file holds it at.
+    string? top = AppContext.BaseDirectory;
+    while (top != null && !File.Exists(Path.Combine(top, "THIRD-PARTY-NOTICES.md"))) top = Path.GetDirectoryName(top.TrimEnd('\\', '/'));
+    string realNotices = top == null ? "" : File.ReadAllText(Path.Combine(top, "THIRD-PARTY-NOTICES.md"));
+    string project = top == null ? "" : File.ReadAllText(Path.Combine(top, "src", "App", "App.csproj"));
+    var named = ProgramFile.Named(realNotices).ToDictionary(r => r.Package, r => r.Version);
+    var asked = System.Text.RegularExpressions.Regex.Matches(project, "<PackageReference Include=\"([^\"]+)\" Version=\"([^\"]+)\"").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+    string heldDotNet = System.Text.RegularExpressions.Regex.Match(project, "<HeldDotNetVersion>([0-9.]+)</HeldDotNetVersion>").Groups[1].Value;
+    string heldWindows = System.Text.RegularExpressions.Regex.Match(project, "<WindowsSdkPackageVersion>([0-9.]+)</WindowsSdkPackageVersion>").Groups[1].Value;
+    Ok(asked.Count == 3 && asked.All(p => named.GetValueOrDefault(p.Key) == p.Value),
+       $"THIRD-PARTY-NOTICES.md names each package the project file asks for, at the version it asks for: {string.Join(", ", asked.Select(p => p.Key + " " + p.Value))}");
+    Ok(heldDotNet != "" && named.GetValueOrDefault("Microsoft.NETCore.App.Runtime.win-x64") == heldDotNet && named.GetValueOrDefault(ProgramFile.HostPackage) == heldDotNet
+       && heldWindows != "" && named.GetValueOrDefault("Microsoft.Windows.SDK.NET.Ref") == heldWindows,
+       $"it names .NET ({heldDotNet}: its libraries, and the part that starts the program) and the Windows package ({heldWindows}) at the versions the project file holds them at");
+    Ok(new[] { "KnownFrameworkReference", "KnownRuntimePack", "KnownAppHostPack" }.All(item => System.Text.RegularExpressions.Regex.IsMatch(project,
+           "<" + item + " Update=\"Microsoft\\.NETCore\\.App\">\\s*<(LatestRuntimeFrameworkVersion|AppHostPackVersion) Condition=\"'%\\(TargetFramework\\)' == 'net10\\.0'\">\\$\\(HeldDotNetVersion\\)</")),
+       "the project file hands the version it holds .NET at to each of the three places a .NET SDK takes its own choice from: the libraries, the pack they are copied from, and the part that starts the program");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

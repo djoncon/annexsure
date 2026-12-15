@@ -4,6 +4,28 @@ Annexsure is released under the MIT licence (see [LICENSE](LICENSE)). The progra
 `Annexsure.exe`, also contains the software listed here, each part under its own licence.
 This file travels with every release so that those notices travel with the program.
 
+## What the program file holds
+
+Besides Annexsure's own code, the program file holds these packages, at these versions, and no other. Each
+is described under its own heading below.
+
+| Package | Version | What it is |
+|---|---|---|
+| `PDFsharp` | 6.2.4 | PDFsharp |
+| `PDFsharp-MigraDoc` | 6.2.4 | MigraDoc |
+| `Microsoft.NETCore.App.Runtime.win-x64` | 10.0.16 | The .NET runtime's libraries |
+| `Microsoft.NETCore.App.Host.win-x64` | 10.0.16 | The part of the .NET runtime that starts the program |
+| `System.Security.Cryptography.Pkcs` | 10.0.15 | A .NET library that PDFsharp and MigraDoc need |
+| `Microsoft.Extensions.Logging.Abstractions` | 8.0.3 | A .NET library that PDFsharp and MigraDoc need |
+| `Microsoft.Extensions.DependencyInjection.Abstractions` | 8.0.2 | A .NET library that the one above needs |
+| `Microsoft.Windows.SDK.NET.Ref` | 10.0.19041.57 | Two libraries for reaching Windows |
+
+The versions of PDFsharp, MigraDoc, .NET, `System.Security.Cryptography.Pkcs`, and the Windows package are
+held in `src/App/App.csproj`. The two `Microsoft.Extensions` packages are at the versions that PDFsharp 6.2.4
+asks for them at. A step in the build and release workflows reads the built program file and fails if it
+holds a package that this table does not name, holds one at another version than the table gives, or does
+not hold one that the table names.
+
 ## PDFsharp 6.2.4
 
 Used to read and write PDF files. <https://github.com/empira/PDFsharp>

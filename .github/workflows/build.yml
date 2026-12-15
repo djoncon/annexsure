@@ -40,3 +40,5 @@ jobs:
             Write-Error "The program file holds $($found -join ', '). App.csproj leaves these out: the program does not use them, and two of them hold font files."
             exit 1
           }
+      - name: The program file must hold each package at the version THIRD-PARTY-NOTICES.md names, and no other package
+        run: dotnet run --project src/Tests/Tests.csproj -- program-file program/Annexsure.exe THIRD-PARTY-NOTICES.md

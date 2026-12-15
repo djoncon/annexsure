@@ -450,6 +450,12 @@ cannot reach is therefore small and makes no layout decisions, and the self-test
 - **PDFsharp is pinned to 6.2.4, which is MIT-licensed. Version 6.5.0 is published under the AGPL.** Do not
   move to it without deciding that is acceptable for your use. MigraDoc comes from the same makers and must
   stay at the same version as PDFsharp.
+- The versions of .NET and of Microsoft's Windows package that go into the program file are held in
+  `src/App/App.csproj`, so that a later .NET SDK builds a program file holding the same ones. A later .NET 10
+  therefore does not come in by itself: to take one, change the version there and in the table in
+  [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) together. The tests hold those two files against each other,
+  and a step in the workflows holds the built program file against the table. To run that step yourself after
+  a build: `dotnet run --project src\Tests\Tests.csproj -- program-file program\Annexsure.exe THIRD-PARTY-NOTICES.md`
 - The tests and the self-test read the program's own code as it was built, and fail if it names anything of
   the network or the registry, or starts any program other than File Explorer. The tests also scan the source
   for telltale words. That scan is a tripwire and can be walked around: the check that counts is the one on

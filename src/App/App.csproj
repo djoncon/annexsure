@@ -17,6 +17,27 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <Version>2.3.0</Version>
   </PropertyGroup>
+  <!-- What is Microsoft's in the program file is held at one version here: .NET itself (its libraries, and the part that starts
+       the program), and the package through which the program reaches Windows. Left alone, each .NET SDK puts in the newest .NET
+       it knows of and its own choice of that package, so a build with a later SDK would hold other versions than
+       THIRD-PARTY-NOTICES.md names. To move to a later .NET 10 (for a security fix, say), change the version here and in the
+       table in THIRD-PARTY-NOTICES.md together. The tests hold the two against each other, and a step in the build workflows
+       holds the built program file against the table. -->
+  <PropertyGroup>
+    <HeldDotNetVersion>10.0.16</HeldDotNetVersion>
+    <WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <KnownFrameworkReference Update="Microsoft.NETCore.App">
+      <LatestRuntimeFrameworkVersion Condition="'%(TargetFramework)' == 'net10.0'">$(HeldDotNetVersion)</LatestRuntimeFrameworkVersion>
+    </KnownFrameworkReference>
+    <KnownRuntimePack Update="Microsoft.NETCore.App">
+      <LatestRuntimeFrameworkVersion Condition="'%(TargetFramework)' == 'net10.0'">$(HeldDotNetVersion)</LatestRuntimeFrameworkVersion>
+    </KnownRuntimePack>
+    <KnownAppHostPack Update="Microsoft.NETCore.App">
+      <AppHostPackVersion Condition="'%(TargetFramework)' == 'net10.0'">$(HeldDotNetVersion)</AppHostPackVersion>
+    </KnownAppHostPack>
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="PDFsharp" Version="6.2.4" />
     <!-- MigraDoc lays out an email's page. It comes from the same makers under the same MIT licence, and must stay at the same version as PDFsharp. -->
