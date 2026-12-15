@@ -4,7 +4,8 @@ Annexure bundles for affidavits, built from a folder and a list.
 
 Annexsure builds the bundle of annexures behind an affidavit. Give it a folder of PDFs and pictures and a
 short spreadsheet saying which is which, and it produces one paginated PDF in which each annexure is lettered,
-headed with its identifying sentence, and listed in an index.
+headed with its identifying sentence, and listed in an index. It also turns emails into PDFs, so that they
+can go into a bundle.
 
 It was written with community legal services in mind, where the people assembling a bundle are working on
 borrowed time, and where a page number that is out by one comes back from the registry a week later. It runs
@@ -49,8 +50,10 @@ From a command prompt in the program's folder:
 
     Annexsure sample
 
-This writes a folder of invented documents with a filled-in list, builds the bundle from it, and opens the
-result. The folder stays where it is, as a worked example to copy from.
+This writes a folder of invented documents with a filled-in list. One of the documents is an email with a
+receipt attached, so the program first turns that email into a PDF, as it would if the email were dragged
+onto it. It then builds the bundle and opens the result. The folder stays where it is, as a worked example to
+copy from.
 
 ## Using it
 
@@ -61,7 +64,154 @@ result. The folder stays where it is, as a worked example to copy from.
 - Drag the **spreadsheet** onto `Annexsure.exe`. It builds the bundle and opens the output folder.
 
 The list has a 'How to use' sheet that covers the rest: page ranges, continuation rows, front documents, and
-swapping in a signed page after the event. Word documents and emails have to be converted to PDF first.
+swapping in a signed page after the event.
+
+Only PDFs and pictures can go on a list. An email is turned into a PDF first (see 'Emails'), and a Word
+document is saved as a PDF by hand (see 'Word documents'). A folder dragged onto the program is listed, not
+converted: the program names any emails and Word documents it found there, and says what to do with them.
+
+## Emails
+
+An email has to become a PDF before it can go into a bundle. The program does this for emails saved as
+files: `.eml` files, and `.msg` files saved from Outlook.
+
+- Select the emails and drag them onto `Annexsure.exe`.
+- It makes a new folder beside them, named `Converted to PDF` with the date and time, and opens it.
+- In that folder are a PDF of each email, a folder of attachments for each email that has any, and
+  `Conversion log.txt`.
+
+From a command prompt, `Annexsure convert` does the same, and can also be given a folder:
+
+    Annexsure convert "path\folder or files"
+    Annexsure convert "path\folder" --recursive
+    Annexsure convert "path\folder" --timezone "Australia/Perth"
+
+Given a folder, it converts the emails in that folder and makes the new folder inside it. `--recursive` takes
+in the emails in the folders inside that folder as well, though never those in an earlier `Converted to PDF`
+folder. `--timezone` is described under 'The time an email was sent' below.
+
+### What a conversion makes
+
+- **A PDF of each email**, named after it: `Reply from the agent.msg` becomes
+  `Reply from the agent (from msg).pdf`. The top of the first page sets out who the email is from and to, with
+  Sender, Reply-To, Cc, and Bcc where the email has them, then when it was sent, its subject, and its
+  attachments by name. The body follows beneath a ruled line.
+- **Its attachments**, saved as they are in a folder beside the PDF, named
+  `Reply from the agent (from msg) - attachments`. They are not converted.
+- **A conversion log**, `Conversion log.txt`, with an entry for each email: a SHA-256 fingerprint of the
+  email, of its PDF, and of each attachment, which version of the body the page was drawn from, the result of
+  the text check, and anything that needs checking.
+
+A source email is never changed and nothing is ever overwritten: a second run makes a second folder. Where no
+email at all could be converted, no folder is made, and the log is saved beside the emails as one file whose
+name ends `(nothing converted).txt`.
+
+### A converted PDF is a reading copy
+
+The PDF is a plain setting-out of the email, made so that the email can be read, paginated, and put in a
+bundle. It is not a picture of the email as a mail program shows it. The original email remains the record,
+so keep it.
+
+Check each PDF against its original before using it. Every conversion log ends by saying so. The ways in
+which a converted page is known to differ from its email are set out under 'Limits worth knowing'.
+
+### Putting a converted PDF into a bundle
+
+1. Check the PDF against its email, and read its entry in the log.
+2. Move the PDF into the folder that holds the bundle's other documents.
+3. Drag that folder onto `Annexsure.exe` to start a list, or add a row for the PDF to the list you already
+   have.
+
+When the bundle is built, the build log points out each PDF whose name says it was converted from an email,
+as a reminder to check it against its original.
+
+### 'CHECK THIS FILE' and 'NOT CONVERTED'
+
+Most lines in a conversion log are plain notes. Two marks ask for more.
+
+**CHECK THIS FILE** means that a PDF was made, and that the program knows of something about it, or about
+the email's attachments, that a person should look at. The line says what it is and, where it can, gives the
+words concerned. The main reasons are:
+
+- words were left out of the page, or are shown in another way: struck-through words, words in a part of the
+  email this program does not draw, or an HTML body that is cut short
+- the page was drawn from the email's plain-text version, because its HTML version could not be used in full
+- a table was set out as paragraphs, because as a table it failed the text check
+- a picture could not be drawn, or is too large to draw
+- the email holds writing this program cannot set out properly: a script written from right to left, a script
+  whose letters combine, or emoji that are several joined into one
+- an attachment was not saved, was saved with `.attachment` added to its name, or could not be marked as
+  having come from the internet
+- the email does not agree with itself: an earlier version of its body differs from the one drawn, or an
+  Outlook message holds two sent times that differ
+- the email file changed while it was being converted
+
+**NOT CONVERTED** means that no PDF was made of that file, and the line says why: the text check failed, say,
+or the file could not be read as an email. Open the email in a mail program, print it to a PDF from there,
+and check that PDF against the email.
+
+### The text check
+
+After a PDF is drawn, the program reads the text back out of the finished file and compares it with the text
+it gave the page. The check shows that the email's letters are in the PDF in order, within the page. It does
+not show that they are visible.
+
+- It catches text placed beyond the page edges. It does not catch text that begins on the page and runs off
+  it, or text hidden by clipping.
+- It compares the PDF with what the program read from the email, not with what a mail program shows. It
+  cannot find a word that the program left out, or put in, when it read the email. Checking each PDF against
+  its original is what finds that.
+- Where the check fails, the page is drawn once more with every table set out as paragraphs, and the log
+  marks the file. If the check fails again, no PDF is made of that email and its attachments are not saved.
+
+### The time an email was sent
+
+An email records the time it was sent together with a time zone, which need not be yours. Each PDF gives the
+time twice: in one chosen zone, with that zone's distance from UTC on the day (`Sent: 3 December 2026,
+10:30 am (UTC+11:00)`), and beneath it exactly as the email records it (`As recorded in the email: Wed, 2 Dec
+2026 23:30:00 +0000`).
+
+The chosen zone is the computer's own, unless one is set:
+
+- for a service, on the **Time zone** row of the Defaults sheet in `Annexsure defaults.xlsx` (see 'Setting it
+  up for your service')
+- for one run from a command prompt, with `--timezone`, which takes the place of that row
+
+A zone can be given as the name Windows gives it (`AUS Eastern Standard Time`), as one of the places the
+program knows by name (the Australian capital cities, such as `Australia/Perth`, and a few others), or as an
+offset from UTC (`+10:00`). A zone the program does not know stops the run before anything is converted. The
+log names the zone used and says who chose it. Where an email records a time with no zone, the time is shown
+as written and is not moved.
+
+### Attachments
+
+- Attachments are saved exactly as the email holds them, and the log gives the size and fingerprint of each.
+- Each is saved under its own name made safe: no folders, no names that Windows reserves, and a number added
+  where two share a name. Where the saved name differs from the name in the email, the log gives both.
+- Every saved attachment is marked as having come from the internet, as Windows marks a download, so that
+  Windows and other programs take the same care with it. Where the drive keeps no such marks, the log says
+  that the mark could not be made.
+- An attachment of a kind that Windows acts on when the file is opened, or when its folder is merely looked
+  at (a shortcut, a script, a program, and the like), is saved with `.attachment` added to the end of its
+  name. Its contents are unchanged. Do not take the ending off unless the file is known to be safe. The kinds
+  are listed in [SECURITY.md](SECURITY.md).
+- An email attached to an `.eml` is saved as an `.eml`, and can be dragged onto the program to be converted in
+  its turn. An email attached to an Outlook message (`.msg`) is not extracted: the page and the log name it,
+  and it can be had by opening the original in Outlook.
+- A picture shown in the body is drawn on the page, and is not saved again as an attachment. One that could
+  not be drawn, or of which only the first frame is drawn, is saved with the attachments as well, where it
+  came as a part of the email.
+
+## Word documents
+
+The program does not convert Word documents, and does not open or read them. Open each in Word and save it as
+a PDF, then put the PDF with the bundle's other documents.
+
+One caution: Word fills in an automatic date with today's date when it opens a document. Check every date in
+the PDF against the original.
+
+A Word document dragged onto the program with emails, or found in a folder, is named with the same advice and
+left alone.
 
 ## Setting it up for your service
 
@@ -85,6 +235,9 @@ A few points follow from how this works:
 - **Existing lists are never changed,** and any setting can still be changed on a list for one matter.
 - **It is optional.** Without a defaults spreadsheet, or with it left as first made, the program uses its
   built-in settings and wording.
+- **The time zone for emails is set here too.** The Defaults sheet has a 'Time zone' row, used when emails
+  are turned into PDFs. It is empty as first made, so that each computer's own zone is used. See 'The time an
+  email was sent'.
 
 ### Wording
 
@@ -158,15 +311,118 @@ Check the rules as in force, and those of your own court, before relying on any 
 - Windows only. Turning a page into a picture uses Windows itself, so Flatten, the handling of forms and
   comments, and the size-limited copy need Windows 10 or 11.
 - The size-limited copy is made of pictures, so its text cannot be selected.
-- Pictures may be .jpg, .png, or .bmp. Everything else has to be a PDF.
+- On a list, pictures may be .jpg, .png, or .bmp. Everything else has to be a PDF: an email is turned into
+  one first, and a Word document is saved as one by hand.
 - Pages are A4.
 - The program has had real use at one service. It has not been tested against every PDF a scanner or a
   phone can produce, which is the reason for the build log and for the advice to check each bundle.
 
+### Emails turned into PDFs
+
+These are the known ways in which a converted page differs from the email as a mail program shows it, and
+the known limits on what is read. Where a line does not say that the log speaks up, the log says nothing, and
+only a check against the original email will show the difference.
+
+How the page looks:
+
+- The page keeps headings, bold, slanted and underlined words, lists, quotations, simple tables, ruled lines,
+  and pictures held inside the email. It does not keep colours, fonts, sizes of type, backgrounds, or words
+  set to the centre or the right.
+- Emoji are drawn on the page in outline, but copying or searching for them in the PDF is unreliable, so they
+  should be checked against the original email. Emoji that are several joined into one (a skin tone, a
+  family, a flag) are drawn part by part, and the log marks the file.
+- Struck-through text is not drawn with a line through it. It is shown between marks, as
+  `[struck through: $500]`, and the log marks the file and gives the words.
+- Scripts written from right to left (Hebrew, Arabic) are set down from left to right with their letters
+  unjoined, and scripts whose letters combine (Hindi, Tamil, Thai) are not combined, so those words will not
+  read as they should. The log marks the file.
+- A mark that makes a mail program show letters in the opposite order is dropped, and the letters are written
+  in the order the email stores them. A note in the log counts the places.
+- A table that is only there to arrange the page is read out cell by cell. A table with a cell too long for a
+  page, or one that fails the text check as a table, is set out as paragraphs with a line between rows.
+- A numbered list is numbered 1, 2, 3 whatever numbering the email asks for (letters, Roman numerals,
+  counting down). Where a list starts, and an item's own number, are kept.
+- Raised and lowered figures are written after `^` and `_` (`m^2`, `H_2O`), so that they do not run into the
+  figures beside them. A note in the log says so.
+- Links cannot be followed from the PDF. Where a link leads is written out after its words, unless the words
+  already say it.
+- A character written in the email's HTML by a name the program does not know is shown as written, not as the
+  character.
+
+Words that are hidden, or that only some readers see:
+
+- Words the email itself marks as not to be displayed are left out, as a mail program leaves them out. A note
+  in the log counts them and gives the first of them.
+- Style sheets are not read: whether words are hidden is judged from each element's own style alone. Words
+  that a style sheet hides are drawn as ordinary words, with no note.
+- Words in white, or in the colour of what lies behind them, are drawn as ordinary black words, with no note.
+  So are words hidden by other means, such as a box of no height or words moved off the screen.
+- What a form's box holds as its value is not drawn, and nothing says so. Words in buttons, text areas, lists
+  of choices, and labels are drawn.
+- Words inside a drawing, an embedded page or object, a video, and the like are not drawn. Nor are words
+  written for one mail program only. The log marks the file and counts them.
+
+Pictures:
+
+- Pictures the email keeps somewhere else (a web address, a file, a network share) are never fetched. A line
+  on the page marks where each belongs, and the log counts them. A picture given as a background is not shown
+  at all, and nothing says so.
+- Of a moving picture only the first frame is drawn. The log names it.
+- A picture that has to be unpacked to be drawn (a PNG, a GIF, a bitmap, and the like) is drawn only up to 32
+  million dots in all and 20,000 along a side. A larger one is not drawn and is not scaled down: a line marks
+  its place and the log marks the file. A photograph (a JPEG) is not subject to this.
+- A photograph in the body of an email is drawn as it is stored, so one the camera stored on its side is on
+  its side on the page. (A bundle turns such a photograph the right way up. An email's page does not.) The
+  camera's notes are left off the copy on the page. The same photograph saved as an attachment is saved
+  exactly as it came, camera notes and all.
+- A picture of a kind PDFsharp does not read (a GIF or a TIFF, say) is read by Windows' own picture reader, so
+  whether it can be drawn depends on what Windows on that computer can read. One that cannot be drawn has its
+  place marked on the page, and the log marks the file.
+
+What is read of an email:
+
+- An email attached to an Outlook message (`.msg`) is not extracted. The page and the log name it.
+- An encrypted email is not decrypted: its page says that the email has no body, and the encrypted part is
+  saved with the attachments. A digital signature is not checked, and is saved as an attachment like any
+  other. The log says nothing about either.
+- Where an `.eml` holds several versions of its body, the page is drawn from the last HTML version, or from
+  the last plain-text version if there is no HTML. Differences between the versions are noted in the log.
+- An Outlook message can hold its body as HTML, as rich text, and as plain text. The page is drawn from the
+  HTML where there is one, and the others are compared with it word by word. That comparison is new and has
+  been tried on invented messages, so it may speak up where nothing is wrong. A body held only as rich text
+  is shown as plain text, without its formatting, and the log marks the file.
+- Where an email names no character set and is not UTF-8, it is read as Western European, and a byte that is
+  no letter in that set is dropped with no note. Where an email does name its character set, a byte not valid
+  in it is shown as the mark for an unreadable character, and a note in the log counts them.
+- Of two From, Subject, or Date lines the page shows the first, and a note in the log gives the other.
+- A character that no font on the computer has a shape for is drawn as an empty box or not at all, and the
+  log marks the file. Where the PDF then fails its text check, the email is not converted.
+- An attachment with nothing in it is not saved and is not listed on the page. The log marks the file.
+- A saved attachment that another program holds open (security software, say) is waited for, for three
+  seconds for one email in all. After that it is left out, and the log marks the file.
+- Some sizes are refused: an email with more than 1,000 attachments is not converted, and HTML of more than
+  five million tags is cut short there, with the file marked in the log.
+- Converting emails is new in version 2.3, and its tests are built from invented emails. It has not been
+  tested against every email a mail program can produce, which is the reason for the log, its marks, and the
+  advice to check each PDF against its original.
+
 ## Privacy
 
-Nothing in the program makes a network connection: its own code contains no networking calls. Documents are read
-from where they sit and the output is written beside the list. Output PDFs carry a title and no author.
+Annexsure makes no network connection. The only other program it starts is Windows' own File Explorer, to
+show a folder: the output folder when a run finishes, or its own folder when the defaults spreadsheet is made.
+(`Annexsure setup` shows its own folder again when it is run later and finds the spreadsheet already there.)
+
+Documents are read from where they sit. A bundle is written beside its list, and converted emails beside the
+emails. Nothing an email points to is fetched or opened: not a picture at a web address, and not a file on a
+disk or a network share.
+
+While an email is being converted, its PDF and attachments are made in a working folder, `Annexsure working
+copies`, in your temporary folder, and are moved beside the email when the PDF is finished. The working
+folder is deleted as each email is done. If the program is ended by force part-way, or another program is
+holding a file in that folder open, the folder can remain, with a copy of the email's PDF or attachments in
+it. It is removed the next time the program runs, once nothing is holding it.
+
+Output PDFs carry a title and no author. The title of a PDF made from an email is the email's subject.
 
 ## Building from source
 
@@ -174,16 +430,17 @@ You need Windows and the .NET 10 SDK.
 
 1. Double-click **1 Test.cmd**. It runs the tests of everything except the PDF engine, and should end with
    'ALL n TESTS PASSED'.
-2. Double-click **2 Build program.cmd**. The first time, it downloads PDFsharp 6.2.4 and the Microsoft support
-   libraries it needs from nuget.org. The result is `program\Annexsure.exe`.
+2. Double-click **2 Build program.cmd**. It runs the tests again, and builds only if every test passes. The
+   first time, it downloads PDFsharp 6.2.4, MigraDoc 6.2.4, and the Microsoft support libraries they need from
+   nuget.org. The result is `program\Annexsure.exe`.
 3. Double-click **3 Self-test the program.cmd**. It builds a bundle from invented documents with the real PDF
-   engine, checks it, and tells you which pages to look at.
+   engine, turns invented emails into PDFs, checks all of it, and tells you which pages to look at.
 
 | Folder | What it is |
 |---|---|
-| `src/Core` | Reads the spreadsheet, checks it, and works out every page: positions, headings, page numbers, index, signing set, replacements. Uses nothing outside .NET itself. |
-| `src/Tests` | The tests for Core, run against a stand-in PDF engine. |
-| `src/App` | The Windows program. It draws the pages with PDFsharp and turns pages into pictures using Windows. |
+| `src/Core` | Reads the spreadsheet, checks it, and works out every page: positions, headings, page numbers, index, signing set, replacements. Reads emails, and decides what goes on an email's page and into its log. Uses nothing outside .NET itself. |
+| `src/Tests` | The tests for Core, run against a stand-in PDF engine and a stand-in page drawer. |
+| `src/App` | The Windows program. It draws the pages with PDFsharp, sets out an email's page with MigraDoc, and turns pages into pictures using Windows. |
 
 Core decides what goes on every page, and the App only carries those instructions out. The part the tests
 cannot reach is therefore small and makes no layout decisions, and the self-test exists to cover it.
@@ -191,7 +448,12 @@ cannot reach is therefore small and makes no layout decisions, and the self-test
 ### If you change it
 
 - **PDFsharp is pinned to 6.2.4, which is MIT-licensed. Version 6.5.0 is published under the AGPL.** Do not
-  move to it without deciding that is acceptable for your use.
+  move to it without deciding that is acceptable for your use. MigraDoc comes from the same makers and must
+  stay at the same version as PDFsharp.
+- The tests and the self-test read the program's own code as it was built, and fail if it names anything of
+  the network or the registry, or starts any program other than File Explorer. The tests also scan the source
+  for telltale words. That scan is a tripwire and can be walked around: the check that counts is the one on
+  the built code.
 - PDFsharp misplaces a page that is rotated, cropped, or whose sheet does not start at 0,0.
   `PdfSharpEngine.cs` corrects for this (see `Box` and `Drift`). The correction was found by measuring
   6.2.4's output, so re-check rotated and cropped pages (self-test annexures C and E) after any upgrade.
@@ -200,13 +462,14 @@ cannot reach is therefore small and makes no layout decisions, and the self-test
 ## Questions and problems
 
 Please open an issue. The tracker is public, so take out names, case titles, and file names first, and do not
-attach a client's document: a build log with the names removed says most of what is needed. Anything that
-looks like a security problem should go through the private route in [SECURITY.md](SECURITY.md). I am not
-taking pull requests at the moment, though suggestions are welcome.
+attach a client's document or email: a build log or a conversion log with the names removed says most of
+what is needed. Anything that looks like a security problem should go through the private route in
+[SECURITY.md](SECURITY.md). I am not taking pull requests at the moment, though suggestions are welcome.
 
 ## Licence
 
-MIT - see [LICENSE](LICENSE). The program file also contains PDFsharp 6.2.4 and the .NET runtime, each under
-its own MIT licence. Their notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT - see [LICENSE](LICENSE). The program file also contains PDFsharp 6.2.4, MigraDoc 6.2.4, and the .NET
+runtime, each under its own MIT licence, and two libraries from Microsoft for reaching Windows. The notices
+for all of them are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Written and maintained by Daniel Cohn.
