@@ -62,6 +62,22 @@ names no copyright holder. Its notice reads:
 
     For more information, please refer to <http://unlicense.org>
 
+### A colour profile, inside PDFsharp
+
+PDFsharp 6.2.4 carries a colour profile, `sRGB2014.icc`, in its own source under `PdfSharp/Resources`. It is
+the International Color Consortium's profile of that name, unaltered. <https://www.color.org/srgbprofiles.xalter>
+
+The profile names its copyright owner in itself:
+
+    Copyright International Color Consortium, 2015
+
+The Consortium gives these terms for the profiles it owns:
+
+    This profile is made available by the International Color Consortium, and may be copied,
+    distributed, embedded, made, used, and sold without restriction. Altered versions of this
+    profile shall have the original identification and copyright information removed and shall
+    not be misrepresented as the original profile.
+
 ## MigraDoc 6.2.4
 
 Used to set out the page when an email is turned into a PDF. <https://github.com/empira/PDFsharp>
@@ -73,6 +89,9 @@ terms set out above, with the same notice:
     Copyright (c) 2001-2026 empira Software GmbH, Troisdorf (Cologne Area), Germany
 
 It is held at 6.2.4 for the same reason as PDFsharp, and the two must stay at the same version.
+
+The package also brings a library that writes documents in another format, `MigraDoc.RtfRendering`. The
+program does not use it, and it is left out of the program file.
 
 ## .NET runtime and libraries
 
@@ -90,9 +109,10 @@ repository linked above.
 
 ## Windows
 
-The program uses parts of Windows that are already on the computer (to turn a page into a picture, and for
-fonts). To reach them, the program file contains two libraries from Microsoft. The .NET build adds them to any
-program that uses Windows features, and Annexsure uses Windows to turn pages into pictures.
+The program uses parts of Windows that are already on the computer (to turn a page into a picture, to read a
+picture in an email when it is of a kind PDFsharp does not read, and for fonts). To reach them, the program
+file contains two libraries from Microsoft. The .NET build adds them to any program that uses Windows
+features, and Annexsure uses Windows to turn pages into pictures and to read those pictures.
 
 ### WinRT.Runtime.dll
 
