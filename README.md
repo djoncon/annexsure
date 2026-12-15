@@ -421,7 +421,7 @@ What is read of an email:
 
 Annexsure makes no network connection. The only other program it starts is Windows' own File Explorer, to
 show a folder: the output folder when a run finishes, or its own folder, where the defaults spreadsheet is
-kept, when that spreadsheet is made or `Annexsure setup` is run.
+kept, when `Annexsure setup` is run.
 
 Documents are read from where they sit. A bundle is written beside its list, and converted emails beside the
 emails. Nothing an email points to is fetched or opened: not a picture at a web address, and not a file on a

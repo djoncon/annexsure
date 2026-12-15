@@ -18,7 +18,7 @@ worth hearing about:
 
 Annexsure makes no network connection. The only other program it starts is Windows' own File Explorer, to
 show a folder: the output folder when a run finishes, or its own folder, where the defaults spreadsheet is
-kept, when that spreadsheet is made or `Annexsure setup` is run.
+kept, when `Annexsure setup` is run.
 File Explorer is started from the Windows folder by its full path, not through the shell, with one argument:
 the folder's full path in quotation marks. A file is never handed over.
 
