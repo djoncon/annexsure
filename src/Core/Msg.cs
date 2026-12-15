@@ -59,8 +59,7 @@ public static class MsgReader
             if (_storage.Child($"__substg1.0_{id:X4}001F") is CfbEntry wide) return Encoding.Unicode.GetString(wide.Data, 0, wide.Data.Length & ~1).TrimEnd('\0');
             if (_storage.Child($"__substg1.0_{id:X4}001E") is CfbEntry narrow)
             {
-                Encoding? encoding = null;
-                try { if (CodePageNamed) encoding = CodePage == 65001 ? Encoding.UTF8 : Encoding.GetEncoding(CodePage); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
+                Encoding? encoding = CodePageNamed ? Charsets.ForPage(CodePage) : null;
                 if (encoding != null)
                 {
                     int noLetter = 0;
@@ -336,8 +335,7 @@ public static class MsgReader
         if (p.Bytes(0x1013) is byte[] html)
         {
             int page = p.Number(0x3FDE) ?? 0;
-            Encoding? encoding = null;
-            try { if (page != 0) encoding = Encoding.GetEncoding(page); } catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { }
+            Encoding? encoding = page != 0 ? Charsets.ForPage(page) : null;
             int notValid = 0;
             bool htmlAssumed = false;
             int htmlDropped = 0;

@@ -4139,6 +4139,17 @@ Console.WriteLine("--- an email that names no character set and is not UTF-8: th
        && OnlyDropped(messageNamed.Log).EndsWith(named + "text kept one byte to a letter (the subject, the names and addresses, the plain-text body, or the names of attachments) (code page 1252). 2 bytes were dropped.")
        && messageHtmlNamed.Page.Contains("The caf\u00E9 bill.") && OnlyDropped(messageHtmlNamed.Log).EndsWith(named + "the HTML body (code page 1252). 1 byte was dropped."),
        "an Outlook message that names Western European as its code page is noted in the same way, for its text and for its HTML body");
+    // Latin-1 by its number in an Outlook message, or by another of its names in an email, is read as an email that names 'iso-8859-1' is: with Windows punctuation.
+    var messageLatin = Msg(new MsgMaker().Text(0x0037, "The bond").Number(0x3FDE, 28591).Bytes(0x1013, System.Text.Encoding.Latin1.GetBytes("<p>It\u0092s \u008020 at the caf\u00E9.</p>")));
+    var messageLatinText = Msg(new MsgMaker { Unicode = false }.Number(0x3FDE, 28591).Text(0x0037, "It\u2019s \u20AC20").Text(0x1000, "It\u2019s \u20AC20 at the caf\u00E9."));
+    var otherName = Raw(head, "Content-Type: text/plain; charset=iso_8859-1\r\n\r\nIt\u0092s \u008020 at the caf\u00E9.\r\n");
+    Ok(messageLatin.Page.Contains("It\u2019s \u20AC20 at the caf\u00E9.") && Dropped(messageLatin.Log).Count == 0
+       && messageLatinText.Page.Contains("Subject: It\u2019s \u20AC20") && messageLatinText.Page.Contains("It\u2019s \u20AC20 at the caf\u00E9.") && Dropped(messageLatinText.Log).Count == 0
+       && otherName.Page.Contains("It\u2019s \u20AC20 at the caf\u00E9.") && Dropped(otherName.Log).Count == 0,
+       "an Outlook message marked Latin-1, and an email that names Latin-1 by another of its names, keep Windows punctuation (an apostrophe, a euro sign) as an email that names 'iso-8859-1' does");
+    var messageLatinDropped = Msg(new MsgMaker().Text(0x0037, "The bond").Number(0x3FDE, 28591).Bytes(0x1013, System.Text.Encoding.Latin1.GetBytes("<p>It\u0092s paid\u0081 at the caf\u00E9.</p>")));
+    Ok(messageLatinDropped.Page.Contains("It\u2019s paid at the caf\u00E9.") && OnlyDropped(messageLatinDropped.Log).EndsWith(named + "the HTML body (code page 28591). 1 byte was dropped."),
+       "and a byte that is no letter there is dropped and counted, as in an email");
     var oneByteUtf8 = Msg(new MsgMaker { Unicode = false, CodePage = 65001 }.Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid in full at the caf\u00E9."));
     var oneByteNamed = Msg(new MsgMaker { Unicode = false }.Number(0x3FFD, 1252).Text(0x0037, "The caf\u00E9 bill").Text(0x1000, "Paid in full at the caf\u00E9."));
     Ok(oneByteUtf8.Page.Contains("Subject: The caf\u00E9 bill") && oneByteUtf8.Page.Contains("Paid in full at the caf\u00E9.") && Assumed(oneByteUtf8.Log).Count == 0

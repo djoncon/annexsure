@@ -105,11 +105,21 @@ public static class Charsets
         };
         try
         {
-            if (name.StartsWith("cp") && int.TryParse(name[2..], out int page)) return Encoding.GetEncoding(page);
-            return Encoding.GetEncoding(name);
+            if (name.StartsWith("cp") && int.TryParse(name[2..], out int page)) return ForPage(page);
+            return AsRead(Encoding.GetEncoding(name));
         }
         catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { return null; }
     }
+
+    /// <summary>The encoding with this code page number, as an Outlook message gives it, or null if it is not one this program knows.</summary>
+    public static Encoding? ForPage(int page)
+    {
+        try { return page == 65001 ? Encoding.UTF8 : AsRead(Encoding.GetEncoding(page)); }
+        catch (Exception e) when (e is ArgumentException || e is NotSupportedException) { return null; }
+    }
+
+    // Latin-1 by any of its names, or by its number, is read as Windows-1252, for the reason given above.
+    static Encoding AsRead(Encoding found) => found.CodePage == 28591 ? Encoding.GetEncoding(1252) : found;
 
     /// <summary>Reads bytes whose character set is not stated, or is stated as plain ASCII: as UTF-8 if they are valid UTF-8, otherwise as Western European.</summary>
     public static string DecodeLoose(byte[] bytes) => DecodeLoose(bytes, out _, out _);
