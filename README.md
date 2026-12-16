@@ -345,10 +345,13 @@ How the page looks:
 - Struck-through text is not drawn with a line through it. It is shown between marks, as
   `[struck through: $500]`, and the log marks the file and gives the words. That is done where the element
   itself strikes the text through, by its tag (`<s>`, `<strike>`, `<del>`) or by its own style. Text that a
-  style sheet strikes through is drawn as ordinary words, with no marks around it. Where a style sheet in the
-  email holds the setting that strikes text through (`line-through`), the log marks the file and says that
-  this program cannot tell which words, if any, are struck through in that way. It says so whether or not
-  the style sheet strikes through any words that are shown.
+  style sheet strikes through is drawn as ordinary words, with no marks around it. The program looks for the
+  setting that strikes text through (`line-through`) as it is plainly written in a style sheet. Where it
+  finds the setting, the log marks the file and says that this program cannot tell which words, if any, are
+  struck through in that way. It says so whether or not the style sheet strikes through any words that are
+  shown. It does not find the setting in every case: not where it is written in an escaped form
+  (`line\2d through`), and not where the style sheet sits inside an element that this program does not draw
+  (an `<svg>`, say). Without the note, such text is on the page as ordinary words.
 - Scripts written from right to left (Hebrew, Arabic) are set down from left to right with their letters
   unjoined, and scripts whose letters combine (Hindi, Tamil, Thai) are not combined, so those words will not
   read as they should. The log marks the file.
@@ -375,11 +378,16 @@ Words that are hidden, or that only some readers see:
 
 - Words the email itself marks as not to be displayed are left out, as a mail program leaves them out. A note
   in the log counts them and gives the first of them. That is done where the element that holds the words
-  marks them so itself, to the depth given below.
+  marks them so itself, to the depth given below. Where every word of an email's only body is hidden in that
+  way, and nothing else in the body is drawn, the page reads `[The email has no body.]`, and the note in the
+  log gives the hidden words, or the first of them where there are many. The note carries the mark,
+  CHECK THIS FILE, only where a hidden element holds a block of its own (a paragraph inside a hidden block,
+  say) or is never closed in the email. Otherwise it is a plain note.
 - Style sheets are not read: whether words are hidden, struck through, raised, or lowered is judged from each
   element by itself, its tag and its own style, alone. Words that a style sheet hides are drawn as ordinary
   words, with no note. So are figures that a style sheet raises or lowers. Words that a style sheet strikes
-  through are drawn as ordinary words too, and the only sign of it is the mark in the log described above.
+  through are drawn as ordinary words too, and the only sign of it is the mark in the log described above,
+  where the program finds the setting.
 - HTML is read to a depth of 401 elements, one inside another. Each block, table, row, cell, and quoted reply
   counts as one. An element that lies inside more than 400 others is passed over, so the first one passed
   over is the 402nd. Of an element that is passed over, only the words are read. Text that the email hides,

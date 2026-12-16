@@ -14,8 +14,9 @@
   and each attachment, and marks a file `CHECK THIS FILE` where the page or the attachments may differ from
   the email. The README lists the known limits.
 - **Limits to know before relying on a page.** Style sheets are not read: text that a style sheet hides,
-  strikes through, raises, or lowers is drawn as ordinary words, and the log marks an email whose style sheet
-  holds the setting that strikes text through. HTML is read to a depth of 401 elements, one inside another,
+  strikes through, raises, or lowers is drawn as ordinary words. The log marks an email where the setting
+  that strikes text through is plainly written in a style sheet, and not where it is written in an escaped
+  form or inside an element that is not drawn. HTML is read to a depth of 401 elements, one inside another,
   and the log marks an email that goes deeper. The page is drawn with a fixed list of the fonts that come with
   Windows, and an email with a character outside them fails the text check and is not converted. Two versions
   of a body are compared by their words alone, with no punctuation but a point, a comma, or an apostrophe
