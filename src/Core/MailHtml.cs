@@ -643,11 +643,14 @@ public static class MailHtml
                 case "th": now.Bold = true; break;
             }
             // Raised or lowered by the element's own style, which is read as the 'sup' and 'sub' elements are. Where an element and its own style disagree, the style decides.
-            switch (says.GetValueOrDefault("vertical-align"))
-            {
-                case "super": now.Raise = new Raising { Mark = '^' }; break;
-                case "sub": now.Raise = new Raising { Mark = '_' }; break;
-            }
+            // The setting is read only on an element that lies within a line (a 'span', say). On a paragraph, a heading, a list's item, a table's cell, or any other
+            // block it raises and lowers nothing, and a mail program does nothing with it there, so the words of such a block are written as they are.
+            if (!Blocky.Contains(tag) && tag is not ("html" or "head" or "body"))
+                switch (says.GetValueOrDefault("vertical-align"))
+                {
+                    case "super": now.Raise = new Raising { Mark = '^' }; break;
+                    case "sub": now.Raise = new Raising { Mark = '_' }; break;
+                }
         }
 
         // 'implied' is true where HTML itself ends the element (a paragraph at a block, a cell at the next cell). Anything else that is

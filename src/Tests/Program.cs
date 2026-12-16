@@ -4743,6 +4743,36 @@ Console.WriteLine("--- the fifth review: 'saved with the attachments' is said on
        "and where the file holds nothing at all that could be saved, the log says that, as before");
 }
 
+Console.WriteLine("--- the fifth review: 'vertical-align' is read on an element within a line, and not on a block ---");
+{
+    // The review's input. On a paragraph, a block, a heading, or a table's cell the setting raises and lowers nothing, and the page had '^' or '_' before the words of each.
+    var blocks = Third("<p style=\"vertical-align:super\">2024 report</p><div style=\"vertical-align:sub\">100 items</div>"
+        + "<table border=\"1\"><tr><td style=\"vertical-align:super\">300</td><td style=\"vertical-align:sub\">400</td></tr></table><h2 style=\"vertical-align:super\">7 points</h2>");
+    Ok(new[] { "2024 report", "100 items", "300", "400", "7 points" }.All(blocks.Page.Contains) && !new[] { "^2024", "_100", "^300", "_400", "^7" }.Any(blocks.Page.Contains),
+       "'vertical-align: super' or 'sub' on a paragraph, a block, a heading, or a table's cell puts no '^' or '_' before its words: the setting does nothing there");
+    Ok(!blocks.Log.Contains("raised or lowered") && Marks(blocks.Log).Count == 0, "and the log has no note of raised or lowered text for it");
+    var more = Third("<ul><li style=\"vertical-align:super\">5 apples</li></ul><ol><li style=\"vertical-align:sub\">12 steps</li></ol><blockquote style=\"vertical-align:super\">I agree to pay $500.</blockquote>"
+        + "<pre style=\"vertical-align:sub\">Total 700</pre><table style=\"vertical-align:super\"><tr style=\"vertical-align:sub\"><th style=\"vertical-align:super\">2026</th></tr></table>"
+        + "<dl><dt style=\"vertical-align:super\">Clause 4</dt><dd style=\"vertical-align:sub\">Pay $90</dd></dl><center style=\"vertical-align:super\">Notice 8</center>");
+    Ok(new[] { "5 apples", "12 steps", "I agree to pay $500.", "Total 700", "2026", "Clause 4", "Pay $90", "Notice 8" }.All(more.Page.Contains) && !more.Page.Contains('^')
+       && !new[] { "_12", "_Total", "_Pay", "_2026" }.Any(more.Page.Contains) && !more.Log.Contains("raised or lowered"),
+       "the same for a list's item, a quotation, text set as typed, a table and its row and heading cell, a term and its meaning, and a centred block");
+    var whole = Third("<html><body style=\"vertical-align:super\"><p>The fee is $5.</p><p>Due on the 1st.</p></body></html>");
+    Ok(whole.Page.Contains("The fee is $5.") && whole.Page.Contains("Due on the 1st.") && !whole.Page.Contains('^') && !whole.Log.Contains("raised or lowered"), "and for the body of the email as a whole");
+
+    // What lies inside such a block is not raised by it either: figures in bold after a figure run on as they did.
+    var inside = Third("<p style=\"vertical-align:super\">The fee is $5<b>00</b> and 10<i>6</i> units.</p>");
+    Ok(inside.Page.Contains("The fee is $500 and 106 units.") && !inside.Log.Contains("raised or lowered"), "words inside such a block are not raised or lowered by it: they are written as they were before the setting was read at all");
+
+    // On an element within a line the setting is read as before, whatever block it lies in.
+    var within = Third("<p style=\"vertical-align:sub\">The fee is $5<span style=\"vertical-align:super\">00</span> and the dose is 10<font style=\"vertical-align:sub\">6</font> units.</p>"
+        + "<table border=\"1\"><tr><td style=\"vertical-align:super\">Area: 40 m<span style=\"vertical-align:super\">2</span></td></tr></table><ul><li>H<a style=\"vertical-align:sub\">2</a>O</li></ul>");
+    Ok(within.Page.Contains("The fee is $5^00 and the dose is 10_6 units.") && within.Page.Contains("Area: 40 m^2") && within.Page.Contains("H_2O") && within.Log.Contains("4 piece(s) of raised or lowered text hold figures"),
+       "on an element within a line ('span', 'font', 'a') the setting is read as before, in a paragraph, a table's cell, and a list's item, with the note that counts each");
+    var tags = Third("<div><sup>1</sup> First note. Area 40 m<sup>2</sup>, and H<sub>2</sub>O.</div>");
+    Ok(tags.Page.Contains("^1 First note. Area 40 m^2, and H_2O."), "and the 'sup' and 'sub' elements are read as they always were");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
