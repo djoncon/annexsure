@@ -4486,7 +4486,7 @@ Console.WriteLine("--- the fourth review: the folders that '--recursive' passes 
        "where the only email lies in a folder that is passed over, it is still not converted, and the log that says no email was found now names the folder and says why it was passed over");
 }
 
-Console.WriteLine("--- the fourth review: limits that the README states ---");
+Console.WriteLine("--- the fourth review: limits that EMAIL-LIMITS.md states ---");
 {
     // Style sheets are not read. A figure that a style sheet raises or lowers is an ordinary figure on the page, and runs into the figure beside it. Nothing in the log says so.
     var bySheet = Third("<style>.up { vertical-align: super } .down { vertical-align: sub }</style><p>The bond is $5<span class=\"up\">00</span> and the plan is 10<span class=\"down\">6</span>.</p>");
@@ -4773,9 +4773,9 @@ Console.WriteLine("--- the fifth review: 'vertical-align' is read on an element 
     Ok(tags.Page.Contains("^1 First note. Area 40 m^2, and H_2O."), "and the 'sup' and 'sub' elements are read as they always were");
 }
 
-Console.WriteLine("--- the fifth review: four lines of the README, as the program does it ---");
+Console.WriteLine("--- the fifth review: four lines of the README and of EMAIL-LIMITS.md, as the program does it ---");
 {
-    string dir = Path.Combine(root, "four lines of the README");
+    string dir = Path.Combine(root, "four lines of the documents");
     Directory.CreateDirectory(dir);
 
     // The depth at which the note starts. An element is read where it lies inside no more than 400 others, so 401 are read, one inside another, and the 402nd is the first passed over.

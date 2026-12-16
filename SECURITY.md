@@ -11,7 +11,7 @@ worth hearing about:
 - an attachment saved from an email in a way that lets Windows act on it, or without the mark of a file that
   came from the internet
 - a PDF made from an email that leaves out, adds, or changes words, with nothing in the log to say so, in a
-  way the README's limits do not already describe
+  way that [EMAIL-LIMITS.md](EMAIL-LIMITS.md) does not already describe
 - anything in the program that reaches the network, or that starts a program other than File Explorer
 
 ## What the program reads, and what it starts

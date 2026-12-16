@@ -12,7 +12,7 @@
 - **A reading copy, with a log.** A converted PDF is a reading copy: the email remains the record, and each
   PDF is to be checked against its original. A conversion log records a fingerprint of each email, each PDF,
   and each attachment, and marks a file `CHECK THIS FILE` where the page or the attachments may differ from
-  the email. The README lists the known limits.
+  the email. `EMAIL-LIMITS.md` lists the known limits.
 - **Limits to know before relying on a page.** Style sheets are not read: text that a style sheet hides,
   strikes through, raises, or lowers is drawn as ordinary words. The log marks an email where the setting
   that strikes text through is plainly written in a style sheet, and not where it is written in an escaped
@@ -22,7 +22,7 @@
   of a body are compared by their words alone, with no punctuation but a point, a comma, or an apostrophe
   inside a word or a figure, so the comparison can stay silent where they differ. An email with many large
   pictures can need several gigabytes of memory, and one with a very long table can take several minutes and
-  more than 1 GB. The README sets these out with the others.
+  more than 1 GB. `EMAIL-LIMITS.md` sets these out with the others.
 - **A text check.** After a PDF is drawn, its text is read back from the file and compared with what was given
   to the page. A PDF that fails the check is not handed over.
 - **Attachments.** An email's attachments are saved as they are in a folder beside its PDF, under names made
