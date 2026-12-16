@@ -1,6 +1,6 @@
 # Changes
 
-## 2.3.0 - December 2026
+## 2.3.0 - 16 December 2026
 
 - **Emails become PDFs.** Emails saved as `.eml` files, and `.msg` files saved from Outlook, are turned into
   PDFs when they are dragged onto the program: one PDF for each email, in a new `Converted to PDF` folder
