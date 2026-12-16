@@ -50,6 +50,11 @@ public sealed class Mail
     /// form this program does not open. It is what the page says in their place. Empty for an ordinary email.
     /// </summary>
     public string NotRead = "";
+    /// <summary>
+    /// What the log says first of such an email, where 'No body could be read' would not be exact: of rich text that was read and held
+    /// no words, say. Empty: the usual sentence. It counts only where NotRead is set.
+    /// </summary>
+    public string NotReadInLog = "";
     /// <summary>Things noticed while reading that the log should say.</summary>
     public List<string> Notes = new();
 }

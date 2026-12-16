@@ -67,6 +67,16 @@ public static class Rtf
     /// <summary>The words of a rich-text body, without their formatting.</summary>
     public static string ToText(byte[] rtf) => new Reader(rtf, html: false).Run() ?? "";
 
+    /// <summary>The words of a rich-text body, and whether it holds anything that is not words and that a reader of the email is shown.</summary>
+    /// <param name="notWords">True where the body holds a picture, a drawing, an object, or the place of one. None of those is drawn, so a body that holds one and no words is not an empty body.</param>
+    public static string ToText(byte[] rtf, out bool notWords)
+    {
+        var reader = new Reader(rtf, html: false);
+        string words = reader.Run() ?? "";
+        notWords = reader.NotWords;
+        return words;
+    }
+
     static readonly HashSet<string> NotShown = new(StringComparer.Ordinal)
     {
         "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "objdata", "datastore", "themedata", "colorschememapping", "latentstyles", "listtable",
@@ -90,6 +100,8 @@ public static class Rtf
         int _pendingPage, _defaultPage = 1252, _toSkip;
         bool _fromHtml, _inFontTable;
         int _fontTableDepth;
+        /// <summary>True once a picture, a drawing, an object, or the place of an object has been met.</summary>
+        public bool NotWords;
 
         public Reader(byte[] rtf, bool html) { _rtf = rtf; _html = html; }
 
@@ -162,6 +174,8 @@ public static class Rtf
 
                 switch (word)
                 {
+                    // A picture, an object and the place of one, a drawing of the newer kind and of the older. Their words, if they have any, are not read.
+                    case "pict": case "object": case "objattph": case "shp": case "do": NotWords = true; break;
                     case "fromhtml": _fromHtml = value != 0; break;
                     case "ansicpg": if (value is int page) _defaultPage = page; break;
                     case "uc": state.UnicodeSkip = Math.Clamp(value ?? 1, 0, 16); break;

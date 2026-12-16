@@ -83,6 +83,7 @@ public static class Secured
         if (found.Encrypted.Count > 0)
         {
             mail.NotRead = bodyThere ? PartEncryptedOnPage : EncryptedOnPage;
+            mail.NotReadInLog = "";
             mail.Notes.Add(bodyThere
                 ? $"CHECK THIS FILE: part of the email is encrypted{In(found.Encrypted)}, and that part could not be read. The page says so above the words that could be read. "
                     + $"{(anySaved ? $"What is encrypted is {kept}, still encrypted." : nothingSaved)} To read it, open the original email in a mail program that holds its key."
@@ -92,12 +93,14 @@ public static class Secured
         else if (found.InsideSignature.Count > 0)
         {
             mail.NotRead = InsideSignatureOnPage;
+            mail.NotReadInLog = "";
             mail.Notes.Add($"CHECK THIS FILE: the email's contents are held inside its digital signature{In(found.InsideSignature)}, in a form this program does not read, so they are not on the page. "
                 + $"The page says so{(bodyThere ? "" : " where the body would be")}. The signature was not checked. {(anySaved ? $"The part that holds them is {kept}." : nothingSaved)} To read the email, open the original in a mail program.");
         }
         else if (found.Otherwise > 0)
         {
             mail.NotRead = OtherwiseOnPage;
+            mail.NotReadInLog = "";
             mail.Notes.Add("CHECK THIS FILE: the email's contents are held in a form this program does not read, so they are not on the page. "
                 + $"The page says so{(bodyThere ? "" : " where the body would be")}. {(anySaved ? $"The part that holds them is {kept}." : nothingSaved)} To read the email, open the original in a mail program.");
         }

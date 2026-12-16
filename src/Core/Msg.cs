@@ -348,28 +348,31 @@ public static class MsgReader
         }
         else if (p.Text(0x1013) is string htmlText) mail.HtmlBody = htmlText;
         if (p.Bytes(0x1009) is not byte[] packed) return;
-        if (mail.HtmlBody.Length > 0) { CompareBodies(mail, packed); return; }
+        // HTML that holds nothing but spaces is no body to draw, and the rich text is read as it is where there is no HTML at all.
+        if (mail.HtmlBody.Trim().Length > 0) { CompareBodies(mail, packed); return; }
 
         // No HTML of its own: the formatted body is rich text, which may have the original HTML wrapped inside it.
         byte[] rtf;
         try { rtf = Rtf.Decompress(packed); }
         catch (ToolException e)
         {
-            mail.Notes.Add($"CHECK THIS FILE: {e.Message}, so only the plain-text body is shown.");
+            RichTextNotRead(mail, e.Message);
             return;
         }
         string words;
+        bool notWords;
         try
         {
             if (Rtf.ToHtml(rtf) is string wrapped && wrapped.Trim().Length > 0) { mail.HtmlBody = wrapped; return; }
-            words = Rtf.ToText(rtf).Replace("\r\n", "\n").Trim();
+            words = Rtf.ToText(rtf, out notWords).Replace("\r\n", "\n").Trim();
         }
         catch (ToolException e)
         {
-            mail.Notes.Add($"CHECK THIS FILE: {e.Message}, so only the plain-text body is shown.");
+            RichTextNotRead(mail, e.Message);
             return;
         }
-        if (mail.TextBody.Trim().Length == 0)
+        bool plainThere = mail.TextBody.Trim().Length > 0;
+        if (!plainThere)
         {
             mail.TextBody = words;
             mail.TextFromRichText = words.Length > 0;
@@ -378,6 +381,34 @@ public static class MsgReader
         else NoteDifference(mail, PlainWords(mail.TextBody), words, "rich text", "plain text", SeeInOutlook);
         if (words.Length > 0)
             mail.Notes.Add("CHECK THIS FILE: the email's formatted body is rich text, which this program does not draw. Its words are shown as plain text, without their formatting, and any pictures or tables in it are not shown.");
+        else if (notWords)
+        {
+            // Rich text that holds a picture, a drawing or an object, and no words, is not an empty body: a reader of the email is shown something, and the page shows none of it.
+            // Where it is the only body, the page says so in the body's place, and neither the page nor the log says that the email has no body.
+            if (!plainThere)
+            {
+                mail.NotRead = RichTextWithoutWordsOnPage;
+                mail.NotReadInLog = "The email's body is rich text in which no words were found, so the page was drawn without one.";
+            }
+            mail.Notes.Add("CHECK THIS FILE: the email's formatted body is rich text, and this program found no words in it to put on a page. It does hold something that is not words "
+                + "(a picture, a drawing, or an object that another program placed there), which this program does not draw. " + (plainThere ? "The page was drawn from the email's plain-text body. " : "") + SeeInOutlook);
+        }
+    }
+
+    /// <summary>What a page says in the body's place where the only body is rich text that gave nothing for it.</summary>
+    public const string RichTextWithoutWordsOnPage = "This email's body is rich text in which this program found no words. What else it holds (a picture, a drawing, or an object) is not on this page.";
+    public const string RichTextNotReadOnPage = "This email's body is rich text that this program could not read. It is not on this page.";
+
+    /// <summary>The rich text could not be unpacked or read. Where a plain-text body is beside it, that is shown; where none is, the page says that the body could not be read, not that there is none.</summary>
+    static void RichTextNotRead(Mail mail, string why)
+    {
+        if (mail.TextBody.Trim().Length > 0)
+        {
+            mail.Notes.Add($"CHECK THIS FILE: {why}, so only the plain-text body is shown.");
+            return;
+        }
+        mail.NotRead = RichTextNotReadOnPage;
+        mail.Notes.Add($"CHECK THIS FILE: {why}, and the file holds no plain-text body, so none of the email's body is on the page. {SeeInOutlook}");
     }
 
     /// <summary>What the page and the log say of an email kept inside another.</summary>

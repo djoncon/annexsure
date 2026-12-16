@@ -4561,6 +4561,87 @@ Console.WriteLine("--- the fourth review: limits that the README states ---");
        + $" - {string.Join(", ", forOneProgram.Saved)} / {string.Join(", ", calendar.Saved)} / {Marks(forOneProgram.Log).FirstOrDefault()}");
 }
 
+Console.WriteLine("--- the fifth review: a rich-text body that gives no words for the page ---");
+{
+    string dir = Path.Combine(root, "rich text without words");
+    Directory.CreateDirectory(dir);
+    int run = 0;
+    (string Page, string Log) Msg(MsgMaker maker)
+    {
+        string path = Path.Combine(dir, $"Message {++run}.msg");
+        File.WriteAllBytes(path, maker.Text(0x0037, "The fence").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\n").Build());
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 10, 9, 0, 0).AddMinutes(run), mail);
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log));
+    }
+    byte[] Rich(string rtf) => MsgMaker.CompressRtf(System.Text.Encoding.ASCII.GetBytes(rtf));
+    const string noBodyOnPage = "[The email has no body.]", noBodyInLog = "The email holds no body, so the page was drawn without one.";
+    const string noWordsOnPage = "[This email's body is rich text in which this program found no words. What else it holds (a picture, a drawing, or an object) is not on this page.]";
+    const string noWordsInLog = "The email's body is rich text in which no words were found, so the page was drawn without one.";
+    const string noWordsMark = "CHECK THIS FILE: the email's formatted body is rich text, and this program found no words in it to put on a page. It does hold something that is not words "
+        + "(a picture, a drawing, or an object that another program placed there), which this program does not draw.";
+    const string pictureOnly = @"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\pard{\pict\wmetafile8\picw100\pich100 0102030405060708}\par}";
+
+    // The review's first input: the only body is rich text that holds a picture and no words.
+    var picture = Msg(new MsgMaker().Bytes(0x1009, Rich(pictureOnly)));
+    Ok(picture.Page.Contains(noWordsOnPage) && !picture.Page.Contains(noBodyOnPage),
+       "a message whose only body is rich text holding a picture and no words is not said, on its page, to have no body: the page says that the rich text holds no words, and that what else it holds is not on the page");
+    Ok(picture.Log.Contains(noWordsInLog) && !picture.Log.Contains(noBodyInLog) && !picture.Log.Contains("was drawn from the email's"), "nor in its log, whose first line says that no words were found in the rich text");
+    Ok(Marks(picture.Log).Count == 1 && Marks(picture.Log)[0].Contains(noWordsMark) && Marks(picture.Log)[0].EndsWith("Open the original in Outlook to see what it shows there."),
+       "and the log marks the file: the rich text holds something that is not words, which this program does not draw");
+
+    // The second: the rich text holds only the place for an object, and the object is among the attachments.
+    var placed = Msg(new MsgMaker().Bytes(0x1009, Rich(@"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\pard\objattph\par}")).PlacedObject("Picture (Device Independent Bitmap)"));
+    var drawing = Msg(new MsgMaker().Bytes(0x1009, Rich(@"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\pard{\shp{\*\shpinst\shpleft0\shptop0\shpright900\shpbottom900{\sp{\sn shapeType}{\sv 1}}}}\par}")));
+    var held = Msg(new MsgMaker().Bytes(0x1009, Rich(@"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\pard{\object\objemb{\*\objclass Invented.Sheet.1}{\*\objdata 0102030405060708}}\par}")));
+    Ok(new[] { placed, drawing, held }.All(got => got.Page.Contains(noWordsOnPage) && !got.Page.Contains(noBodyOnPage) && got.Log.Contains(noWordsInLog) && !got.Log.Contains(noBodyInLog) && Marks(got.Log).Count(l => l.Contains(noWordsMark)) == 1)
+       && Marks(placed.Log).Count == 2 && Marks(drawing.Log).Count == 1,
+       "the same where the rich text holds only the place of an object that is among the attachments, only a drawing, or only an object of its own");
+
+    // The third: an HTML body of nothing but spaces and a line break, and rich text that holds words. The words were not on the page, which said the email had no body.
+    var blankHtml = Msg(new MsgMaker().Bytes(0x1013, System.Text.Encoding.UTF8.GetBytes("  \r\n ")).Number(0x3FDE, 65001).Bytes(0x1009, Rich(@"{\rtf1\ansi The bond was lodged on {\b Tuesday}.}")));
+    Ok(blankHtml.Page.Contains("The bond was lodged on Tuesday.") && !blankHtml.Page.Contains(noBodyOnPage) && !blankHtml.Log.Contains(noBodyInLog) && !blankHtml.Log.Contains("do not say the same")
+       && blankHtml.Log.Contains("The page was drawn from the words of the email's rich-text body, set out as plain text. The file's HTML body holds no words, and the file holds no plain-text body.")
+       && Marks(blankHtml.Log).Count == 1 && Marks(blankHtml.Log)[0].Contains("the email's formatted body is rich text, which this program does not draw"),
+       "an HTML body that holds nothing but spaces is no body to draw: the words of the rich text beside it are on the page, the log says where they came from, and the file is marked as any drawn from rich text is");
+
+    // The fourth: rich text that cannot be unpacked, and no other body. The mark said that only the plain-text body was shown, and there is none.
+    var damaged = Msg(new MsgMaker().Bytes(0x1009, new byte[30]));
+    Ok(damaged.Page.Contains("[This email's body is rich text that this program could not read. It is not on this page.]") && !damaged.Page.Contains(noBodyOnPage)
+       && damaged.Log.Contains("No body could be read, so the page was drawn without one.") && !damaged.Log.Contains(noBodyInLog) && !damaged.Log.Contains("only the plain-text body is shown")
+       && Marks(damaged.Log).Count == 1 && Marks(damaged.Log)[0].Contains("CHECK THIS FILE: the formatted body is not packed in a way this program knows, and the file holds no plain-text body, so none of the email's body is on the page."),
+       "rich text that cannot be unpacked, with no other body beside it, is not called 'no body' either, and its mark no longer speaks of a plain-text body that the file has not got");
+    var damagedWithPlain = Msg(new MsgMaker().Text(0x1000, "Plain words survive.").Bytes(0x1009, new byte[30]));
+    Ok(damagedWithPlain.Page.Contains("Plain words survive.") && damagedWithPlain.Log.Contains("The page was drawn from the email's plain-text body.")
+       && Marks(damagedWithPlain.Log).Count == 1 && Marks(damagedWithPlain.Log)[0].Contains("the formatted body is not packed in a way this program knows, so only the plain-text body is shown."),
+       "where there is a plain-text body beside rich text that cannot be unpacked, the page is drawn from it and the mark says so, as before");
+
+    // Rich text with a picture and no words, beside a plain-text body: the page is drawn from the plain text, and the file is marked for what the rich text holds.
+    var pictureAndPlain = Msg(new MsgMaker().Text(0x1000, "The plan is in the picture.").Bytes(0x1009, Rich(pictureOnly)));
+    Ok(pictureAndPlain.Page.Contains("The plan is in the picture.") && pictureAndPlain.Log.Contains("The page was drawn from the email's plain-text body.")
+       && Marks(pictureAndPlain.Log).Count(l => l.Contains(noWordsMark) && l.Contains("The page was drawn from the email's plain-text body.")) == 1,
+       "where such rich text has a plain-text body beside it, the page is drawn from the plain text, and the file is marked for what the rich text holds and the page does not show");
+
+    // What must stay as it is, unmarked: a message with truly no body. Rich text that holds no words and nothing else is an empty body, as a blank one is.
+    var none = Msg(new MsgMaker());
+    var empty = Msg(new MsgMaker().Bytes(0x1009, Rich(@"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\colortbl;\red0\green0\blue0;}{\*\generator Invented 1.0;}\pard\plain\f0\fs20\par}")));
+    var blankOnly = Msg(new MsgMaker().Bytes(0x1013, System.Text.Encoding.UTF8.GetBytes("  \r\n ")).Number(0x3FDE, 65001));
+    Ok(new[] { none, empty, blankOnly }.All(got => got.Page.Contains(noBodyOnPage) && got.Log.Contains(noBodyInLog) && Marks(got.Log).Count == 0),
+       "a message with truly no body stays as it was, unmarked: one with no body at all, one whose rich text holds no words and nothing else, and one whose HTML is blank with nothing beside it");
+
+    // And rich text that holds words is as it was.
+    var words = Msg(new MsgMaker().Bytes(0x1009, Rich(@"{\rtf1\ansi The bond was lodged on Tuesday.{\pict\wmetafile8\picw100\pich100 0102030405060708}}")));
+    Ok(words.Page.Contains("The bond was lodged on Tuesday.") && words.Log.Contains("The page was drawn from the words of the email's rich-text body, set out as plain text. The file holds no HTML body and no plain-text body.")
+       && Marks(words.Log).Count == 1 && Marks(words.Log)[0].Contains("the email's formatted body is rich text, which this program does not draw") && !words.Log.Contains("found no words"),
+       "rich text that holds words, with a picture or without, is drawn from its words and marked as before");
+
+    // A message marked as signed whose rich text holds only a picture: what the page says in the body's place is what is said of a signed message.
+    var signedToo = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").Bytes(0x1009, Rich(pictureOnly)));
+    Ok(signedToo.Page.Contains(Secured.InsideSignatureOnPage) && !signedToo.Page.Contains(noBodyOnPage) && signedToo.Log.Contains("No body could be read, so the page was drawn without one.") && !signedToo.Log.Contains(noWordsInLog)
+       && Marks(signedToo.Log).Count(l => l.Contains("held inside its digital signature")) == 1,
+       "where such a message is also marked as signed, the page and the first line of the log say what is said of a signed message, and neither says that it has no body");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";
