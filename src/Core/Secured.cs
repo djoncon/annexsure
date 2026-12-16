@@ -65,6 +65,40 @@ public static class Secured
         /// <summary>The way each was done, one entry for each part met.</summary>
         public readonly List<string> Encrypted = new(), InsideSignature = new(), Signed = new();
         public int Otherwise;
+        /// <summary>
+        /// The attachments that hold what each of those speaks of: what is encrypted, the contents inside a signature, the signature itself, and
+        /// contents held in another form. The log says that a part was saved only of these, and only where they were. Empty where no such part could be told.
+        /// </summary>
+        public readonly List<MailAttachment> EncryptedParts = new(), InsideSignatureParts = new(), SignedParts = new(), OtherwiseParts = new();
+    }
+
+    /// <summary>True for an attachment of an Outlook message that is named, or typed, as mail programs name the part that holds a signature or what was sent.</summary>
+    public static bool NamedAsItsPart(MailAttachment a)
+    {
+        string name = a.Name.Trim(), type = a.ContentType.Trim();
+        return name.Equals("smime.p7m", StringComparison.OrdinalIgnoreCase) || name.Equals("smime.p7s", StringComparison.OrdinalIgnoreCase)
+            || type.StartsWith("multipart/signed", StringComparison.OrdinalIgnoreCase) || type.Contains("pkcs7", StringComparison.OrdinalIgnoreCase)
+            || type.Contains("pgp-signature", StringComparison.OrdinalIgnoreCase) || type.Contains("pgp-encrypted", StringComparison.OrdinalIgnoreCase);
+    }
+
+    const string NothingSaved = "The file holds no part that could be saved, so nothing was saved with it.";
+
+    /// <summary>
+    /// The sentence that says what became of the part spoken of. It says that the part is saved only where that part was: not where some
+    /// other attachment was, and not where the part is empty or was taken away before it reached its place.
+    /// </summary>
+    /// <param name="parts">The attachments that hold what is spoken of. None, where it could not be told which do.</param>
+    /// <param name="saved">Whether an attachment was saved.</param>
+    /// <param name="what">What is spoken of, to begin a sentence, and as it is written inside one.</param>
+    static string Kept(Mail mail, IReadOnlyList<MailAttachment> parts, Func<MailAttachment, bool> saved, string what, string within, string how = "")
+    {
+        int kept = parts.Count(saved);
+        if (parts.Count > 0 && kept == parts.Count) return $"{what} is saved with the attachments{how}.";
+        if (kept > 0)
+            return $"Of the {parts.Count} parts concerned, {kept} {(kept == 1 ? "was" : "were")} saved with the attachments{how}, and a note here says why the {(parts.Count - kept == 1 ? "other was" : "others were")} not.";
+        // Nothing of it was saved. Where the file holds nothing at all that could be, that is what is said.
+        if (!mail.Attachments.Any(a => a.Data.Length > 0)) return NothingSaved;
+        return parts.Count > 0 ? $"{what} was not saved: a note here says why." : $"This program cannot tell which part of the file holds {within}, if any does.";
     }
 
     /// <summary>
@@ -75,36 +109,46 @@ public static class Secured
     public static void Say(Mail mail, Found found, bool bodyThere)
     {
         static string In(List<string> ways) => ways.Where(w => w.Length > 0).Distinct().ToList() is { Count: > 0 } named ? $" ({string.Join(", ", named)})" : "";
-        const string kept = "saved with the attachments";
-        // A part is said to be saved only where the file holds something to save. A message can be marked as signed and hold no part at all:
-        // nothing is saved of it then, and the log does not say that something was.
-        bool anySaved = mail.Attachments.Any(a => a.Data.Length > 0);
-        const string nothingSaved = "The file holds no part that could be saved, so nothing was saved with it.";
+        // One attachment is counted once, however many times it was met.
+        static List<MailAttachment> Once(List<MailAttachment> parts) => parts.Where((p, i) => !parts.Take(i).Any(q => ReferenceEquals(p, q))).ToList();
+        // Whether a part was saved is not known yet. Each note that speaks of it is written now, by what the file holds, and its writing is kept,
+        // so that the converter can write it again once it is known which attachments were in fact put beside the PDF.
+        void Note(Func<Func<MailAttachment, bool>, string> write)
+        {
+            mail.NotesOnSaving.Add((mail.Notes.Count, write));
+            mail.Notes.Add(write(a => a.Data.Length > 0));
+        }
         if (found.Encrypted.Count > 0)
         {
             mail.NotRead = bodyThere ? PartEncryptedOnPage : EncryptedOnPage;
             mail.NotReadInLog = "";
-            mail.Notes.Add(bodyThere
+            var parts = Once(found.EncryptedParts);
+            Note(saved => (bodyThere
                 ? $"CHECK THIS FILE: part of the email is encrypted{In(found.Encrypted)}, and that part could not be read. The page says so above the words that could be read. "
-                    + $"{(anySaved ? $"What is encrypted is {kept}, still encrypted." : nothingSaved)} To read it, open the original email in a mail program that holds its key."
                 : $"CHECK THIS FILE: the email is encrypted{In(found.Encrypted)}, and its contents could not be read. The page says so where the body would be, and shows only what is outside the encryption: "
-                    + $"who the email is from and to, when it was sent, and its subject. {(anySaved ? $"What is encrypted is {kept}, still encrypted." : nothingSaved)} To read it, open the original email in a mail program that holds its key.");
+                    + "who the email is from and to, when it was sent, and its subject. ")
+                + Kept(mail, parts, saved, "What is encrypted", "what is encrypted", ", still encrypted") + " To read it, open the original email in a mail program that holds its key.");
         }
         else if (found.InsideSignature.Count > 0)
         {
             mail.NotRead = InsideSignatureOnPage;
             mail.NotReadInLog = "";
-            mail.Notes.Add($"CHECK THIS FILE: the email's contents are held inside its digital signature{In(found.InsideSignature)}, in a form this program does not read, so they are not on the page. "
-                + $"The page says so{(bodyThere ? "" : " where the body would be")}. The signature was not checked. {(anySaved ? $"The part that holds them is {kept}." : nothingSaved)} To read the email, open the original in a mail program.");
+            var parts = Once(found.InsideSignatureParts);
+            Note(saved => $"CHECK THIS FILE: the email's contents are held inside its digital signature{In(found.InsideSignature)}, in a form this program does not read, so they are not on the page. "
+                + $"The page says so{(bodyThere ? "" : " where the body would be")}. The signature was not checked. {Kept(mail, parts, saved, "The part that holds them", "them")} To read the email, open the original in a mail program.");
         }
         else if (found.Otherwise > 0)
         {
             mail.NotRead = OtherwiseOnPage;
             mail.NotReadInLog = "";
-            mail.Notes.Add("CHECK THIS FILE: the email's contents are held in a form this program does not read, so they are not on the page. "
-                + $"The page says so{(bodyThere ? "" : " where the body would be")}. {(anySaved ? $"The part that holds them is {kept}." : nothingSaved)} To read the email, open the original in a mail program.");
+            var parts = Once(found.OtherwiseParts);
+            Note(saved => "CHECK THIS FILE: the email's contents are held in a form this program does not read, so they are not on the page. "
+                + $"The page says so{(bodyThere ? "" : " where the body would be")}. {Kept(mail, parts, saved, "The part that holds them", "them")} To read the email, open the original in a mail program.");
         }
         if (found.Signed.Count > 0)
-            mail.Notes.Add($"The email carries a digital signature{In(found.Signed)}, which was not checked. {(anySaved ? $"The part that holds it is {kept}." : nothingSaved)}");
+        {
+            var parts = Once(found.SignedParts);
+            Note(saved => $"The email carries a digital signature{In(found.Signed)}, which was not checked. {Kept(mail, parts, saved, "The part that holds it", "it")}");
+        }
     }
 }

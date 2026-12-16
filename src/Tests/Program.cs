@@ -4642,6 +4642,107 @@ Console.WriteLine("--- the fifth review: a rich-text body that gives no words fo
        "where such a message is also marked as signed, the page and the first line of the log say what is said of a signed message, and neither says that it has no body");
 }
 
+Console.WriteLine("--- the fifth review: 'saved with the attachments' is said only of a part that was saved ---");
+{
+    string dir = Path.Combine(root, "saved or not");
+    Directory.CreateDirectory(dir);
+    int run = 0;
+    string[] top = { "From: Alex Sample <alex.sample@example.org>", "To: Example Property Agents <office@example.net>", "Subject: The bond", "Date: Fri, 4 Dec 2026 09:15:00 +1100", "MIME-Version: 1.0" };
+    (string Page, string Log, string[] Saved) Run(string path, string? takeAway = null)
+    {
+        var mail = new FakeMail();
+        string workRoot = Path.Combine(dir, $"work {run}");
+        // A file taken away once it has been saved and before it is put beside the PDF, as security software can take one.
+        if (takeAway != null) mail.BeforeDrawing = _ => { foreach (string file in Directory.GetFiles(workRoot, takeAway, SearchOption.AllDirectories)) File.Delete(file); };
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC", WorkRoot: workRoot), new DateTime(2026, 12, 11, 9, 0, 0).AddMinutes(run), mail);
+        var saved = res.OutputFolder == null ? Array.Empty<string>() : Directory.GetDirectories(res.OutputFolder).SelectMany(Directory.GetFiles).Select(f => Path.GetFileName(f)!).OrderBy(f => f, StringComparer.Ordinal).ToArray();
+        return (mail.Pages.Count == 0 ? "" : MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), saved);
+    }
+    (string Page, string Log, string[] Saved) Eml(string[] lines, string? takeAway = null)
+    {
+        string path = Path.Combine(dir, $"Email {++run}.eml");
+        File.WriteAllText(path, string.Join("\r\n", top.Concat(lines)) + "\r\n");
+        return Run(path, takeAway);
+    }
+    (string Page, string Log, string[] Saved) Msg(MsgMaker maker)
+    {
+        string path = Path.Combine(dir, $"Message {++run}.msg");
+        File.WriteAllBytes(path, maker.Text(0x0037, "The bond").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\n").Build());
+        return Run(path);
+    }
+    const string isSaved = "is saved with the attachments", notSaved = "was not saved: a note here says why.", cannotTell = "This program cannot tell which part of the file holds";
+    string statement = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("An invented statement."));
+    string signature = Convert.ToBase64String(Enumerable.Range(0, 40).Select(i => (byte)(i * 5 + 1)).ToArray());
+    string[] Signed(string signatureBytes) => new[]
+    {
+        "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256; boundary=\"sig\"", "", "--sig", "Content-Type: multipart/mixed; boundary=\"mix\"", "",
+        "--mix", "Content-Type: text/plain; charset=utf-8", "", "The statement is attached.", "--mix", "Content-Type: application/pdf; name=\"Statement.pdf\"", "Content-Disposition: attachment; filename=\"Statement.pdf\"",
+        "Content-Transfer-Encoding: base64", "", statement, "--mix--", "--sig", "Content-Type: application/pkcs7-signature; name=\"smime.p7s\"", "Content-Disposition: attachment; filename=\"smime.p7s\"",
+        "Content-Transfer-Encoding: base64", "", signatureBytes, "--sig--",
+    };
+    string[] Encrypted(string encryptedBytes) => new[]
+    {
+        "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"enc\"", "", "--enc", "Content-Type: application/pgp-encrypted", "", "Version: 1", "--enc",
+        "Content-Type: application/octet-stream; name=\"encrypted.asc\"", "Content-Disposition: inline; filename=\"encrypted.asc\"", "", encryptedBytes, "--enc--",
+    };
+
+    // The review's first input: a signed email whose signature part is empty, with another attachment. What was saved is the other attachment.
+    var emptySignature = Eml(Signed(""));
+    Ok(emptySignature.Saved.SequenceEqual(new[] { "Statement.pdf" }) && !emptySignature.Log.Contains(isSaved)
+       && emptySignature.Log.Contains("The email carries a digital signature (S/MIME), which was not checked. The part that holds it " + notSaved)
+       && Marks(emptySignature.Log).Count(l => l.Contains("the attachment 'smime.p7s' is empty, so there was nothing to save")) == 1,
+       "a signed email whose signature part is empty, and which has another attachment, is not said to have the signature 'saved with the attachments': the log says that the part was not saved, and a mark says why");
+
+    // The second: an email encrypted by OpenPGP whose encrypted part is empty. What was saved is the short part that says how the rest is encrypted.
+    var emptyEncrypted = Eml(Encrypted(""));
+    Ok(emptyEncrypted.Saved.SequenceEqual(new[] { "unnamed attachment" }) && !emptyEncrypted.Log.Contains(isSaved)
+       && Marks(emptyEncrypted.Log).Count(l => l.Contains("the email is encrypted (OpenPGP), and its contents could not be read") && l.Contains("What is encrypted " + notSaved) && l.Contains("To read it, open the original email in a mail program that holds its key.")) == 1
+       && Marks(emptyEncrypted.Log).Count(l => l.Contains("the attachment 'encrypted.asc' is empty")) == 1,
+       "an encrypted email whose encrypted part is empty is not said to have what is encrypted 'saved with the attachments, still encrypted', though another part of it was saved");
+
+    // The third: an Outlook message marked as signed, with a body, no part that holds a signature, and one ordinary attachment.
+    var noSignaturePart = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").Text(0x1000, "The notes are attached.").Attachment("notes.txt", System.Text.Encoding.ASCII.GetBytes("Invented notes."), "text/plain"));
+    Ok(noSignaturePart.Saved.SequenceEqual(new[] { "notes.txt" }) && !noSignaturePart.Log.Contains(isSaved) && Marks(noSignaturePart.Log).Count == 0
+       && noSignaturePart.Log.Contains($"The email carries a digital signature (S/MIME), which was not checked. {cannotTell} it, if any does."),
+       "an Outlook message marked as signed, whose one attachment is an ordinary file, is not said to have the part that holds its signature saved: the log says that it cannot tell which part holds it, if any does");
+    var noContentsPart = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME").Attachment("notes.txt", System.Text.Encoding.ASCII.GetBytes("Invented notes."), "text/plain"));
+    Ok(noContentsPart.Saved.SequenceEqual(new[] { "notes.txt" }) && !noContentsPart.Log.Contains(isSaved)
+       && Marks(noContentsPart.Log).Count(l => l.Contains("held in a form this program does not read") && l.Contains($"{cannotTell} them, if any does. To read the email, open the original in a mail program.")) == 1,
+       "the same for a message with Outlook's other such mark and no body: its ordinary attachment is not called 'the part that holds them'");
+
+    // In fact saved: a signature part that holds bytes and is taken away before it reaches its place was not saved either.
+    var takenAway = Eml(Signed(signature), takeAway: "smime.p7s");
+    Ok(takenAway.Saved.SequenceEqual(new[] { "Statement.pdf" }) && !takenAway.Log.Contains(isSaved) && takenAway.Log.Contains("which was not checked. The part that holds it " + notSaved)
+       && Marks(takenAway.Log).Count(l => l.Contains("were saved and were then gone") && l.Contains("'smime.p7s'")) == 1,
+       "a signature part that was saved and then taken away before it could be put beside the PDF is not said to be saved with the attachments: the sentence goes by what was in fact put there");
+
+    // Two encrypted parts, of which one is empty.
+    byte[] enveloped = new byte[] { 0x30, 0x80, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03, 0xA0, 0x80, 0x30, 0x80, 0x02, 0x01, 0x00 }.Concat(Enumerable.Range(0, 60).Select(i => (byte)(i * 7 + 3))).ToArray();
+    var oneOfTwo = Eml(new[]
+    {
+        "Content-Type: multipart/mixed; boundary=\"mix\"", "", "--mix", "Content-Type: text/plain; charset=utf-8", "", "Two parts follow.", "--mix",
+        "Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"", "Content-Disposition: attachment; filename=\"smime.p7m\"", "Content-Transfer-Encoding: base64", "", Convert.ToBase64String(enveloped), "--mix",
+        "Content-Type: application/pkcs7-mime; smime-type=enveloped-data", "Content-Transfer-Encoding: base64", "", "", "--mix--",
+    });
+    Ok(oneOfTwo.Saved.SequenceEqual(new[] { "smime.p7m" })
+       && Marks(oneOfTwo.Log).Count(l => l.Contains("part of the email is encrypted") && l.Contains("Of the 2 parts concerned, 1 was saved with the attachments, still encrypted, and a note here says why the other was not.")) == 1,
+       "where one of two encrypted parts was saved and the other is empty, the log says that one of the two was saved");
+
+    // What was true before is said as before.
+    var signedWhole = Eml(Signed(signature));
+    var encryptedWhole = Eml(Encrypted("-----BEGIN PGP MESSAGE-----\r\n\r\naW52ZW50ZWQ=\r\n-----END PGP MESSAGE-----"));
+    var outlookWhole = Msg(new MsgMaker().Text(0x001A, "IPM.Note.SMIME.MultipartSigned").Text(0x1000, "The bond was lodged on Tuesday.")
+        .Attachment("smime.p7s", Enumerable.Range(0, 40).Select(i => (byte)(i * 5 + 1)).ToArray(), "application/pkcs7-signature"));
+    Ok(signedWhole.Saved.SequenceEqual(new[] { "Statement.pdf", "smime.p7s" }) && signedWhole.Log.Contains("The email carries a digital signature (S/MIME), which was not checked. The part that holds it is saved with the attachments.")
+       && encryptedWhole.Saved.Contains("encrypted.asc") && Marks(encryptedWhole.Log).Count(l => l.Contains("What is encrypted is saved with the attachments, still encrypted.")) == 1
+       && outlookWhole.Saved.SequenceEqual(new[] { "smime.p7s" }) && outlookWhole.Log.Contains("The email carries a digital signature (S/MIME), which was not checked. The part that holds it is saved with the attachments."),
+       "where the part spoken of was saved, the log says so as before: a signed email with its signature, an encrypted one with what is encrypted, and an Outlook message with a part named as its signature");
+    var aloneAndEmpty = Eml(new[] { "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=\"sig\"", "", "--sig", "Content-Type: text/plain; charset=utf-8", "", "The bond was lodged on Tuesday.",
+        "--sig", "Content-Type: application/pkcs7-signature; name=\"smime.p7s\"", "Content-Transfer-Encoding: base64", "", "", "--sig--" });
+    Ok(aloneAndEmpty.Saved.Length == 0 && aloneAndEmpty.Log.Contains("which was not checked. The file holds no part that could be saved, so nothing was saved with it.") && !aloneAndEmpty.Log.Contains(isSaved),
+       "and where the file holds nothing at all that could be saved, the log says that, as before");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

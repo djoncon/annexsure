@@ -57,6 +57,12 @@ public sealed class Mail
     public string NotReadInLog = "";
     /// <summary>Things noticed while reading that the log should say.</summary>
     public List<string> Notes = new();
+    /// <summary>
+    /// Notes that say whether a part of the email was saved, which is not known until the attachments have been. Each is written as the
+    /// email is read, by what the file holds, and is written again by the converter, by what was in fact put beside the PDF.
+    /// 'At' is its place in Notes; 'Write' is given the test of whether an attachment was saved.
+    /// </summary>
+    public List<(int At, Func<Func<MailAttachment, bool>, string> Write)> NotesOnSaving = new();
 }
 
 /// <summary>

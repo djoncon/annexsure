@@ -219,7 +219,22 @@ public static class EmlReader
             // what is encrypted is kept as an attachment, and the contents that a signature stands beside are the body.
             if (type == "multipart/encrypted") found.Encrypted.Add(Secured.Way(typeDetails.GetValueOrDefault("protocol")));
             if (type == "multipart/signed") found.Signed.Add(Secured.Way(typeDetails.GetValueOrDefault("protocol")));
-            var pieces = parts.Select(p => Walk(p, depth + 1, mail, found, assumed)).ToList();
+            // Which of the parts hold what is encrypted, and which hold the signature, is kept, so that the log says such a part was saved only where it was.
+            // Of a signed email's parts it is each one after the first, which is the contents. Of an encrypted email's it is each one but the short part
+            // that only says how the rest is encrypted.
+            var pieces = new List<Piece>();
+            int firstOfThese = mail.Attachments.Count;
+            for (int k = 0; k < parts.Count; k++)
+            {
+                int before = mail.Attachments.Count;
+                pieces.Add(Walk(parts[k], depth + 1, mail, found, assumed));
+                if (k > 0 && type == "multipart/signed") found.SignedParts.AddRange(mail.Attachments.Skip(before));
+            }
+            if (type == "multipart/encrypted")
+            {
+                string says = (typeDetails.GetValueOrDefault("protocol") ?? "application/pgp-encrypted").Trim();
+                found.EncryptedParts.AddRange(mail.Attachments.Skip(firstOfThese).Where(a => !a.ContentType.Equals(says, StringComparison.OrdinalIgnoreCase)));
+            }
             if (type == "multipart/alternative")
             {
                 // Versions of one body, the fullest last. A mail program shows the last it can, so the last of each kind is the one read here.
@@ -262,11 +277,12 @@ public static class EmlReader
 
         // The kind of part that stands in for an email's whole contents, encrypted or held inside a signature. It is the email's own where it is the whole
         // email, or is named as mail programs name such a part. A signed document that someone attached under a name of its own is an attachment like any other.
+        var holds = Secured.Holds.Nothing;
         if (type is "application/pkcs7-mime" or "application/x-pkcs7-mime" && (depth == 0 || string.IsNullOrWhiteSpace(fileName) || fileName!.Trim().Equals("smime.p7m", StringComparison.OrdinalIgnoreCase)))
         {
             // The email says which it is, or the part does in its first bytes. A whole email of this kind that says neither is still not one that can be read.
             var told = Secured.Of(content);
-            var holds = (typeDetails.GetValueOrDefault("smime-type") ?? "").Trim().ToLowerInvariant() switch
+            holds = (typeDetails.GetValueOrDefault("smime-type") ?? "").Trim().ToLowerInvariant() switch
             {
                 "enveloped-data" or "authenveloped-data" => Secured.Holds.Encrypted,
                 "signed-data" => Secured.Holds.InsideSignature,
@@ -287,7 +303,12 @@ public static class EmlReader
             : "unnamed attachment";
         bool inline = placing == "inline" || (placing.Length == 0 && contentId.Length > 0);
         if (notValidInDetails > 0 && !string.IsNullOrWhiteSpace(fileName)) mail.Notes.Add(Charsets.NotValidNote(notValidInDetails, "name of an attachment", "the character set named for it"));
-        mail.Attachments.Add(new MailAttachment(name, content, type, contentId, inline));
+        var part = new MailAttachment(name, content, type, contentId, inline);
+        mail.Attachments.Add(part);
+        // This is the part that the log speaks of, where it says what became of what is encrypted or of the contents inside a signature.
+        if (holds == Secured.Holds.Encrypted) found.EncryptedParts.Add(part);
+        else if (holds == Secured.Holds.InsideSignature) found.InsideSignatureParts.Add(part);
+        else if (holds == Secured.Holds.Otherwise) found.OtherwiseParts.Add(part);
         return new Piece(null, null);
     }
 

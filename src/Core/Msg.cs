@@ -191,15 +191,35 @@ public static class MsgReader
         bool bodyThere = mail.TextBody.Trim().Length > 0 || mail.HtmlBody.Trim().Length > 0;
         bool saysSigned = kind.EndsWith(".MultipartSigned", StringComparison.OrdinalIgnoreCase);
         var held = mail.Attachments.Where(a => a.Data.Length > 0).Select(a => Secured.Of(a.Data)).ToList();
-        if (bodyThere && saysSigned) found.Signed.Add("S/MIME");
+        // Which attachment holds the signature, or what was sent, can be told only by how it begins, or by what it is called. Where none can be told,
+        // the log does not say of some other attachment that it is that part.
+        List<MailAttachment> Begins(Secured.Holds as_) => mail.Attachments.Where(a => a.Data.Length > 0 && Secured.Of(a.Data) == as_).ToList();
+        var named = mail.Attachments.Where(Secured.NamedAsItsPart).ToList();
+        if (bodyThere && saysSigned)
+        {
+            found.Signed.Add("S/MIME");
+            found.SignedParts.AddRange(Begins(Secured.Holds.InsideSignature).Concat(named));
+        }
         else if (bodyThere)
         {
             mail.Notes.Add("Outlook marks this message as one that is signed or encrypted. The file holds a body, and the page was drawn from it. No signature was checked.");
             return;
         }
-        else if (held.Contains(Secured.Holds.Encrypted)) found.Encrypted.Add("S/MIME");
-        else if (saysSigned || held.Contains(Secured.Holds.InsideSignature)) found.InsideSignature.Add("S/MIME");
-        else found.Otherwise++;
+        else if (held.Contains(Secured.Holds.Encrypted))
+        {
+            found.Encrypted.Add("S/MIME");
+            found.EncryptedParts.AddRange(Begins(Secured.Holds.Encrypted));
+        }
+        else if (saysSigned || held.Contains(Secured.Holds.InsideSignature))
+        {
+            found.InsideSignature.Add("S/MIME");
+            found.InsideSignatureParts.AddRange(Begins(Secured.Holds.InsideSignature).Concat(named));
+        }
+        else
+        {
+            found.Otherwise++;
+            found.OtherwiseParts.AddRange(Begins(Secured.Holds.Otherwise).Concat(named));
+        }
         Secured.Say(mail, found, bodyThere);
     }
 

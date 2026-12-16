@@ -519,6 +519,11 @@ public static class Converter
             notes.Add($"CHECK THIS FILE: {unread.Count} attachment(s) were put in their place beside the PDF, but another program had the file open and its fingerprint could not be taken in the time this program waits ({waited} for one email): "
                 + string.Join(", ", savedAs.Where(unread.Contains).Select(n => $"'{n}'")) + ". The likeliest cause is security software on this computer examining the file. "
                 + "Each is there as it was saved, and this log cannot vouch for what it holds. Compare it with the attachment in the original email.");
+        // A note that says whether a part of the email was saved was written as the email was read, by what the file holds. It is written again here,
+        // by what is in its place beside the PDF: a part that is empty, or that was taken away or held back on its way there, was not saved.
+        var savedUnder = savedAs;
+        bool InItsPlace(MailAttachment a) => toSave.FindIndex(t => ReferenceEquals(t, a)) is int i and >= 0 && prints.ContainsKey(savedUnder[i]);
+        foreach (var (at, write) in mail.NotesOnSaving) mail.Notes[at] = write(InItsPlace);
         // From here on, only the attachments that are in their place are spoken of.
         var emails = Enumerable.Range(0, savedAs.Count).Where(i => prints.ContainsKey(savedAs[i]) && (toSave[i].ContentType.Equals("message/rfc822", StringComparison.OrdinalIgnoreCase) || IsEmail(savedAs[i])))
             .Select(i => savedAs[i]).ToList();
