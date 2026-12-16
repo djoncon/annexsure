@@ -4486,6 +4486,81 @@ Console.WriteLine("--- the fourth review: the folders that '--recursive' passes 
        "where the only email lies in a folder that is passed over, it is still not converted, and the log that says no email was found now names the folder and says why it was passed over");
 }
 
+Console.WriteLine("--- the fourth review: limits that the README states ---");
+{
+    // Style sheets are not read. A figure that a style sheet raises or lowers is an ordinary figure on the page, and runs into the figure beside it. Nothing in the log says so.
+    var bySheet = Third("<style>.up { vertical-align: super } .down { vertical-align: sub }</style><p>The bond is $5<span class=\"up\">00</span> and the plan is 10<span class=\"down\">6</span>.</p>");
+    Ok(bySheet.Page.Contains("The bond is $500 and the plan is 106.") && Marks(bySheet.Log).Count == 0 && !bySheet.Log.Contains("raised or lowered"),
+       "a stated limit: a figure raised or lowered by a style sheet, not by its own tag or style, is drawn as an ordinary figure and runs into the one beside it, and the log says nothing of it");
+    var byLength = Third("<p>The bond is $5<span style=\"vertical-align: 0.5em; font-size: 70%\">00</span> and the plan is 10<span style=\"position: relative; top: 0.4em\">6</span>.</p>");
+    Ok(byLength.Page.Contains("The bond is $500 and the plan is 106.") && Marks(byLength.Log).Count == 0 && !byLength.Log.Contains("raised or lowered"),
+       "a stated limit: so is a figure that an element's own style raises or lowers in another way than by 'super' or 'sub' (by a length, or by moving it)");
+    // The mark for a style sheet that strikes text through goes by the style sheet alone. Which words it applies to, if any, is not worked out.
+    var strikesNothing = Third("<style>.old { text-decoration: line-through }</style><p>I agree to pay $500.</p>");
+    Ok(strikesNothing.Page.Contains("I agree to pay $500.") && Marks(strikesNothing.Log).Count(l => l.Contains("a style sheet in the email holds the setting that strikes text through")) == 1,
+       "a stated limit: the mark for a style sheet that strikes text through is given whether or not the style sheet strikes through any words that are shown, since this program cannot tell which it applies to");
+
+    // The comparison of two versions of a body goes by words: letters and figures, with a currency mark or a minus sign only where it stands directly before a figure.
+    // Punctuation, and a mark that stands anywhere else, are left out, so two versions that differ only in those are not noted. The page shows what the HTML says.
+    (string Html, string Plain)[] unnoticed = { ("I owe 500 \u20AC.", "I owe 500 \u00A3."), ("The sum is 500.", "The sum is (500)."), ("Pay $500 now.", "Pay - $500 now."), ("The rate is 50.", "The rate is 50%."), ("You agree?", "You agree.") };
+    var silent = unnoticed.Select(u => Third($"<p>{u.Html}</p>", u.Plain)).ToList();
+    Ok(silent.Select((got, i) => got.Page.Contains(unnoticed[i].Html) && !got.Log.Contains("do not say the same") && Marks(got.Log).Count == 0).All(ok => ok),
+       "a stated limit: the comparison of an email's plain text with its HTML leaves out punctuation, and any mark that does not stand directly before a figure, so it stays silent where the two differ only in those "
+       + "('500 \u20AC' and '500 \u00A3', '500' and '(500)', '$500' and '- $500', '50' and '50%', 'agree?' and 'agree.')");
+    var inMessage = MsgReader.Parse(new MsgMaker().Text(0x0037, "The fence").Text(0x1000, "The sum is (500). You agree.").Bytes(0x1013, System.Text.Encoding.UTF8.GetBytes("<p>The sum is 500. You agree?</p>")).Number(0x3FDE, 65001)
+        .Bytes(0x1009, MsgMaker.CompressRtf(System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi The sum is 500%. You agree!}"))).Build());
+    Ok(inMessage.HtmlBody.Contains("The sum is 500.") && !inMessage.Notes.Any(n => n.Contains("do not say the same")), "the same holds for the bodies of an Outlook message, its rich text among them");
+    var spoken = Third("<p>Pay $500 now.</p>", "Pay \u00A3500 now.");
+    Ok(spoken.Page.Contains("Pay $500 now.") && Marks(spoken.Log).Count == 0
+       && spoken.Log.Split('\n').Count(l => l.Contains("The message holds its body as plain text as well as HTML, and the two do not say the same.") && l.Contains("'\u00A3500'") && l.Contains("'$500'")) == 1,
+       "a plain-text version that differs from the HTML in a word (here the mark before a figure) gets a note that gives the words, and the note does not carry the mark");
+
+    // A version of the body that is neither HTML nor plain text: one written for a single mail program, or a calendar entry. It is saved as a file, and is not compared with the version drawn.
+    string dir = Path.Combine(root, "another kind of body");
+    Directory.CreateDirectory(dir);
+
+    // An object that another program placed in an Outlook message is not a file. Nothing is saved of it, and the page does not list it. The log marks the file.
+    File.WriteAllBytes(Path.Combine(dir, "An object.msg"), new MsgMaker().Text(0x0037, "The payments").Text(0x1000, "The payments are in the sheet.").PlacedObject("Sheet of payments").Build());
+    var objectMail = new FakeMail();
+    var objectRun = Converter.Run(new[] { Path.Combine(dir, "An object.msg") }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 9, 8, 0, 0), objectMail);
+    string objectPage = MailLayout.Text(objectMail.Pages[^1]), objectLog = string.Join("\n", objectRun.Log);
+    Ok(objectPage.Contains("The payments are in the sheet.") && objectMail.Lines(objectMail.Pages.Count - 1).Contains("Attachments: none") && !objectPage.Contains("Sheet of payments") && Directory.GetDirectories(objectRun.OutputFolder!).Length == 0
+       && Marks(objectLog).Count(l => l.Contains("Attachment 'Sheet of payments'") && l.Contains("this attachment is an object placed in the email by another program, not a file. It could not be saved.")) == 1,
+       "a stated limit: an object that another program placed in an Outlook message is not saved and is not listed on the page, which says 'Attachments: none'; the log names it and marks the file");
+
+    // What a link in an Outlook message points to is never opened. Here the file linked to is there, and this test holds it so that nothing else can open it.
+    string linkedTo = Path.Combine(dir, "Lease kept elsewhere.pdf");
+    File.WriteAllText(linkedTo, "An invented lease.");
+    File.WriteAllBytes(Path.Combine(dir, "A link.msg"), new MsgMaker().Text(0x0037, "The lease").Text(0x1000, "The lease is on the shared drive.").LinkedAttachment("Lease.pdf", linkedTo).Build());
+    using (new FileStream(linkedTo, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+        var linkMail = new FakeMail();
+        var linkRun = Converter.Run(new[] { Path.Combine(dir, "A link.msg") }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 9, 8, 30, 0), linkMail);
+        string linkLog = string.Join("\n", linkRun.Log);
+        Ok(linkRun.ExitCode == 0 && linkMail.Lines(linkMail.Pages.Count - 1).Contains("Attachments (1):\n1. Lease.pdf (a linked file, not held in the message: the message holds only a link to it)")
+           && Directory.GetDirectories(linkRun.OutputFolder!).Length == 0 && Marks(linkLog).Count == 1 && Marks(linkLog)[0].Contains("the email holds only a link to this attachment") && !linkLog.Contains("NOT SAVED"),
+           "what an Outlook message's link points to is never opened: with the linked file there, and held so that no other program can open it, the email converts as before, names the file as linked, and saves nothing");
+    }
+    (string Page, string Log, string[] Saved, string Words) Another(string name, string kind, string words)
+    {
+        string path = Path.Combine(dir, name + ".eml");
+        File.WriteAllText(path, string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The fence", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+            "Content-Type: multipart/alternative; boundary=\"alt\"", "", "--alt", "Content-Type: text/plain; charset=utf-8", "", "I agree to pay $500.", "--alt", $"Content-Type: {kind}; charset=utf-8", "", words,
+            "--alt", "Content-Type: text/html; charset=utf-8", "", "<p>I agree to pay $500.</p>", "--alt--", ""));
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 9, 9, 0, 0), mail);
+        var saved = Directory.GetDirectories(res.OutputFolder!, name + "*").SelectMany(Directory.GetFiles).ToArray();
+        return (MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), saved.Select(f => Path.GetFileName(f)!).ToArray(), saved.Length == 1 ? File.ReadAllText(saved[0]) : "");
+    }
+    var forOneProgram = Another("For one mail program", "text/x-amp-html", "<!doctype html><html amp4email><body><p>I do not agree to pay $500.</p></body></html>");
+    var calendar = Another("A calendar entry", "text/calendar", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:I do not agree to pay $500\r\nEND:VEVENT\r\nEND:VCALENDAR");
+    Ok(new[] { forOneProgram, calendar }.All(got => got.Page.Contains("I agree to pay $500.") && !got.Page.Contains("do not agree") && got.Saved.SequenceEqual(new[] { "unnamed attachment" }) && got.Words.Contains("I do not agree to pay $500")
+           && got.Page.Contains("Attachments (1):\n1. unnamed attachment (") && !got.Log.Contains("do not say the same") && Marks(got.Log).Count == 0),
+       "a stated limit: a version of the body that is neither HTML nor plain text (one written for a single mail program, or a calendar entry) is saved with the attachments as 'unnamed attachment' and listed on the page, "
+       + "and is not compared with the version drawn: where it says something else, the log does not say so"
+       + $" - {string.Join(", ", forOneProgram.Saved)} / {string.Join(", ", calendar.Saved)} / {Marks(forOneProgram.Log).FirstOrDefault()}");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

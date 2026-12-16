@@ -66,6 +66,16 @@ public sealed class MsgMaker
         return this;
     }
 
+    /// <summary>An object that another program placed in the email (a sheet of figures, a drawing): kept inside it as that program keeps it, not as a file.</summary>
+    public MsgMaker PlacedObject(string name)
+    {
+        var a = new MsgMaker { Unicode = Unicode, CodePage = CodePage }.Number(0x3705, 6).Text(0x3707, name);
+        a._children.Add(CfbEntry.Storage("__substg1.0_3701000D", CfbEntry.Stream("CONTENTS", new byte[] { 1, 2, 3, 4 })));
+        a._table.Add((0x3701, 0x000D, 0xFFFFFFFF));
+        _children.Add(a.Storage($"__attach_version1.0_#{_attachments++:X8}", 8));
+        return this;
+    }
+
     /// <summary>An attachment the email only points to, at a place on a disk.</summary>
     public MsgMaker LinkedAttachment(string name, string path)
     {

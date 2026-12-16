@@ -87,15 +87,19 @@ From a command prompt, `Annexsure convert` does the same, and can also be given 
     Annexsure convert "path\folder" --timezone "Australia/Perth"
 
 Given a folder, it converts the emails in that folder and makes the new folder inside it. `--recursive` takes
-in the emails in the folders inside that folder as well, though never those in an earlier `Converted to PDF`
-folder. `--timezone` is described under 'The time an email was sent' below.
+in the emails in the folders inside that folder as well, with one exception. A folder whose name begins
+`Converted to PDF` or `Output ` (the word and a space), in capitals or not, is passed over, and nothing in it
+is looked at. Those are the names this program gives the folders it makes, for converted emails and for a
+bundle. A folder of your own whose name begins in either way is passed over with them. The log names each
+folder that was passed over and says why. `--timezone` is described under 'The time an email was sent' below.
 
 ### What a conversion makes
 
 - **A PDF of each email**, named after it: `Reply from the agent.msg` becomes
   `Reply from the agent (from msg).pdf`. The top of the first page sets out who the email is from and to, with
   Sender, Reply-To, Cc, and Bcc where the email has them, then when it was sent, its subject, and its
-  attachments by name. The body follows beneath a ruled line.
+  attachments by name. An email attached to an Outlook message, and a file that an Outlook message only links
+  to, are named there too, each with a few words saying what it is. The body follows beneath a ruled line.
 - **Its attachments**, saved as they are in a folder beside the PDF, named
   `Reply from the agent (from msg) - attachments`. They are not converted.
 - **A conversion log**, `Conversion log.txt`, with an entry for each email: a SHA-256 fingerprint of the
@@ -135,6 +139,8 @@ words concerned. The main reasons are:
 
 - words were left out of the page, or are shown in another way: struck-through words, words in a part of the
   email this program does not draw, or an HTML body that is cut short
+- the page may show as ordinary words what the email strikes through, hides, raises, or lowers: a style sheet
+  in the email holds the setting that strikes text through, or the email's HTML is more than 400 elements deep
 - the page was drawn from the email's plain-text version, because its HTML version could not be used in full
 - a table was set out as paragraphs, because as a table it failed the text check
 - a picture could not be drawn, or is too large to draw
@@ -142,8 +148,10 @@ words concerned. The main reasons are:
   whose letters combine, or emoji that are several joined into one
 - an attachment was not saved, was saved with `.attachment` added to its name, or could not be marked as
   having come from the internet
-- the email does not agree with itself: an earlier version of its body differs from the one drawn, or an
-  Outlook message holds two sent times that differ
+- the email does not agree with itself: it holds two HTML versions, or two plain-text versions, of its body
+  that differ, the rich text of an Outlook message differs from the body drawn, or an Outlook message holds
+  two sent times that differ. (A plain-text version that differs from the HTML gets a plain note, without the
+  mark.)
 - the email is encrypted, or its contents are held inside its digital signature, so they are not on the page
 - the email file changed while it was being converted
 
@@ -333,7 +341,12 @@ How the page looks:
   should be checked against the original email. Emoji that are several joined into one (a skin tone, a
   family, a flag) are drawn part by part, and the log marks the file.
 - Struck-through text is not drawn with a line through it. It is shown between marks, as
-  `[struck through: $500]`, and the log marks the file and gives the words.
+  `[struck through: $500]`, and the log marks the file and gives the words. That is done where the element
+  itself strikes the text through, by its tag (`<s>`, `<strike>`, `<del>`) or by its own style. Text that a
+  style sheet strikes through is drawn as ordinary words, with no marks around it. Where a style sheet in the
+  email holds the setting that strikes text through (`line-through`), the log marks the file and says that
+  this program cannot tell which words, if any, are struck through in that way. It says so whether or not
+  the style sheet strikes through any words that are shown.
 - Scripts written from right to left (Hebrew, Arabic) are set down from left to right with their letters
   unjoined, and scripts whose letters combine (Hindi, Tamil, Thai) are not combined, so those words will not
   read as they should. The log marks the file.
@@ -344,7 +357,11 @@ How the page looks:
 - A numbered list is numbered 1, 2, 3 whatever numbering the email asks for (letters, Roman numerals,
   counting down). Where a list starts, and an item's own number, are kept.
 - Raised and lowered figures are written after `^` and `_` (`m^2`, `H_2O`), so that they do not run into the
-  figures beside them. A note in the log says so.
+  figures beside them. A note in the log says so. That is done where the element itself raises or lowers the
+  figure, by its tag (`<sup>`, `<sub>`) or by its own style (`vertical-align: super` or `sub`). A figure that
+  a style sheet raises or lowers, or that is raised or lowered in another way (by a length, say), is drawn as
+  an ordinary figure and runs into the one beside it: `$5` with a raised `00` reads `$500`. Nothing in the log
+  says so.
 - Links cannot be followed from the PDF. Where a link leads is written out after its words, unless the words
   already say it.
 - A character written in the email's HTML by a name the program does not know is shown as written, not as the
@@ -353,9 +370,18 @@ How the page looks:
 Words that are hidden, or that only some readers see:
 
 - Words the email itself marks as not to be displayed are left out, as a mail program leaves them out. A note
-  in the log counts them and gives the first of them.
-- Style sheets are not read: whether words are hidden is judged from each element's own style alone. Words
-  that a style sheet hides are drawn as ordinary words, with no note.
+  in the log counts them and gives the first of them. That is done where the element that holds the words
+  marks them so itself, to the depth given below.
+- Style sheets are not read: whether words are hidden, struck through, raised, or lowered is judged from each
+  element by itself, its tag and its own style, alone. Words that a style sheet hides are drawn as ordinary
+  words, with no note. So are figures that a style sheet raises or lowers. Words that a style sheet strikes
+  through are drawn as ordinary words too, and the only sign of it is the mark in the log described above.
+- HTML is read to a depth of 400 elements, one inside another. Each block, table, row, cell, and quoted reply
+  counts as one. Of an element deeper than that, only the words are read. Text that the email hides, strikes
+  through, raises, or lowers there is on the page as ordinary words, where a link there leads is not written,
+  and the page may differ from the email in other ways from that place on. So what this list says of hidden,
+  struck-through, raised, and lowered text holds to that depth only. The log marks the file, counts the
+  elements that were passed over, and gives the words that follow the first of them.
 - Words in white, or in the colour of what lies behind them, are drawn as ordinary black words, with no note.
   So are words hidden by other means, such as a box of no height or words moved off the screen.
 - What a form's box holds as its value is not drawn, and nothing says so. Words in buttons, text areas, lists
@@ -372,6 +398,10 @@ Pictures:
 - A picture that has to be unpacked to be drawn (a PNG, a GIF, a bitmap, and the like) is drawn only up to 32
   million dots in all and 20,000 along a side. A larger one is not drawn and is not scaled down: a line marks
   its place and the log marks the file. A photograph (a JPEG) is not subject to this.
+- That limit is on each picture by itself. Nothing limits the pictures of one email taken together, and an
+  email with many large pictures can need several gigabytes of memory. In a trial, an invented email of under
+  3 MB that holds twenty pictures, each just under the limit, was converted, and the program held more than
+  4 GB while it worked. What happens on a computer with less memory to spare has not been tried.
 - A photograph in the body of an email is drawn as it is stored, so one the camera stored on its side is on
   its side on the page. (A bundle turns such a photograph the right way up. An email's page does not.) The
   camera's notes are left off the copy on the page. The same photograph saved as an attachment is saved
@@ -383,6 +413,9 @@ Pictures:
 What is read of an email:
 
 - An email attached to an Outlook message (`.msg`) is not extracted. The page and the log name it.
+- Where an Outlook message holds only a link to an attachment (a path or an address) and not the file itself,
+  nothing is saved, and what the link points to is not opened. The page names the attachment as a linked file
+  that is not held in the message. The log marks the file and gives the link.
 - An encrypted email is not decrypted. Its page says that the email is encrypted and that its contents could
   not be read, the log marks the file, and the encrypted part is saved with the attachments, still encrypted.
 - A digital signature is not checked. A note in the log says that the email carries one, and the signature is
@@ -395,10 +428,22 @@ What is read of an email:
   on ones that a mail program encrypted or signed.
 - Where an `.eml` holds several versions of its body, the page is drawn from the last HTML version, or from
   the last plain-text version if there is no HTML. Differences between the versions are noted in the log.
+  Where two HTML versions, or two plain-text versions, differ, the log marks the file. Where the plain-text
+  version differs from the HTML, the note does not carry the mark.
+- A version of the body that is neither HTML nor plain text (one written for a single mail program, say, or a
+  calendar entry) is not drawn. It is saved with the attachments as `unnamed attachment` and listed on the
+  page under that name. It is not compared with the version drawn, so where it says something else, the log
+  does not say so.
 - An Outlook message can hold its body as HTML, as rich text, and as plain text. The page is drawn from the
-  HTML where there is one, and the others are compared with it word by word. That comparison is new and has
-  been tried on invented messages, so it may speak up where nothing is wrong. A body held only as rich text
+  HTML where there is one, and the others are compared with it word by word. A difference in the rich text
+  marks the file. A difference in the plain text gets a note without the mark. A body held only as rich text
   is shown as plain text, without its formatting, and the log marks the file.
+- The comparison of one version of a body with another, in an `.eml` and in an Outlook message alike, is new
+  and has been tried on invented emails only. It goes by words alone: letters and figures, with a currency
+  mark or a minus sign only where one stands directly before a figure. Punctuation, and every other mark, is
+  left out. So the comparison may speak up where nothing is wrong, and it may stay silent where two versions
+  differ: it does not tell `(500)` from `500`, `- $500` from `$500`, `50%` from `50`, or `agree.` from
+  `agree?`. The page shows what the version drawn says.
 - Where part of an email names no character set and is not UTF-8, it is read as Western European
   (Windows-1252). A note in the log says so, names the part, and says how many bytes were dropped because
   they are no letter in that set, if any. Where an email does name its character set, a byte that is no
@@ -408,13 +453,21 @@ What is read of an email:
   attachment's name, that text is read as UTF-8 if it is UTF-8 and as Western European if not. Some letters
   may then be wrong, and the log marks the file.
 - Of two From, Subject, or Date lines the page shows the first, and a note in the log gives the other.
-- A character that no font on the computer has a shape for is drawn as an empty box or not at all, and the
-  log marks the file. Where the PDF then fails its text check, the email is not converted.
-- An attachment with nothing in it is not saved and is not listed on the page. The log marks the file.
+- The page is drawn with a fixed list of the fonts that come with Windows, not with every font on the
+  computer: Arial, Courier New, and one font each for Chinese and Japanese, for Korean, for Thai, for Hindi
+  and the scripts like it, for emoji, and for symbols. A character that none of them has a shape for fails
+  the text check, so the email is not converted, and the log says so and shows the place. That is so even
+  where another font on the computer has the character.
+- An attachment with nothing in it is not saved and is not listed on the page. The log marks the file. The
+  same is so of an object that another program placed in an Outlook message (a sheet of figures, say), which
+  is not a file.
 - A saved attachment that another program holds open (security software, say) is waited for, for three
   seconds for one email in all. After that it is left out, and the log marks the file.
 - Some sizes are refused: an email with more than 1,000 attachments is not converted, and HTML of more than
   five million tags is cut short there, with the file marked in the log.
+- A very long table is not refused, and an email that holds one can take minutes to convert. In a trial, an
+  invented email with a table of 100,000 rows was converted and passed its text check. That took about four
+  and a half minutes, and the program held more than 1.5 GB while it worked.
 - Converting emails is new in version 2.3, and its tests are built from invented emails. It has not been
   tested against every email a mail program can produce, which is the reason for the log, its marks, and the
   advice to check each PDF against its original.
