@@ -7,19 +7,21 @@
   beside them. Each PDF sets out who the email is from and to, when it was sent, its subject, and its
   attachments, then its body. `Annexsure convert` does the same from a command prompt, for files or for a
   folder. With `--recursive` it takes in the folders inside a folder, passing over any whose name begins
-  `Converted to PDF` or `Output `, and the log names each folder passed over.
+  `Converted to PDF` or `Output `. The log names each folder passed over. Where no email is found outside
+  those folders, they are named on the screen, and no log file is written.
 - **A reading copy, with a log.** A converted PDF is a reading copy: the email remains the record, and each
   PDF is to be checked against its original. A conversion log records a fingerprint of each email, each PDF,
   and each attachment, and marks a file `CHECK THIS FILE` where the page or the attachments may differ from
   the email. The README lists the known limits.
 - **Limits to know before relying on a page.** Style sheets are not read: text that a style sheet hides,
   strikes through, raises, or lowers is drawn as ordinary words, and the log marks an email whose style sheet
-  holds the setting that strikes text through. HTML is read to a depth of 400 elements, one inside another,
+  holds the setting that strikes text through. HTML is read to a depth of 401 elements, one inside another,
   and the log marks an email that goes deeper. The page is drawn with a fixed list of the fonts that come with
   Windows, and an email with a character outside them fails the text check and is not converted. Two versions
-  of a body are compared by their words alone, without punctuation, so the comparison can stay silent where
-  they differ. An email with many large pictures can need several gigabytes of memory, and one with a very
-  long table can take minutes. The README sets these out with the others.
+  of a body are compared by their words alone, with no punctuation but a point, a comma, or an apostrophe
+  inside a word or a figure, so the comparison can stay silent where they differ. An email with many large
+  pictures can need several gigabytes of memory, and one with a very long table can take several minutes and
+  more than 1 GB. The README sets these out with the others.
 - **A text check.** After a PDF is drawn, its text is read back from the file and compared with what was given
   to the page. A PDF that fails the check is not handed over.
 - **Attachments.** An email's attachments are saved as they are in a folder beside its PDF, under names made

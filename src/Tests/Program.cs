@@ -4773,6 +4773,80 @@ Console.WriteLine("--- the fifth review: 'vertical-align' is read on an element 
     Ok(tags.Page.Contains("^1 First note. Area 40 m^2, and H_2O."), "and the 'sup' and 'sub' elements are read as they always were");
 }
 
+Console.WriteLine("--- the fifth review: four lines of the README, as the program does it ---");
+{
+    string dir = Path.Combine(root, "four lines of the README");
+    Directory.CreateDirectory(dir);
+
+    // The depth at which the note starts. An element is read where it lies inside no more than 400 others, so 401 are read, one inside another, and the 402nd is the first passed over.
+    string Times(string s, int n) => string.Concat(Enumerable.Repeat(s, n));
+    const string hides = "I do <span style=\"display:none\">not</span> agree.";
+    var the401st = Third(Times("<div>", 400) + hides + Times("</div>", 400));
+    var the402nd = Third(Times("<div>", 401) + hides + Times("</div>", 401));
+    Ok(the401st.Page.Contains("I do agree.") && !the401st.Log.Contains("elements open at once") && Marks(the401st.Log).Count == 0,
+       "HTML is read to a depth of 401 elements, one inside another: an element that hides a word, and lies inside 400 others, is read as hiding it, and the log says nothing of depth");
+    Ok(the402nd.Page.Contains("I do not agree.") && Marks(the402nd.Log).Count(l => l.Contains("more than 400 elements open at once") && l.Contains("1 element(s)")) == 1,
+       "the first element passed over is the 402nd: the same element inside 401 others is read for its words alone, the hidden word is on the page, and the log marks the file and counts one element");
+
+    // Punctuation inside a word or a figure. A point, a comma, or an apostrophe between two letters or figures is part of the word, so two versions that differ in one are told apart.
+    (string Html, string Plain, string Word)[] told = { ("The sum is 5,000 in all.", "The sum is 5000 in all.", "5000"), ("The rate is 1.5 in all.", "The rate is 15 in all.", "15"), ("It is the tenant's fence.", "It is the tenants fence.", "tenants") };
+    var noted = told.Select(t => Third($"<p>{t.Html}</p>", t.Plain)).ToList();
+    Ok(noted.Select((got, i) => got.Page.Contains(told[i].Html) && Marks(got.Log).Count == 0
+           && got.Log.Split('\n').Count(l => l.Contains("The message holds its body as plain text as well as HTML, and the two do not say the same.") && l.Contains($"'{told[i].Word}'")) == 1).All(ok => ok),
+       "the comparison of two versions of a body keeps a point, a comma, or an apostrophe that stands between two letters or figures: '5,000' is told from '5000', '1.5' from '15', and 'tenant's' from 'tenants', each with a note that gives the word");
+    var atTheEdge = Third("<p>Pay 5,000, then 1.5. It is the tenant's.</p>", "Pay 5,000 then 1.5 - it is the tenant's");
+    Ok(atTheEdge.Page.Contains("Pay 5,000, then 1.5. It is the tenant's.") && !atTheEdge.Log.Contains("do not say the same") && Marks(atTheEdge.Log).Count == 0,
+       "a point or a comma that stands after a word or a figure, not inside one, is left out as other punctuation is: two versions that differ only in those are not noted");
+
+    // A version of the body that is neither HTML nor plain text, where the email gives it a name: it is saved, and listed on the page, under that name.
+    (string Page, string Log, string[] Saved) Calendar(string file, string named)
+    {
+        string path = Path.Combine(dir, file + ".eml");
+        File.WriteAllText(path, string.Join("\r\n", "From: Alex Sample <alex.sample@example.org>", "To: sam.example@example.net", "Subject: The inspection", "Date: Fri, 4 Dec 2026 09:15:00 +0800", "MIME-Version: 1.0",
+            "Content-Type: multipart/alternative; boundary=\"alt\"", "", "--alt", "Content-Type: text/plain; charset=utf-8", "", "The inspection is on Monday.", "--alt", "Content-Type: text/html; charset=utf-8", "", "<p>The inspection is on Monday.</p>",
+            "--alt", $"Content-Type: text/calendar; charset=utf-8; method=REQUEST{named}", "", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Inspection\r\nEND:VEVENT\r\nEND:VCALENDAR", "--alt--", ""));
+        var mail = new FakeMail();
+        var res = Converter.Run(new[] { path }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 12, 9, 0, 0), mail);
+        return (MailLayout.Text(mail.Pages[^1]), string.Join("\n", res.Log), Directory.GetDirectories(res.OutputFolder!, file + "*").SelectMany(Directory.GetFiles).Select(f => Path.GetFileName(f)!).ToArray());
+    }
+    var namedPart = Calendar("A named calendar entry", "; name=\"invite.ics\"");
+    var unnamedPart = Calendar("A calendar entry without a name", "");
+    Ok(namedPart.Page.Contains("The inspection is on Monday.") && namedPart.Saved.SequenceEqual(new[] { "invite.ics" }) && namedPart.Page.Contains("Attachments (1):\n1. invite.ics (") && !namedPart.Page.Contains("unnamed attachment")
+       && Marks(namedPart.Log).Count == 0,
+       "a calendar entry among the versions of an email's body, where the email gives it a name ('invite.ics'), is saved with the attachments and listed on the page under that name");
+    Ok(unnamedPart.Saved.SequenceEqual(new[] { "unnamed attachment" }) && unnamedPart.Page.Contains("Attachments (1):\n1. unnamed attachment ("), "and where the email gives it no name, it is saved and listed as 'unnamed attachment'");
+
+    // '--recursive' where every email lies in a folder that is passed over: no email is found, the folders are named on the screen, and no log file is written.
+    string only = Path.Combine(dir, "Letters of the matter");
+    foreach (string folder in new[] { "Converted to PDF 2026-12-01 0900", "Output old" })
+    {
+        Directory.CreateDirectory(Path.Combine(only, folder));
+        MakeEmail(Path.Combine(only, folder, "Email.eml"), "In " + folder);
+    }
+    string[] Everything() => Directory.GetFileSystemEntries(only, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToArray();
+    var before = Everything();
+    var screen = new StringWriter();
+    string? opened = null;
+    var drawn = new FakeMail();
+    int code = Cli.Run(new[] { "convert", only, "--recursive" }, new FakeEngine(), screen, f => opened = f, null, drawn);
+    string shown = screen.ToString();
+    Ok(code == 1 && drawn.Pages.Count == 0 && shown.Contains("No emails (.eml, .msg) were found. Nothing was converted.") && shown.Contains("Folders inside that were passed over: 2.")
+       && shown.Contains("'Letters of the matter\\Converted to PDF 2026-12-01 0900': its name begins 'Converted to PDF'") && shown.Contains("'Letters of the matter\\Output old': its name begins 'Output '"),
+       "where every email lies in a folder that '--recursive' passes over, no email is found and nothing is converted, and the folders are named on the screen, each with why it was passed over");
+    Ok(Everything().SequenceEqual(before) && opened == null && !shown.Contains("This log is saved as") && !shown.Contains("Output folder:")
+       && Converter.Run(new[] { only }, new FakeEngine(), new ConvertOptions(Recursive: true, TimeZone: "UTC"), new DateTime(2026, 12, 12, 9, 30, 0), new FakeMail()) is { ExitCode: 1, OutputFolder: null, LogFile: null },
+       "and no log file is written: nothing at all is made in the folder, and the screen names no saved log");
+
+    // Rich text: its pictures are not drawn. Where it holds words, the page has the words and no picture.
+    File.WriteAllBytes(Path.Combine(dir, "Rich text with a picture.msg"), new MsgMaker().Text(0x0037, "The plan").Text(0x007D, "Date: Thu, 3 Dec 2026 17:05:00 +1100\r\n")
+        .Bytes(0x1009, MsgMaker.CompressRtf(System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi The plan is below.\par{\pict\pngblip\picw100\pich100 89504E470D0A1A0A}}"))).Build());
+    var rich = new FakeMail();
+    var richRun = Converter.Run(new[] { Path.Combine(dir, "Rich text with a picture.msg") }, new FakeEngine(), new ConvertOptions(TimeZone: "UTC"), new DateTime(2026, 12, 12, 10, 0, 0), rich);
+    Ok(richRun.ExitCode == 0 && MailLayout.Text(rich.Pages[^1]).Contains("The plan is below.") && !rich.Pages[^1].OfType<MailPicture>().Any() && rich.Offered.Count == 0
+       && Marks(string.Join("\n", richRun.Log)).Count(l => l.Contains("any pictures or tables in it are not shown")) == 1,
+       "a stated limit: a picture in the rich text of an Outlook message is not drawn; the page has the words of the rich text, and the log marks the file and says that pictures in it are not shown");
+}
+
 Console.WriteLine("--- emoji ---");
 {
     const string smile = "\U0001F600", thumb = "\U0001F44D", tone = "\U0001F3FD", man = "\U0001F468", woman = "\U0001F469", girl = "\U0001F467", melting = "\U0001FAE0", joiner = "\u200D";

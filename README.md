@@ -91,7 +91,9 @@ in the emails in the folders inside that folder as well, with one exception. A f
 `Converted to PDF` or `Output ` (the word and a space), in capitals or not, is passed over, and nothing in it
 is looked at. Those are the names this program gives the folders it makes, for converted emails and for a
 bundle. A folder of your own whose name begins in either way is passed over with them. The log names each
-folder that was passed over and says why. `--timezone` is described under 'The time an email was sent' below.
+folder that was passed over and says why. Where every email lies in a folder that was passed over, no email
+is found: the folders are named on the screen, nothing is converted, and no log file is written.
+`--timezone` is described under 'The time an email was sent' below.
 
 ### What a conversion makes
 
@@ -140,7 +142,7 @@ words concerned. The main reasons are:
 - words were left out of the page, or are shown in another way: struck-through words, words in a part of the
   email this program does not draw, or an HTML body that is cut short
 - the page may show as ordinary words what the email strikes through, hides, raises, or lowers: a style sheet
-  in the email holds the setting that strikes text through, or the email's HTML is more than 400 elements deep
+  in the email holds the setting that strikes text through, or the email's HTML is more than 401 elements deep
 - the page was drawn from the email's plain-text version, because its HTML version could not be used in full
 - a table was set out as paragraphs, because as a table it failed the text check
 - a picture could not be drawn, or is too large to draw
@@ -358,8 +360,10 @@ How the page looks:
   counting down). Where a list starts, and an item's own number, are kept.
 - Raised and lowered figures are written after `^` and `_` (`m^2`, `H_2O`), so that they do not run into the
   figures beside them. A note in the log says so. That is done where the element itself raises or lowers the
-  figure, by its tag (`<sup>`, `<sub>`) or by its own style (`vertical-align: super` or `sub`). A figure that
-  a style sheet raises or lowers, or that is raised or lowered in another way (by a length, say), is drawn as
+  figure, by its tag (`<sup>`, `<sub>`) or by its own style (`vertical-align: super` or `sub`). The style is
+  read on an element within a line, such as a `<span>`. On a paragraph, a heading, a list item, a table cell,
+  or another block it is passed over, and the words of the block are written as they are. A figure that a
+  style sheet raises or lowers, or that is raised or lowered in another way (by a length, say), is drawn as
   an ordinary figure and runs into the one beside it: `$5` with a raised `00` reads `$500`. Nothing in the log
   says so.
 - Links cannot be followed from the PDF. Where a link leads is written out after its words, unless the words
@@ -376,12 +380,13 @@ Words that are hidden, or that only some readers see:
   element by itself, its tag and its own style, alone. Words that a style sheet hides are drawn as ordinary
   words, with no note. So are figures that a style sheet raises or lowers. Words that a style sheet strikes
   through are drawn as ordinary words too, and the only sign of it is the mark in the log described above.
-- HTML is read to a depth of 400 elements, one inside another. Each block, table, row, cell, and quoted reply
-  counts as one. Of an element deeper than that, only the words are read. Text that the email hides, strikes
-  through, raises, or lowers there is on the page as ordinary words, where a link there leads is not written,
-  and the page may differ from the email in other ways from that place on. So what this list says of hidden,
-  struck-through, raised, and lowered text holds to that depth only. The log marks the file, counts the
-  elements that were passed over, and gives the words that follow the first of them.
+- HTML is read to a depth of 401 elements, one inside another. Each block, table, row, cell, and quoted reply
+  counts as one. An element that lies inside more than 400 others is passed over, so the first one passed
+  over is the 402nd. Of an element that is passed over, only the words are read. Text that the email hides,
+  strikes through, raises, or lowers there is on the page as ordinary words, where a link there leads is not
+  written, and the page may differ from the email in other ways from that place on. So what this list says of
+  hidden, struck-through, raised, and lowered text holds to that depth only. The log marks the file, counts
+  the elements that were passed over, and gives the words that follow the first of them.
 - Words in white, or in the colour of what lies behind them, are drawn as ordinary black words, with no note.
   So are words hidden by other means, such as a box of no height or words moved off the screen.
 - What a form's box holds as its value is not drawn, and nothing says so. Words in buttons, text areas, lists
@@ -431,16 +436,20 @@ What is read of an email:
   Where two HTML versions, or two plain-text versions, differ, the log marks the file. Where the plain-text
   version differs from the HTML, the note does not carry the mark.
 - A version of the body that is neither HTML nor plain text (one written for a single mail program, say, or a
-  calendar entry) is not drawn. It is saved with the attachments as `unnamed attachment` and listed on the
-  page under that name. It is not compared with the version drawn, so where it says something else, the log
-  does not say so.
+  calendar entry) is not drawn. It is saved with the attachments and listed on the page: under its own name
+  where the email gives it one (`invite.ics`, say), and as `unnamed attachment` where it does not. It is not
+  compared with the version drawn, so where it says something else, the log does not say so.
 - An Outlook message can hold its body as HTML, as rich text, and as plain text. The page is drawn from the
   HTML where there is one, and the others are compared with it word by word. A difference in the rich text
   marks the file. A difference in the plain text gets a note without the mark. A body held only as rich text
-  is shown as plain text, without its formatting, and the log marks the file.
+  is shown as plain text, without its formatting, and the log marks the file. A picture, a drawing, or an
+  object in rich text is not drawn. Where the only body is rich text that holds one of those and no words,
+  the page says so where the body would be, and the log marks the file.
 - The comparison of one version of a body with another, in an `.eml` and in an Outlook message alike, is new
   and has been tried on invented emails only. It goes by words alone: letters and figures, with a currency
-  mark or a minus sign only where one stands directly before a figure. Punctuation, and every other mark, is
+  mark or a minus sign only where one stands directly before a figure. A point, a comma, or an apostrophe is
+  kept only where it stands inside a word or a figure, between two letters or figures: `5,000` is told from
+  `5000`, `1.5` from `15`, and `tenant's` from `tenants`. All other punctuation, and every other mark, is
   left out. So the comparison may speak up where nothing is wrong, and it may stay silent where two versions
   differ: it does not tell `(500)` from `500`, `- $500` from `$500`, `50%` from `50`, or `agree.` from
   `agree?`. The page shows what the version drawn says.
@@ -465,9 +474,9 @@ What is read of an email:
   seconds for one email in all. After that it is left out, and the log marks the file.
 - Some sizes are refused: an email with more than 1,000 attachments is not converted, and HTML of more than
   five million tags is cut short there, with the file marked in the log.
-- A very long table is not refused, and an email that holds one can take minutes to convert. In a trial, an
-  invented email with a table of 100,000 rows was converted and passed its text check. That took about four
-  and a half minutes, and the program held more than 1.5 GB while it worked.
+- A very long table is not refused, and an email that holds one is slow to convert. In a trial, an invented
+  email with a table of 100,000 rows was converted and passed its text check. That took several minutes, and
+  the program held more than 1 GB while it worked.
 - Converting emails is new in version 2.3, and its tests are built from invented emails. It has not been
   tested against every email a mail program can produce, which is the reason for the log, its marks, and the
   advice to check each PDF against its original.
